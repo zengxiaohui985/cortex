@@ -180,7 +180,64 @@ export function createGateway(
   const adapters: Record<string, any> = {
     ...(options.adapters ?? defaultAdapters),
   };
+  let catalogCache: { at: number; data: Record<string, any> } | null = null;
+  let catalogInFlight: Promise<Record<string, any>> | null = null;
+  const loadCatalogSnapshot = (force = false) => {
+    const now = Date.now();
+    if (!force && catalogCache && now - catalogCache.at < 60_000) {
+      return Promise.resolve(catalogCache.data);
+    }
+    if (catalogInFlight) return catalogInFlight;
+    const providerEntries = Object.entries(
+      (configs.value.providers ?? {}) as Record<string, ProviderConfig>,
+    );
+    const work = Promise.allSettled([
+      codexModels(),
+      antigravityModels(undefined, true),
+      phanthyModels(),
+      workBuddyModels(),
+      traeModels(),
+      qoderModels(),
+      miniMaxModels(),
+      ...providerEntries.map(([pid, p]) => {
+        const adapter = adapters[`openai:${pid}`];
+        if (!p.enabled || !adapter?.listModels) return Promise.resolve([]);
+        return adapter.listModels();
+      }),
+    ]).then((results) => {
+      const keys = [
+        "codex-client",
+        "antigravity-client",
+        "phanthy-client",
+        "workbuddy-client",
+        "trae-client",
+        "qoder-client",
+        "minimax-client",
+        ...providerEntries.map(([pid]) => `openai:${pid}`),
+      ];
+      const data = Object.fromEntries(
+        keys.map((name, i) => [
+          name,
+          results[i].status === "fulfilled"
+            ? { models: (results[i] as any).value }
+            : {
+                models: [],
+                error:
+                  (results[i] as any).reason?.code ?? "backend_unavailable",
+              },
+        ]),
+      );
+      catalogCache = { at: Date.now(), data };
+      return data;
+    });
+    catalogInFlight = work.finally(() => {
+      if (catalogInFlight === work) catalogInFlight = null;
+    });
+    if (!force && catalogCache) return Promise.resolve(catalogCache.data);
+    return catalogInFlight;
+  };
   const syncProviderAdapters = () => {
+    catalogCache = null;
     const providers: Record<string, ProviderConfig> =
       configs.value.providers ?? {};
     for (const key of Object.keys(adapters)) {
@@ -907,51 +964,10 @@ export function createGateway(
           });
         }
         if (url.pathname === "/admin/api/catalog" && req.method === "GET") {
-          const providerEntries = Object.entries(
-            (configs.value.providers ?? {}) as Record<string, ProviderConfig>,
+          const data = await loadCatalogSnapshot(
+            url.searchParams.get("refresh") === "1",
           );
-          const results = await Promise.allSettled([
-            codexModels(),
-            antigravityModels(undefined, true),
-            phanthyModels(),
-            workBuddyModels(),
-            traeModels(),
-            qoderModels(),
-            miniMaxModels(),
-            ...providerEntries.map(([pid, p]) => {
-              const adapter = adapters[`openai:${pid}`];
-              if (!p.enabled || !adapter?.listModels)
-                return Promise.resolve([]);
-              return adapter.listModels();
-            }),
-          ]);
-          const keys = [
-            "codex-client",
-            "antigravity-client",
-            "phanthy-client",
-            "workbuddy-client",
-            "trae-client",
-            "qoder-client",
-            "minimax-client",
-            ...providerEntries.map(([pid]) => `openai:${pid}`),
-          ];
-          return json(
-            res,
-            200,
-            Object.fromEntries(
-              keys.map((name, i) => [
-                name,
-                results[i].status === "fulfilled"
-                  ? { models: (results[i] as any).value }
-                  : {
-                      models: [],
-                      error:
-                        (results[i] as any).reason?.code ??
-                        "backend_unavailable",
-                    },
-              ]),
-            ),
-          );
+          return json(res, 200, data);
         }
         if (url.pathname === "/admin/api/requests" && req.method === "GET")
           return json(res, 200, {
@@ -1774,7 +1790,12 @@ export function createGateway(
           output = runResult.output;
           parsed = runResult.parsed;
           if (routeBase.fallbackEnabled) {
-            routingPool.recordSessionStage(poolSessionKey, cand.stageIndex);
+            routingPool.recordSessionStage(
+              poolSessionKey,
+              cand.stageIndex,
+              { adapter: cand.adapter, model: cand.model },
+              alias,
+            );
             if (candIdx > 0 || cand.switchedFrom) {
               requestShape.fallback_switched = 1;
             }

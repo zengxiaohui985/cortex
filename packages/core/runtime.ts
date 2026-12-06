@@ -39,11 +39,10 @@ export class ToolLedger {
         .run(id, JSON.stringify(round), round.expires);
   }
   cleanup() {
-    this.db
-      ?.prepare("DELETE FROM tool_rounds WHERE expires <= ?")
-      .run(Date.now());
+    const now = Date.now();
+    this.db?.prepare("DELETE FROM tool_rounds WHERE expires <= ?").run(now);
     for (const [id, r] of this.rounds)
-      if (r.expires < Date.now()) {
+      if (r.expires <= now) {
         this.rounds.delete(id);
         for (const c of r.calls) this.calls.delete(c.id);
       }
@@ -73,6 +72,10 @@ export class ToolLedger {
       this.db?.prepare("DELETE FROM tool_rounds WHERE id = ?").run(retired![0]);
     }
     const roundId = calls[0].id;
+    const prev = this.rounds.get(roundId);
+    if (prev) {
+      for (const c of prev.calls) this.calls.delete(c.id);
+    }
     const prefix = [
       ...messages,
       { role: "assistant", content, tool_calls: calls },

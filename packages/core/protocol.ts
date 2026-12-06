@@ -675,16 +675,30 @@ export class DelimitedTextStream {
       return;
     }
     let hold = 0;
-    for (
-      let n = 1;
-      n < Math.min(this.close.length, this.buffer.length + 1);
-      n++
-    )
-      if (this.buffer.endsWith(this.close.slice(0, n))) hold = n;
+    const minTail = Math.max(0, this.buffer.length - this.close.length + 1);
+    const firstChar = this.close.charCodeAt(0);
+    for (let idx = minTail; idx < this.buffer.length; idx++) {
+      if (this.buffer.charCodeAt(idx) === firstChar) {
+        const len = this.buffer.length - idx;
+        if (this.close.startsWith(this.buffer.slice(idx))) {
+          hold = len;
+          break;
+        }
+      }
+    }
     let count = this.buffer.length - hold;
-    if (count && /[\uD800-\uDBFF]/.test(this.buffer[count - 1])) count--;
-    this.output(this.buffer.slice(0, count));
-    this.buffer = this.buffer.slice(count);
+    if (count) {
+      const code = this.buffer.charCodeAt(count - 1);
+      if (code >= 0xd800 && code <= 0xdbff) count--;
+    }
+    if (count === this.buffer.length) {
+      const out = this.buffer;
+      this.buffer = "";
+      this.output(out);
+    } else if (count > 0) {
+      this.output(this.buffer.slice(0, count));
+      this.buffer = this.buffer.slice(count);
+    }
   }
   output(text: string) {
     if (text) {

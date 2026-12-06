@@ -1,4 +1,4 @@
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { mkdirSync, chmodSync } from "node:fs";
 import { dirname } from "node:path";
 export const usageAggregate = `SUM(input_tokens) AS input_tokens,SUM(output_tokens) AS output_tokens,SUM(total_tokens) AS total_tokens,SUM(cached_input_tokens) AS cached_input_tokens,SUM(CASE WHEN cached_input_tokens IS NOT NULL THEN input_tokens END) AS cache_observed_input_tokens,SUM(cache_write_input_tokens) AS cache_write_input_tokens,SUM(reasoning_output_tokens) AS reasoning_output_tokens,SUM(CASE WHEN usage_status='reported' THEN 1 ELSE 0 END) AS usage_reported_requests,SUM(CASE WHEN usage_status='partial' THEN 1 ELSE 0 END) AS usage_partial_requests,SUM(CASE WHEN usage_status IS NULL OR usage_status='unavailable' THEN 1 ELSE 0 END) AS usage_missing_requests`;
@@ -10,13 +10,15 @@ function localDayKey(date: Date): string {
 }
 export class RequestStore {
   db: DatabaseSync;
+  private stmts = new Map<string, StatementSync>();
+  private readCache = new Map<string, unknown>();
   constructor(path = ":memory:") {
     if (path !== ":memory:")
       mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     this.db = new DatabaseSync(path);
     if (path !== ":memory:") chmodSync(path, 0o600);
     this.db.exec(
-      "PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS requests (id TEXT PRIMARY KEY, timestamp TEXT NOT NULL, alias TEXT, backend TEXT, model TEXT, status TEXT, duration_ms INTEGER, error_code TEXT, input_tokens INTEGER, output_tokens INTEGER); CREATE INDEX IF NOT EXISTS requests_by_timestamp ON requests(timestamp)",
+      "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-16000; CREATE TABLE IF NOT EXISTS requests (id TEXT PRIMARY KEY, timestamp TEXT NOT NULL, alias TEXT, backend TEXT, model TEXT, status TEXT, duration_ms INTEGER, error_code TEXT, input_tokens INTEGER, output_tokens INTEGER); CREATE INDEX IF NOT EXISTS requests_by_timestamp ON requests(timestamp)",
     );
     const columns = this.db.prepare("PRAGMA table_info(requests)").all();
     if (!columns.some((column) => column.name === "ignored_parameters"))
@@ -211,12 +213,27 @@ export class RequestStore {
       throw e;
     }
   }
+  private stmt(sql: string): StatementSync {
+    let s = this.stmts.get(sql);
+    if (!s) {
+      s = this.db.prepare(sql);
+      this.stmts.set(sql, s);
+    }
+    return s;
+  }
+  private cached<T>(key: string, compute: () => T): T {
+    if (this.readCache.has(key)) return this.readCache.get(key) as T;
+    if (this.readCache.size >= 64) this.readCache.clear();
+    const val = compute();
+    this.readCache.set(key, val);
+    return val;
+  }
   record(r: any) {
+    this.readCache.clear();
     const now = r.timestamp ? new Date(r.timestamp) : new Date();
-    this.db
-      .prepare(
-        "INSERT INTO requests (id,timestamp,alias,backend,model,status,duration_ms,error_code,input_tokens,output_tokens,ignored_parameters,first_content_ms,first_reasoning_ms,reasoning_chars,error_reason,reasoning_status,backend_timings,request_shape,key_id,key_name,total_tokens,cached_input_tokens,cache_write_input_tokens,reasoning_output_tokens,usage_status,usage_source,tool_round_id,executor_id,task_id,workload,workload_source) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-      )
+    this.stmt(
+      "INSERT INTO requests (id,timestamp,alias,backend,model,status,duration_ms,error_code,input_tokens,output_tokens,ignored_parameters,first_content_ms,first_reasoning_ms,reasoning_chars,error_reason,reasoning_status,backend_timings,request_shape,key_id,key_name,total_tokens,cached_input_tokens,cache_write_input_tokens,reasoning_output_tokens,usage_status,usage_source,tool_round_id,executor_id,task_id,workload,workload_source) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+    )
       .run(
         r.id,
         now.toISOString(),
@@ -269,22 +286,22 @@ export class RequestStore {
     });
     // Retain only metadata (max 30 days). No prompts, summary text, tool output, images, credentials or upstream bodies.
     // Daily aggregated totals remain in daily_usage_rollup for long-term activity heatmap.
-    this.db
-      .prepare("DELETE FROM requests WHERE timestamp < ?")
-      .run(new Date(Date.now() - 30 * 86400000).toISOString());
+    this.stmt("DELETE FROM requests WHERE timestamp < ?").run(
+      new Date(Date.now() - 30 * 86400000).toISOString(),
+    );
   }
   usageAnalytics(days = 365) {
     const span = Math.max(1, Math.min(730, Math.round(Number(days) || 365)));
     const today = new Date();
     today.setHours(0, 0, 0, 0);
-    const start = new Date(today);
-    start.setDate(today.getDate() - (span - 1));
-    const fromDay = localDayKey(start);
-    const rows = this.db
-      .prepare(
+    const todayKey = localDayKey(today);
+    return this.cached(`usageAnalytics:${span}:${todayKey}`, () => {
+      const start = new Date(today);
+      start.setDate(today.getDate() - (span - 1));
+      const fromDay = localDayKey(start);
+      const rows = this.stmt(
         "SELECT * FROM daily_usage_rollup WHERE day >= ? ORDER BY day ASC",
-      )
-      .all(fromDay) as any[];
+      ).all(fromDay) as any[];
     const byDay = new Map<string, any>();
     for (const r of rows) {
       let d = byDay.get(r.day);
@@ -363,56 +380,57 @@ export class RequestStore {
         models: d.models,
       })),
     };
+    });
   }
   todayTokensByAliasBackend(alias: string): Map<string, number> {
     const today = localDayKey(new Date());
-    const rows = this.db
-      .prepare(
+    const cached = this.cached(`todayTokens:${today}:${alias}`, () => {
+      const rows = this.stmt(
         "SELECT backend, SUM(total_tokens) AS tokens FROM daily_usage_rollup WHERE day = ? AND alias = ? GROUP BY backend",
-      )
-      .all(today, alias) as { backend: string; tokens: number }[];
-    const map = new Map<string, number>();
-    for (const r of rows) {
-      map.set(r.backend, Number(r.tokens) || 0);
-    }
-    return map;
+      ).all(today, alias) as { backend: string; tokens: number }[];
+      const map = new Map<string, number>();
+      for (const r of rows) {
+        map.set(r.backend, Number(r.tokens) || 0);
+      }
+      return map;
+    });
+    return new Map(cached);
   }
   recent() {
-    return this.db
-      .prepare("SELECT * FROM requests ORDER BY timestamp DESC LIMIT 100")
-      .all();
+    return this.cached("recent", () =>
+      this.stmt("SELECT * FROM requests ORDER BY timestamp DESC LIMIT 100").all(),
+    );
   }
   stats(range?: { from?: string; to?: string }): Record<string, unknown> {
-    const clauses: string[] = [];
-    const params: string[] = [];
-    const from =
-      range?.from ?? new Date(Date.now() - 30 * 86400000).toISOString();
-    if (from) {
-      clauses.push("timestamp >= ?");
-      params.push(from);
-    }
-    if (range?.to) {
-      clauses.push("timestamp < ?");
-      params.push(range.to);
-    }
-    const where = clauses.length ? " WHERE " + clauses.join(" AND ") : "";
-    const counts = this.db
-      .prepare(
-        `SELECT COUNT(*) AS requests,SUM(CASE WHEN status='succeeded' THEN 1 ELSE 0 END) AS succeeded,SUM(CASE WHEN status='failed' THEN 1 ELSE 0 END) AS failed,SUM(CASE WHEN status='cancelled' THEN 1 ELSE 0 END) AS cancelled,AVG(duration_ms) AS average_ms FROM requests${where}`,
-      )
-      .get(...params)!;
-    const usage = this.db
-      .prepare(`SELECT ${usageAggregate} FROM requests${where}`)
-      .get(...params)!;
-    const modelWhere = clauses.length
-      ? `${where} AND alias IS NOT NULL`
-      : " WHERE alias IS NOT NULL";
-    const usageByModel = this.db
-      .prepare(
+    const cacheKey =
+      range?.from || range?.to
+        ? `stats:${range.from ?? ""}:${range.to ?? ""}`
+        : `stats:default:${localDayKey(new Date())}`;
+    return this.cached(cacheKey, () => {
+      const clauses: string[] = [];
+      const params: string[] = [];
+      const from =
+        range?.from ?? new Date(Date.now() - 30 * 86400000).toISOString();
+      if (from) {
+        clauses.push("timestamp >= ?");
+        params.push(from);
+      }
+      if (range?.to) {
+        clauses.push("timestamp < ?");
+        params.push(range.to);
+      }
+      const where = clauses.length ? " WHERE " + clauses.join(" AND ") : "";
+      const summary = this.stmt(
+        `SELECT COUNT(*) AS requests,SUM(CASE WHEN status='succeeded' THEN 1 ELSE 0 END) AS succeeded,SUM(CASE WHEN status='failed' THEN 1 ELSE 0 END) AS failed,SUM(CASE WHEN status='cancelled' THEN 1 ELSE 0 END) AS cancelled,AVG(duration_ms) AS average_ms,${usageAggregate} FROM requests${where}`,
+      ).get(...params)!;
+      const modelWhere = clauses.length
+        ? `${where} AND alias IS NOT NULL`
+        : " WHERE alias IS NOT NULL";
+      const usageByModel = this.stmt(
         `SELECT alias,backend,model,COUNT(*) AS requests,${usageAggregate} FROM requests${modelWhere} GROUP BY alias,backend,model ORDER BY MAX(timestamp) DESC`,
-      )
-      .all(...params);
-    return { ...counts, ...usage, usageByModel };
+      ).all(...params);
+      return { ...summary, usageByModel };
+    });
   }
   close() {
     this.db.close();

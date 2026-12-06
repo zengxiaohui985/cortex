@@ -138,9 +138,15 @@ function readQuotaMetrics(quota?: BackendQuota): {
   return { todayUsedPoints, remainingPoints, minRemainingPct };
 }
 
+type StickyEntry = {
+  stageIndex: number;
+  adapter?: string;
+  model?: string;
+};
+
 export class RoutingPool {
   private cooldowns = new Map<string, CooldownEntry>();
-  private stickySessions = new Map<string, number>();
+  private stickySessions = new Map<string, StickyEntry>();
   private maxStickySessions: number;
   private now: () => number;
 
@@ -153,6 +159,10 @@ export class RoutingPool {
 
   private targetKey(adapter: string, model: string): string {
     return `${adapter}\0${model}`;
+  }
+
+  private stickyKey(sessionKey: string, alias?: string): string {
+    return alias ? `${alias}\0${sessionKey}` : sessionKey;
   }
 
   markCooldown(
@@ -179,21 +189,32 @@ export class RoutingPool {
     return entry;
   }
 
-  recordSessionStage(sessionKey: string | undefined, stageIndex: number) {
+  recordSessionStage(
+    sessionKey: string | undefined,
+    stageIndex: number,
+    target?: { adapter: string; model: string },
+    alias?: string,
+  ) {
     if (!sessionKey) return;
-    if (this.stickySessions.has(sessionKey)) {
-      this.stickySessions.delete(sessionKey);
+    const key = this.stickyKey(sessionKey, alias);
+    if (this.stickySessions.has(key)) {
+      this.stickySessions.delete(key);
     }
     while (this.stickySessions.size >= this.maxStickySessions) {
       const oldest = this.stickySessions.keys().next().value;
       if (oldest === undefined) break;
       this.stickySessions.delete(oldest);
     }
-    this.stickySessions.set(sessionKey, stageIndex);
+    this.stickySessions.set(key, {
+      stageIndex,
+      ...(target ? { adapter: target.adapter, model: target.model } : {}),
+    });
   }
 
-  clearSession(sessionKey: string | undefined) {
-    if (sessionKey) this.stickySessions.delete(sessionKey);
+  clearSession(sessionKey: string | undefined, alias?: string) {
+    if (!sessionKey) return;
+    this.stickySessions.delete(this.stickyKey(sessionKey, alias));
+    if (alias) this.stickySessions.delete(sessionKey);
   }
 
   checkBudget(
@@ -265,9 +286,22 @@ export class RoutingPool {
       ];
     }
     const stages: RouteStage[] = route.stages;
-    const stickyIdx = ctx.sessionKey
-      ? this.stickySessions.get(ctx.sessionKey)
+    const stickyEntry = ctx.sessionKey
+      ? (this.stickySessions.get(this.stickyKey(ctx.sessionKey, _alias)) ??
+        this.stickySessions.get(ctx.sessionKey))
       : undefined;
+    let stickyIdx: number | undefined;
+    if (stickyEntry) {
+      if (stickyEntry.adapter && stickyEntry.model) {
+        const matched = stages.findIndex(
+          (s) =>
+            s.adapter === stickyEntry.adapter && s.model === stickyEntry.model,
+        );
+        stickyIdx = matched >= 0 ? matched : undefined;
+      } else {
+        stickyIdx = stickyEntry.stageIndex;
+      }
+    }
 
     const preferred: SelectedCandidate[] = [];
     const deferred: SelectedCandidate[] = [];
@@ -340,12 +374,14 @@ export class RoutingPool {
         "routing_budget_exhausted",
       );
     }
-    // Every stage is in cooldown or incompatible: try the primary stage so the
-    // caller gets the real upstream error instead of an opaque empty list.
-    const fallback = stages[0];
+    // Every stage is in cooldown or incompatible: prefer the first
+    // capability-compatible stage so we never dispatch unsupported media/images.
+    const compatIdx = stages.findIndex((s) => this.supportsRequest(s, ctx));
+    const fallbackIdx = compatIdx >= 0 ? compatIdx : 0;
+    const fallback = stages[fallbackIdx];
     return [
       {
-        stageIndex: 0,
+        stageIndex: fallbackIdx,
         adapter: fallback.adapter,
         model: fallback.model,
         effort: fallback.effort,

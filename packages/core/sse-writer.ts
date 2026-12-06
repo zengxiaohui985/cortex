@@ -122,6 +122,7 @@ export class SseWriter {
         ),
       this.drainTimeoutMs,
     );
+    this.timer.unref?.();
   }
   private settle() {
     if (
@@ -145,6 +146,11 @@ export class SseWriter {
   dispose() {
     this.disposed = true;
     clearTimeout(this.timer);
+    this.timer = undefined;
+    const cancel =
+      this.error ??
+      new BackendError("cancelled", "Client response stream closed");
+    for (const waiter of this.waiters.splice(0)) waiter.reject(cancel);
     this.target.off("drain", this.drain);
     this.target.off("error", this.closed);
     this.target.off("close", this.closed);

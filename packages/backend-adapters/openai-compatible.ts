@@ -1,7 +1,5 @@
 import { BackendError } from "./error.ts";
-import { GenerationDeadline } from "./deadline.ts";
-import { resourceLimits } from "../core/resource-limits.ts";
-import { normalizeUsage } from "../core/usage.ts";
+import { normalizeChatUsage, runOpenAISseChat } from "./sse-chat.ts";
 import type { ProviderConfig } from "../core/config.ts";
 
 export type OpenAICompatibleOptions = {
@@ -11,16 +9,7 @@ export type OpenAICompatibleOptions = {
 };
 
 export function openAICompatibleUsage(raw: any) {
-  return normalizeUsage(
-    {
-      inputTokens: raw?.prompt_tokens,
-      outputTokens: raw?.completion_tokens,
-      totalTokens: raw?.total_tokens,
-      cachedInputTokens: raw?.prompt_tokens_details?.cached_tokens,
-      reasoningOutputTokens: raw?.completion_tokens_details?.reasoning_tokens,
-    },
-    "upstream",
-  );
+  return normalizeChatUsage(raw, "upstream");
 }
 
 function classifyHttpError(
@@ -29,46 +18,41 @@ function classifyHttpError(
   detail: string,
 ): BackendError {
   const suffix = detail ? `：${detail.slice(0, 180)}` : "";
-  if (status === 401 || status === 403) {
+  if (status === 401 || status === 403)
     return new BackendError(
       "openai_auth_error",
       `${providerName} 鉴权失败（HTTP ${status}），请检查 API Key${suffix}`,
       `openai_http_${status}`,
       { diagnostics: { upstream_status: status } },
     );
-  }
-  if (status === 402) {
+  if (status === 402)
     return new BackendError(
       "quota_exceeded",
       `${providerName} 额度不足（HTTP 402）${suffix}`,
       "openai_http_402",
       { diagnostics: { upstream_status: status } },
     );
-  }
-  if (status === 429) {
+  if (status === 429)
     return new BackendError(
       "rate_limited",
       `${providerName} 触发限流或配额耗尽（HTTP 429）${suffix}`,
       "openai_http_429",
       { diagnostics: { upstream_status: status } },
     );
-  }
-  if (status === 404) {
+  if (status === 404)
     return new BackendError(
       "model_unavailable",
       `${providerName} 未找到目标模型（HTTP 404）${suffix}`,
       "openai_http_404",
       { diagnostics: { upstream_status: status } },
     );
-  }
-  if (status >= 500) {
+  if (status >= 500)
     return new BackendError(
       "upstream_unavailable",
       `${providerName} 上游服务暂时不可用（HTTP ${status}）${suffix}`,
       `openai_http_${status}`,
       { retryable: true, diagnostics: { upstream_status: status } },
     );
-  }
   return new BackendError(
     "upstream_rejected",
     `${providerName} 请求失败（HTTP ${status}）${suffix}`,
@@ -153,18 +137,25 @@ export class OpenAICompatibleAdapter {
         : Array.isArray(payload?.models)
           ? payload.models
           : [];
-      const ids = rows
-        .map((r: any) => (typeof r === "string" ? r : r?.id || r?.name))
-        .filter((x: any): x is string => typeof x === "string" && x.trim().length > 0);
-      const unique = [...new Set<string>(ids)];
-      if (!unique.length) return fallback;
-      return unique.slice(0, 200).map((id) => ({
-        id,
-        label: id,
-        images: true,
-        tools: true,
-        reasoning: true,
-      }));
+      const unique = [
+        ...new Set<string>(
+          rows
+            .map((r: any) => (typeof r === "string" ? r : r?.id || r?.name))
+            .filter(
+              (x: any): x is string =>
+                typeof x === "string" && x.trim().length > 0,
+            ),
+        ),
+      ];
+      return unique.length
+        ? unique.slice(0, 200).map((id) => ({
+            id,
+            label: id,
+            images: true,
+            tools: true,
+            reasoning: true,
+          }))
+        : fallback;
     } catch {
       return fallback;
     }
@@ -183,78 +174,19 @@ export class OpenAICompatibleAdapter {
         "provider_disabled",
       );
     }
-    const controller = new AbortController();
-    const linked = signal
-      ? AbortSignal.any([signal, controller.signal])
-      : controller.signal;
-    linked.throwIfAborted();
-    const deadline = new GenerationDeadline();
-    const watch = setInterval(() => {
-      try {
-        deadline.check(this.provider.name);
-      } catch (e) {
-        controller.abort(e);
-      }
-    }, 500);
-    watch.unref();
-    const headTimer = setTimeout(
-      () =>
-        controller.abort(
-          new BackendError(
-            "upstream_timeout",
-            `${this.provider.name} 未在 90 秒内返回响应头。`,
-            "openai_header_timeout",
-          ),
-        ),
-      90000,
-    );
-    headTimer.unref();
-    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
-    try {
-      if (!options.nativeChat) {
-        throw new BackendError(
-          "invalid_request",
-          "Native chat input is required",
-        );
-      }
-      const body: any = {
-        model,
-        messages: options.nativeChat.messages,
-        stream: true,
-        stream_options: { include_usage: true },
-      };
-      for (const field of [
-        "tools",
-        "tool_choice",
-        "parallel_tool_calls",
-        "max_tokens",
-        "max_completion_tokens",
-        "temperature",
-        "top_p",
-        "frequency_penalty",
-        "presence_penalty",
-        "seed",
-        "stop",
-        "n",
-      ]) {
-        if (
-          options.nativeChat[field] !== undefined &&
-          options.nativeChat[field] !== null
-        ) {
-          body[field] = options.nativeChat[field];
-        }
-      }
-      if (options.effort !== undefined) body.reasoning_effort = options.effort;
-
-      const response = await this.fetchImpl(`${this.baseUrl()}/chat/completions`, {
-        method: "POST",
-        headers: this.authHeaders(),
-        body: JSON.stringify(body),
-        signal: linked,
-      });
-      clearTimeout(headTimer);
-
-      if (!response.ok) {
+    return runOpenAISseChat(model, signal, options, {
+      displayName: this.provider.name,
+      usageSource: "upstream",
+      errorPrefix: "openai",
+      strict: false,
+      send: (body, linked) =>
+        this.fetchImpl(`${this.baseUrl()}/chat/completions`, {
+          method: "POST",
+          headers: this.authHeaders(),
+          body: JSON.stringify(body),
+          signal: linked,
+        }),
+      onHttpError: async (response) => {
         let detail = "";
         try {
           const text = await response.text();
@@ -265,208 +197,15 @@ export class OpenAICompatibleAdapter {
             detail = text.trim();
           }
         } catch {}
-        throw classifyHttpError(response.status, this.provider.name, detail);
-      }
-
-      options.onStage?.("turn_ack_ms");
-      let content = "",
-        reasoning = "",
-        usage = null as ReturnType<typeof openAICompatibleUsage>;
-      let contentBytes = 0,
-        reasoningBytes = 0;
-      let finish: string | null = null,
-        done = false,
-        bytes = 0;
-      const calls = new Map<number, any>();
-
-      const piece = (chunk: any) => {
-        if (chunk?.error) {
-          const msg =
-            typeof chunk.error === "string"
-              ? chunk.error
-              : String(chunk.error?.message || "Upstream stream error");
-          throw new BackendError(
-            "upstream_unavailable",
-            `${this.provider.name} 返回流式错误：${msg.slice(0, 180)}`,
-            "openai_stream_error",
-          );
-        }
-        if (chunk.usage !== undefined && chunk.usage !== null) {
-          const u = openAICompatibleUsage(chunk.usage);
-          if (u) {
-            usage = u;
-            options.onUsage?.(u);
-          }
-        }
-        if (!Array.isArray(chunk.choices)) return;
-        for (const choice of chunk.choices) {
-          const delta = choice.delta ?? choice.message ?? {};
-          if (typeof delta.content === "string" && delta.content) {
-            content += delta.content;
-            contentBytes += Buffer.byteLength(delta.content);
-            if (contentBytes > resourceLimits.outputBytes) {
-              throw new BackendError(
-                "upstream_too_large",
-                `${this.provider.name} output exceeds local memory protection`,
-              );
-            }
-            deadline.progress("body", delta.content.length);
-            options.onStage?.("first_body_ms");
-            options.onDelta?.(delta.content);
-          }
-          const thought = delta.reasoning_content ?? delta.reasoning;
-          if (typeof thought === "string" && thought) {
-            reasoning += thought;
-            reasoningBytes += Buffer.byteLength(thought);
-            if (reasoningBytes > resourceLimits.summaryBytes) {
-              throw new BackendError(
-                "upstream_too_large",
-                `${this.provider.name} reasoning exceeds local memory protection`,
-              );
-            }
-            deadline.progress("summary", thought.length);
-            if (options.reasoningSummary !== "none") {
-              options.onStage?.("first_summary_ms");
-              options.onReasoning?.(thought);
-            }
-          }
-          if (Array.isArray(delta.tool_calls)) {
-            for (const c of delta.tool_calls) {
-              const index = c.index ?? calls.size;
-              if (!Number.isSafeInteger(index) || index < 0) continue;
-              const item = calls.get(index) ?? {
-                id: "",
-                type: "function",
-                function: { name: "", arguments: "" },
-              };
-              if (c.id) item.id = c.id;
-              if (typeof c.function?.name === "string") {
-                item.function.name += c.function.name;
-                deadline.progress("body", c.function.name.length);
-              }
-              if (typeof c.function?.arguments === "string") {
-                item.function.arguments += c.function.arguments;
-                deadline.progress("body", c.function.arguments.length);
-              }
-              calls.set(index, item);
-            }
-          }
-          if (
-            choice.finish_reason !== undefined &&
-            choice.finish_reason !== null
-          ) {
-            finish = choice.finish_reason;
-          }
-        }
-      };
-
-      const isSse = response.headers
-        .get("content-type")
-        ?.includes("text/event-stream");
-      reader = response.body?.getReader();
-      if (!reader) {
-        throw new BackendError(
-          "invalid_upstream_response",
-          `Empty ${this.provider.name} response`,
-          "openai_empty_response",
-        );
-      }
-      const decoder = new TextDecoder("utf-8", { fatal: false });
-      let buffer = "";
-      const frame = (value: string) => {
-        const data = value
-          .split(/\r?\n/)
-          .filter((l) => l.startsWith("data:"))
-          .map((l) => l.slice(5).trimStart())
-          .join("\n");
-        if (!data) return;
-        if (data.trim() === "[DONE]") {
-          done = true;
-          return;
-        }
-        try {
-          piece(JSON.parse(data));
-        } catch (e) {
-          if (e instanceof BackendError) throw e;
-        }
-      };
-
-      while (true) {
-        linked.throwIfAborted();
-        const next = await reader.read();
-        if (next.done) break;
-        bytes += next.value.byteLength;
-        if (bytes > resourceLimits.upstreamBytes) {
-          throw new BackendError(
-            "upstream_too_large",
-            `${this.provider.name} response exceeds local memory protection`,
-          );
-        }
-        buffer += decoder.decode(next.value, { stream: true });
-        if (isSse) {
-          let m: RegExpExecArray | null;
-          while ((m = /\r?\n\r?\n/.exec(buffer))) {
-            const raw = buffer.slice(0, m.index);
-            buffer = buffer.slice(m.index + m[0].length);
-            frame(raw);
-          }
-          if (done) break;
-        }
-      }
-      buffer += decoder.decode();
-      if (isSse) {
-        if (buffer.trim()) frame(buffer);
-      } else {
-        piece(JSON.parse(buffer));
-        done = true;
-      }
-
-      if (!content.trim() && !calls.size) {
-        throw new BackendError(
+        return classifyHttpError(response.status, this.provider.name, detail);
+      },
+      onConnectionError: () =>
+        new BackendError(
           "upstream_unavailable",
-          `${this.provider.name} 未返回有效内容或工具调用。`,
-          "openai_empty_response",
-        );
-      }
-      if (!done && finish === null && !calls.size && !content.trim()) {
-        throw new BackendError(
-          "upstream_unavailable",
-          `${this.provider.name} 流式响应中断。`,
-          "openai_stream_incomplete",
-        );
-      }
-
-      const nativeToolCalls = [...calls.entries()]
-        .sort(([a], [b]) => a - b)
-        .map(([, c], idx) => ({
-          id: c.id || `call_${idx}`,
-          type: "function",
-          function: c.function,
-        }));
-
-      options.onInputStats?.({
-        ...deadline.diagnostics(),
-        upstream_response_bytes: bytes,
-      });
-      return {
-        content,
-        usage,
-        reasoning: options.reasoningSummary === "none" ? "" : reasoning,
-        nativeToolCalls,
-      };
-    } catch (e) {
-      if (linked.aborted) throw linked.reason;
-      if (e instanceof BackendError) throw e;
-      throw new BackendError(
-        "upstream_unavailable",
-        `${this.provider.name} 连接失败，请检查 Base URL 与网络连通性。`,
-        "openai_connection_failed",
-        { retryable: true },
-      );
-    } finally {
-      clearInterval(watch);
-      clearTimeout(headTimer);
-      await reader?.cancel().catch(() => {});
-    }
+          `${this.provider.name} 连接失败，请检查 Base URL 与网络连通性。`,
+          "openai_connection_failed",
+          { retryable: true },
+        ),
+    });
   }
 }

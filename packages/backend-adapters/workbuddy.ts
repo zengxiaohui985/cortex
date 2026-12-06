@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import {
   WorkBuddyRuntime,
@@ -14,6 +13,12 @@ import {
   sumKnownUsage,
   type TokenUsage,
 } from "../core/usage.ts";
+import {
+  hashValue,
+  messageHash,
+  isStrictPrefix,
+  isPrefix,
+} from "../core/session-cache.ts";
 export function workBuddyUsage(raw: any) {
   return normalizeUsage(
     {
@@ -39,20 +44,10 @@ type CachedWorkBuddySession = {
   coreHashes: string[];
   imageHashes: string[];
 };
-function hashWorkBuddyMessage(m: any): string {
-  const { reasoning_content: _displayOnly, ...rest } = m ?? {};
-  return createHash("sha256").update(JSON.stringify(rest)).digest("hex");
-}
-function hashWorkBuddyText(text: string): string {
-  return createHash("sha256").update(text).digest("hex");
-}
-function hashWorkBuddyImage(image: any): string {
-  return createHash("sha256")
-    .update(String(image?.mimeType ?? ""))
-    .update("\0")
-    .update(String(image?.base64 ?? ""))
-    .digest("hex");
-}
+const hashWorkBuddyMessage = messageHash;
+const hashWorkBuddyText = (text: string) => hashValue(text);
+const hashWorkBuddyImage = (image: any) =>
+  hashValue([image?.mimeType ?? "", image?.base64 ?? ""]);
 export class WorkBuddyAdapter {
   readonly id = "workbuddy-client";
   readonly supportsImages = true;
@@ -89,10 +84,8 @@ export class WorkBuddyAdapter {
       entry.model === model &&
       entry.prefixHash === prefixHash &&
       entry.coreHashes.length > 0 &&
-      coreHashes.length > entry.coreHashes.length &&
-      entry.coreHashes.every((h, idx) => h === coreHashes[idx]) &&
-      imageHashes.length >= entry.imageHashes.length &&
-      entry.imageHashes.every((h, idx) => h === imageHashes[idx])
+      isStrictPrefix(entry.coreHashes, coreHashes) &&
+      isPrefix(entry.imageHashes, imageHashes)
     );
   }
   private checkoutSession(

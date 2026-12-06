@@ -278,7 +278,7 @@ export async function verifyMiniMaxBinary() {
   return (await locateMiniMaxArtifact()).version;
 }
 export class MiniMaxClient {
-  private cached?: { until: number; value: MiniMaxSnapshot };
+  private cached?: { until: number; staleUntil: number; value: MiniMaxSnapshot };
   private pending?: Promise<MiniMaxSnapshot>;
   private workspace?: Promise<string>;
   private running = new Set<{
@@ -315,9 +315,15 @@ export class MiniMaxClient {
     }
   }
   async inspect(refresh = false): Promise<MiniMaxSnapshot> {
+    const now = Date.now();
+    if (!refresh && this.cached) {
+      if (this.cached.until > now) return this.cached.value;
+      if (!this.cached.value.loginRequired && this.cached.staleUntil > now) {
+        if (!this.pending) void this.inspect(true).catch(() => {});
+        return this.cached.value;
+      }
+    }
     if (this.pending) return this.pending;
-    if (!refresh && this.cached && this.cached.until > Date.now())
-      return this.cached.value;
     const pending = this.owned(AbortSignal.timeout(30000), async (signal) => {
       const ctx = await this.context();
       let value: MiniMaxSnapshot | undefined;
@@ -341,7 +347,12 @@ export class MiniMaxClient {
           "minimax_unavailable",
           "暂时无法读取 MiniMax 官方账号信息，请检查登录与网络。",
         );
-      this.cached = { until: Date.now() + 60000, value };
+      const doneAt = Date.now();
+      this.cached = {
+        until: doneAt + 60_000,
+        staleUntil: doneAt + 15 * 60_000,
+        value,
+      };
       return value;
     });
     this.pending = pending;

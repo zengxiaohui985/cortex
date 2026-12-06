@@ -1,0 +1,523 @@
+import type { IncomingMessage, ServerResponse, Server } from "node:http";
+import { networkInterfaces } from "node:os";
+import { executionPolicies } from "../../packages/core/execution-policy.ts";
+import { failureAdvice } from "../../packages/core/failure-advice.ts";
+import { fail } from "../../packages/core/protocol.ts";
+import {
+  locateClients,
+  applyClientOverrides,
+} from "../../packages/core/locator.ts";
+import { miniMaxClient } from "../../packages/backend-adapters/minimax-client.ts";
+
+export type AdminApiDeps = {
+  server: Server;
+  configuration: any;
+  options: any;
+  projectRoot: string;
+  adminSession: string;
+  configs: any;
+  store: any;
+  scheduler: any;
+  concurrency: number | null;
+  requestBudgetMs: number;
+  readiness: any;
+  quotas: any;
+  checkins: any;
+  routingPool: any;
+  inferenceKeys: any;
+  keyRegistry: any;
+  getVerification: (refresh: boolean) => Promise<any>;
+  configSnapshot: () => any;
+  serializeProviders: () => any[];
+  syncProviderAdapters: () => void;
+  upsertEnvVar: (varName: string, value: string) => Promise<void>;
+  loadCatalogSnapshot: (force: boolean) => Promise<Record<string, any>>;
+  loopback: (req: IncomingMessage) => boolean;
+  sameKey: (a: string, b: string) => boolean;
+  json: (res: ServerResponse, status: number, value: unknown) => void;
+  body: (req: IncomingMessage) => Promise<any>;
+};
+
+export async function handleAdminApi(
+  req: IncomingMessage,
+  res: ServerResponse,
+  url: URL,
+  deps: AdminApiDeps,
+) {
+  const {
+    server,
+    configuration,
+    options,
+    projectRoot,
+    adminSession,
+    configs,
+    store,
+    scheduler,
+    concurrency,
+    requestBudgetMs,
+    readiness,
+    quotas,
+    checkins,
+    routingPool,
+    inferenceKeys,
+    keyRegistry,
+    getVerification,
+    configSnapshot,
+    serializeProviders,
+    syncProviderAdapters,
+    upsertEnvVar,
+    loadCatalogSnapshot,
+    loopback,
+    sameKey,
+    json,
+    body,
+  } = deps;
+
+  if (!loopback(req))
+    return json(res, 403, { error: { code: "local_admin_only" } });
+  if (
+    req.headers["sec-fetch-site"] === "cross-site" ||
+    (req.headers.origin && req.headers.origin !== `http://${req.headers.host}`)
+  )
+    return json(res, 403, { error: { code: "origin_denied" } });
+
+  const browserSession = req.headers["x-gateway-admin-session"];
+  const browserAuthorized =
+    typeof browserSession === "string" &&
+    sameKey(browserSession, adminSession);
+  const keyAuthorized =
+    options.adminKey &&
+    sameKey(req.headers.authorization ?? "", `Bearer ${options.adminKey}`);
+  if (!browserAuthorized && !keyAuthorized)
+    return json(res, 401, { error: { code: "admin_unauthorized" } });
+
+  const path = url.pathname;
+  const method = req.method;
+
+  // --- Checkins ---
+  if (path === "/admin/api/checkins" && method === "GET")
+    return json(
+      res,
+      200,
+      await checkins.report(url.searchParams.get("refresh") === "1"),
+    );
+  if (path === "/admin/api/checkins/settings" && method === "PUT") {
+    try {
+      return json(res, 200, checkins.updateSettings(await body(req)));
+    } catch {
+      return json(res, 400, {
+        error: {
+          code: "invalid_checkin_settings",
+          message: "签到设置无效或已被更新，请刷新后再保存。",
+        },
+      });
+    }
+  }
+  const checkinMatch = path.match(/^\/admin\/api\/checkins\/([a-z-]+)\/claim$/);
+  if (checkinMatch && method === "POST") {
+    const input = await body(req);
+    if (input?.confirm !== true)
+      return json(res, 400, {
+        error: {
+          code: "confirmation_required",
+          message: "请通过签到按钮明确发起领取。",
+        },
+      });
+    try {
+      await checkins.claim(checkinMatch[1]);
+      return json(res, 200, await checkins.report());
+    } catch {
+      return json(res, 400, {
+        error: {
+          code: "checkin_unavailable",
+          message: "无法提交签到，请刷新状态后查看原因。",
+        },
+      });
+    }
+  }
+
+  // --- Connection ---
+  if (path === "/admin/api/connection" && method === "GET") {
+    const address = server.address();
+    const port =
+      address && typeof address === "object" ? address.port : configuration.port;
+    const host =
+      address && typeof address === "object" ? address.address : "127.0.0.1";
+    const localURL = `http://${host === "::1" ? "[::1]" : "127.0.0.1"}:${port}/v1`;
+    const lanURLs =
+      host === "0.0.0.0" || host === "::"
+        ? [
+            ...new Set(
+              Object.values(networkInterfaces()).flatMap((entries) =>
+                (entries ?? [])
+                  .filter((e) => e.family === "IPv4" && !e.internal)
+                  .map((e) => `http://${e.address}:${port}/v1`),
+              ),
+            ),
+          ]
+        : [];
+    return json(res, 200, { localURL, lanURLs, listenAddress: `${host}:${port}` });
+  }
+
+  // --- Keys ---
+  if (path === "/admin/api/keys" && method === "GET")
+    return json(res, 200, { keys: keyRegistry.list() });
+  if (path === "/admin/api/keys" && method === "POST")
+    return json(res, 201, keyRegistry.create(await body(req)));
+  const keyRoute = path.match(
+    /^\/admin\/api\/keys\/(default|key_[a-f0-9-]{36})(?:\/(rotate|revoke|reveal))?$/,
+  );
+  if (keyRoute) {
+    const [, keyId, action] = keyRoute;
+    if (method === "PATCH" && !action)
+      return json(res, 200, keyRegistry.update(keyId, await body(req)));
+    if (method === "POST" && action) {
+      const value = await body(req);
+      return json(
+        res,
+        200,
+        action === "rotate"
+          ? await keyRegistry.rotate(keyId, value)
+          : action === "revoke"
+            ? keyRegistry.revoke(keyId, value)
+            : keyRegistry.reveal(keyId, value),
+      );
+    }
+  }
+  if (path === "/admin/api/key" && method === "GET")
+    return json(res, 200, inferenceKeys.metadata());
+  if (path === "/admin/api/key/reveal" && method === "POST") {
+    const value = await body(req);
+    if (value?.reveal !== true) fail("invalid_request", "需要明确的查看密钥操作");
+    return json(res, 200, {
+      key: inferenceKeys.reveal(),
+      ...inferenceKeys.metadata(),
+    });
+  }
+  if (path === "/admin/api/key/rotate" && method === "POST") {
+    const value = await body(req);
+    if (value?.confirm !== true || !Number.isInteger(value.revision))
+      fail("invalid_request", "请确认重置并提供当前密钥版本");
+    return json(res, 200, await keyRegistry.rotateLegacy(value.revision));
+  }
+
+  // --- Config, Quotas, Readiness, Catalog ---
+  if (path === "/admin/api/config" && method === "GET")
+    return json(res, 200, configSnapshot());
+  if (path === "/admin/api/config" && method === "PUT") {
+    const value = await body(req);
+    await configs.update(value?.aliases, value?.revision);
+    return json(res, 200, configSnapshot());
+  }
+  if (path === "/admin/api/quotas" && method === "GET")
+    return json(
+      res,
+      200,
+      await quotas.report(url.searchParams.get("refresh") === "1"),
+    );
+  if (path === "/admin/api/readiness" && method === "GET") {
+    const refresh = url.searchParams.get("refresh") === "1";
+    const report = readiness
+      ? await readiness.report(configs.value.aliases, refresh)
+      : {
+          ready: true,
+          inferencePerformed: false,
+          backends: [],
+          mappings: [],
+          warnings: [],
+          versions: {},
+        };
+    return json(res, 200, { ...report, release: await getVerification(refresh) });
+  }
+  if (path === "/admin/api/catalog" && method === "GET") {
+    return json(
+      res,
+      200,
+      await loadCatalogSnapshot(url.searchParams.get("refresh") === "1"),
+    );
+  }
+
+  // --- Clients ---
+  if (path === "/admin/api/clients" && method === "GET") {
+    return json(res, 200, {
+      revision: configs.revision,
+      platform: process.platform,
+      clients: locateClients(configs.value.clients ?? {}, { rootDir: projectRoot }),
+    });
+  }
+  if (path === "/admin/api/clients" && method === "PUT") {
+    const payload = await body(req);
+    if (
+      !payload ||
+      typeof payload !== "object" ||
+      !payload.clients ||
+      typeof payload.clients !== "object" ||
+      Array.isArray(payload.clients)
+    )
+      fail("invalid_request", "clients object is required");
+    const expectedRevision = Number.isInteger(payload.revision)
+      ? payload.revision
+      : configs.revision;
+    const cleaned: Record<string, { path?: string }> = {};
+    for (const [cid, entry] of Object.entries(payload.clients) as [string, any][]) {
+      const p = typeof entry?.path === "string" ? entry.path.trim() : "";
+      if (p) cleaned[cid] = { path: p };
+    }
+    await configs.updateClients(cleaned, expectedRevision);
+    if (!options.adapters) {
+      applyClientOverrides(configs.value.clients);
+      miniMaxClient.invalidate();
+      readiness?.invalidate("minimax-client");
+    }
+    return json(res, 200, {
+      revision: configs.revision,
+      platform: process.platform,
+      clients: locateClients(configs.value.clients ?? {}, { rootDir: projectRoot }),
+    });
+  }
+
+  // --- Providers ---
+  if (path === "/admin/api/providers/probe-models" && method === "POST") {
+    const payload = await body(req);
+    const baseUrl =
+      typeof payload?.baseUrl === "string"
+        ? payload.baseUrl.trim().replace(/\/+$/, "")
+        : "";
+    if (!baseUrl) fail("invalid_request", "请先填写 Base URL");
+    let parsed: URL;
+    try {
+      parsed = new URL(baseUrl);
+    } catch {
+      fail("invalid_request", "Base URL 格式不正确");
+    }
+    if (parsed!.protocol !== "http:" && parsed!.protocol !== "https:")
+      fail("invalid_request", "Base URL 必须以 http:// 或 https:// 开头");
+    let apiKey = typeof payload?.apiKey === "string" ? payload.apiKey.trim() : "";
+    if (!apiKey && typeof payload?.id === "string" && payload.id.trim()) {
+      const existing = configs.value.providers?.[payload.id.trim()];
+      if (existing?.apiKeyEnv) apiKey = process.env[existing.apiKeyEnv]?.trim() || "";
+    }
+    const headers: Record<string, string> = {};
+    if (apiKey) headers.authorization = `Bearer ${apiKey}`;
+    const fetchFn = options.providerFetch ?? fetch;
+    let upstream: Response;
+    try {
+      upstream = await fetchFn(`${baseUrl}/models`, {
+        method: "GET",
+        headers,
+        signal: AbortSignal.timeout(8000),
+      });
+    } catch {
+      fail("upstream_unavailable", "无法连接到服务商 /models 接口，请检查 Base URL 与网络");
+    }
+    if (!upstream!.ok) {
+      fail(
+        "upstream_unavailable",
+        `获取模型列表失败（HTTP ${upstream!.status}），请检查 Base URL 或 API Key`,
+      );
+    }
+    const data: any = await upstream!.json().catch(() => null);
+    const rows = Array.isArray(data?.data)
+      ? data.data
+      : Array.isArray(data?.models)
+        ? data.models
+        : [];
+    const models = [
+      ...new Set<string>(
+        rows
+          .map((r: any) => (typeof r === "string" ? r : r?.id || r?.name))
+          .filter((x: any): x is string => typeof x === "string" && x.trim().length > 0),
+      ),
+    ].slice(0, 200);
+    return json(res, 200, { models });
+  }
+  if (path === "/admin/api/providers" && method === "GET") {
+    return json(res, 200, {
+      revision: configs.revision,
+      providers: serializeProviders(),
+    });
+  }
+  if (path === "/admin/api/providers" && method === "PUT") {
+    const payload = await body(req);
+    const id =
+      typeof payload?.id === "string" ? payload.id.trim().toLowerCase() : "";
+    if (!/^[a-z0-9][a-z0-9_-]{0,47}$/.test(id))
+      fail(
+        "invalid_config",
+        "渠道 ID 仅允许小写字母、数字、下划线或连字符（最长 48 位）",
+      );
+    const name = typeof payload?.name === "string" ? payload.name.trim() : "";
+    const baseUrl =
+      typeof payload?.baseUrl === "string" ? payload.baseUrl.trim() : "";
+    const enabled = payload?.enabled !== false;
+    const rawModels = Array.isArray(payload?.models)
+      ? [
+          ...new Set<string>(
+            payload.models
+              .filter((m: any) => typeof m === "string")
+              .map((m: string) => m.trim())
+              .filter(Boolean),
+          ),
+        ]
+      : null;
+    const defaultModel =
+      (typeof payload?.defaultModel === "string" && payload.defaultModel.trim()) ||
+      (rawModels?.length ? rawModels[0] : "");
+    const existing = configs.value.providers?.[id];
+    const apiKeyEnv =
+      (typeof payload?.apiKeyEnv === "string" && payload.apiKeyEnv.trim()) ||
+      existing?.apiKeyEnv ||
+      `CORTEX_PROVIDER_${id.toUpperCase().replace(/[^A-Z0-9]/g, "_")}_KEY`;
+    if (typeof payload?.apiKey === "string" && payload.apiKey.trim()) {
+      await upsertEnvVar(apiKeyEnv, payload.apiKey.trim());
+    } else if (payload?.clearApiKey === true) {
+      await upsertEnvVar(apiKeyEnv, "");
+    }
+    const nextProviders = {
+      ...(configs.value.providers ?? {}),
+      [id]: {
+        name,
+        baseUrl,
+        enabled,
+        apiKeyEnv,
+        ...(defaultModel ? { defaultModel } : {}),
+        ...(rawModels !== null
+          ? { models: rawModels }
+          : existing?.models
+            ? { models: existing.models }
+            : {}),
+      },
+    };
+    const expectedRevision = Number.isInteger(payload?.revision)
+      ? payload.revision
+      : configs.revision;
+    await configs.updateProviders(nextProviders, expectedRevision);
+    syncProviderAdapters();
+    return json(res, 200, {
+      revision: configs.revision,
+      providers: serializeProviders(),
+    });
+  }
+  if (path.startsWith("/admin/api/providers/") && method === "DELETE") {
+    const id = decodeURIComponent(path.slice("/admin/api/providers/".length)).trim();
+    const currentProviders = { ...(configs.value.providers ?? {}) };
+    if (!Object.hasOwn(currentProviders, id))
+      fail("model_unavailable", "未找到对应的直连渠道");
+    const adapterId = `openai:${id}`;
+    for (const [alias, route] of Object.entries(
+      configs.value.aliases ?? {},
+    ) as [string, any][]) {
+      if (
+        route.adapter === adapterId ||
+        (Array.isArray(route.stages) &&
+          route.stages.some((st: any) => st.adapter === adapterId))
+      ) {
+        fail(
+          "provider_conflict",
+          `渠道「${id}」正被模型「${alias}」引用，请先修改或删除相关模型映射`,
+        );
+      }
+    }
+    delete currentProviders[id];
+    const revParam = Number(url.searchParams.get("revision"));
+    const expectedRevision =
+      Number.isInteger(revParam) && revParam > 0 ? revParam : configs.revision;
+    await configs.updateProviders(currentProviders, expectedRevision);
+    syncProviderAdapters();
+    return json(res, 200, {
+      revision: configs.revision,
+      deleted: id,
+      providers: serializeProviders(),
+    });
+  }
+
+  // --- Telemetry: Requests, Stats, Analytics, Routing ---
+  if (path === "/admin/api/requests" && method === "GET") {
+    return json(res, 200, {
+      requests: store.recent().map((request: any) => ({
+        ...request,
+        ...(request.error_code
+          ? {
+              recovery: failureAdvice(
+                request.error_code,
+                request.error_reason,
+                (() => {
+                  try {
+                    const shape = JSON.parse(request.request_shape || "{}");
+                    return {
+                      backendCompleted: shape.backend_completed === 1,
+                      clientContentExposed: shape.client_content_exposed !== 0,
+                    };
+                  } catch {
+                    return undefined;
+                  }
+                })(),
+              ),
+            }
+          : {}),
+      })),
+    });
+  }
+  if (path === "/admin/api/stats" && method === "GET") {
+    const rangeParam = url.searchParams.get("range") || "30d";
+    const now = new Date();
+    const startOfToday = new Date(
+      now.getFullYear(),
+      now.getMonth(),
+      now.getDate(),
+    );
+    const range: { from?: string; to?: string } =
+      rangeParam === "today"
+        ? { from: startOfToday.toISOString() }
+        : rangeParam === "yesterday"
+          ? {
+              from: new Date(startOfToday.getTime() - 86400000).toISOString(),
+              to: startOfToday.toISOString(),
+            }
+          : rangeParam === "7d"
+            ? {
+                from: new Date(
+                  startOfToday.getTime() - 6 * 86400000,
+                ).toISOString(),
+              }
+            : { from: new Date(Date.now() - 30 * 86400000).toISOString() };
+    const stats = store.stats(range);
+    return json(res, 200, {
+      ...stats,
+      range: ["today", "yesterday", "7d", "30d"].includes(rangeParam)
+        ? rangeParam
+        : "30d",
+      active: scheduler.active,
+      queued: scheduler.queue.length,
+      scheduling: {
+        ...scheduler.snapshot(),
+        totalLimit: concurrency,
+        backendLimits: {
+          "codex-client": concurrency,
+          "antigravity-client": concurrency,
+          "phanthy-client": concurrency,
+          "workbuddy-client": concurrency,
+          "trae-client": concurrency,
+          "qoder-client": concurrency,
+          "minimax-client": concurrency,
+        },
+        backendPolicies: executionPolicies,
+        queueTimeoutMs: concurrency === null ? null : 120000,
+        requestTimeoutMs: requestBudgetMs,
+      },
+      usageStatus: stats.usage_reported_requests
+        ? "reported"
+        : stats.usage_partial_requests
+          ? "partial"
+          : "unavailable",
+    });
+  }
+  if (path === "/admin/api/usage-analytics" && method === "GET") {
+    const daysParam = Number(url.searchParams.get("days") || "365");
+    return json(res, 200, store.usageAnalytics(daysParam));
+  }
+  if (path === "/admin/api/routing-status" && method === "GET") {
+    return json(res, 200, routingPool.snapshot());
+  }
+  return json(res, 404, { error: { code: "not_found" } });
+}

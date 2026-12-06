@@ -361,6 +361,7 @@ export function traeCatalog(rows: any[]) {
 export class TraeClient {
   private cached: any[] = [];
   private until = 0;
+  private staleUntil = 0;
   private pending?: Promise<any[]>;
   private host: CodexSharedServer;
   constructor(host: CodexSharedServer = sharedTraeServer) {
@@ -370,7 +371,12 @@ export class TraeClient {
     return this.cached.find((m) => m.id === model)?.limits ?? null;
   }
   async models(refresh = false): Promise<any[]> {
-    if (!refresh && this.until > Date.now()) return this.cached;
+    const now = Date.now();
+    if (!refresh && this.until > now) return this.cached;
+    if (!refresh && this.cached.length && this.staleUntil > now) {
+      if (!this.pending) void this.models(true).catch(() => {});
+      return this.cached;
+    }
     if (this.pending) return this.pending;
     this.pending = (async () => {
       await verifyTraeBinary();
@@ -390,8 +396,10 @@ export class TraeClient {
           "trae_catalog_unavailable",
           "Trae 未返回官方模型目录，请先登录。",
         );
+      const doneAt = Date.now();
       this.cached = catalog;
-      this.until = Date.now() + 60000;
+      this.until = doneAt + 60_000;
+      this.staleUntil = doneAt + 15 * 60_000;
       return catalog;
     })();
     try {

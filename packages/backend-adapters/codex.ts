@@ -5,7 +5,10 @@ import { codexContextConfig } from "../core/model-limits.ts";
 import { prepareImages } from "./images.ts";
 import { resourceLimits } from "../core/resource-limits.ts";
 import { JsonLineReader, MAX_CODEX_FRAME_BYTES } from "./ndjson.ts";
-import { createHash } from "node:crypto";
+import {
+  hashValue,
+  messageHash,
+} from "../core/session-cache.ts";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -438,20 +441,14 @@ export type CachedCodexThread = {
   coreHashes: string[];
   imageHashes: string[];
 };
-function hashCodexMessage(m: any): string {
-  const { reasoning_content: _displayOnly, ...rest } = m ?? {};
-  return createHash("sha256").update(JSON.stringify(rest)).digest("hex");
-}
-function hashCodexText(text: string): string {
-  return createHash("sha256").update(text).digest("hex");
-}
-function hashCodexImage(img: any): string {
-  return createHash("sha256")
-    .update(String(img?.dataUrl ?? img?.base64 ?? ""))
-    .update("\0" + String(img?.mimeType ?? ""))
-    .update("\0" + String(img?.detail ?? "original"))
-    .digest("hex");
-}
+const hashCodexMessage = messageHash;
+const hashCodexText = (text: string) => hashValue(text);
+const hashCodexImage = (img: any) =>
+  hashValue([
+    img?.dataUrl ?? img?.base64 ?? "",
+    img?.mimeType ?? "",
+    img?.detail ?? "original",
+  ]);
 type PoolEntry = {
   client: CodexRpc;
   timer: NodeJS.Timeout;

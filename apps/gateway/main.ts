@@ -1,4 +1,13 @@
 import { handleAdminApi } from "./admin-api.ts";
+import {
+  sameKey,
+  loopback,
+  json,
+  body,
+  upsertEnvFileVar,
+  rotateLogFile,
+} from "./http-utils.ts";
+export { rotateLogFile };
 import { CheckinService } from "../../packages/core/checkin.ts";
 import { checkinDrivers } from "../../packages/backend-adapters/checkin.ts";
 import { MiniMaxAdapter } from "../../packages/backend-adapters/minimax.ts";
@@ -126,44 +135,6 @@ const defaultAdapters: Record<string, any> = {
   "trae-client": new TraeAdapter(),
   "qoder-client": new QoderAdapter(),
 };
-const sameKey = (given: string, expected: string) => {
-  const a = Buffer.from(given),
-    b = Buffer.from(expected);
-  return a.length === b.length && timingSafeEqual(a, b);
-};
-const loopback = (req: IncomingMessage) =>
-  ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(
-    req.socket.remoteAddress ?? "",
-  );
-function json(res: ServerResponse, status: number, value: any) {
-  res.writeHead(status, {
-    "content-type": "application/json; charset=utf-8",
-    "cache-control": "no-store",
-  });
-  res.end(JSON.stringify(value));
-}
-async function body(req: IncomingMessage, onSize?: (size: number) => void) {
-  let size = 0;
-  const chunks: Buffer[] = [];
-  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
-    size += chunk.length;
-    onSize?.(size);
-    if (size > resourceLimits.requestBytes) {
-      req.resume();
-      fail(
-        "request_too_large",
-        `Request body exceeds the local ${resourceLimits.requestBytes / 1048576} MiB memory protection limit; reduce attachments or adjust GATEWAY_REQUEST_LIMIT_MIB`,
-        "request_body_size_limit",
-      );
-    }
-    chunks.push(chunk);
-  }
-  try {
-    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
-  } catch {
-    fail("invalid_request", "Invalid JSON");
-  }
-}
 export function createGateway(
   configuration: any,
   key: string,
@@ -265,49 +236,8 @@ export function createGateway(
   if (!options.adapters && configs.value.clients) {
     applyClientOverrides(configs.value.clients);
   }
-  const upsertEnvVar = async (varName: string, value: string) => {
-    if (!/^[A-Z0-9_]{2,80}$/.test(varName))
-      fail("invalid_config", "Invalid environment variable name");
-    if (value.includes("\n") || value.includes("\r"))
-      fail("invalid_config", "API key cannot contain newlines");
-    if (options.keyEnvPath) {
-      let existing = "";
-      try {
-        existing = await readFile(options.keyEnvPath, "utf8");
-      } catch {}
-      const lines = existing ? existing.split(/\r?\n/) : [];
-      const prefix = `${varName}=`;
-      const idx = lines.findIndex((l) => l.startsWith(prefix));
-      if (value) {
-        if (idx >= 0) lines[idx] = `${prefix}${value}`;
-        else {
-          if (lines.length && lines[lines.length - 1] === "") {
-            lines.splice(lines.length - 1, 0, `${prefix}${value}`);
-          } else {
-            lines.push(`${prefix}${value}`);
-          }
-        }
-      } else if (idx >= 0) {
-        lines.splice(idx, 1);
-      }
-      const temp = `${options.keyEnvPath}.${randomUUID()}.tmp`;
-      try {
-        await writeFile(
-          temp,
-          lines.join("\n") + (lines.at(-1) === "" ? "" : "\n"),
-          {
-            mode: 0o600,
-            flag: "wx",
-          },
-        );
-        await rename(temp, options.keyEnvPath);
-      } finally {
-        await unlink(temp).catch(() => {});
-      }
-    }
-    if (value) process.env[varName] = value;
-    else delete process.env[varName];
-  };
+  const upsertEnvVar = (varName: string, value: string) =>
+    upsertEnvFileVar(options.keyEnvPath, varName, value);
   const serializeProviders = () => {
     const providers: Record<string, ProviderConfig> =
       configs.value.providers ?? {};
@@ -533,6 +463,7 @@ export function createGateway(
       if (
         url.pathname === "/admin" ||
         url.pathname === "/admin/" ||
+        url.pathname === "/admin/style.css" ||
         url.pathname.startsWith("/admin/api/")
       ) {
         const host = req.headers.host?.match(
@@ -543,6 +474,21 @@ export function createGateway(
           address && typeof address === "object" ? address.port : null;
         if (!loopback(req) || !host || Number(host[2] ?? 80) !== port)
           return json(res, 403, { error: { code: "local_admin_only" } });
+      }
+      if (url.pathname === "/admin/style.css") {
+        if (!loopback(req))
+          return json(res, 403, { error: { code: "local_admin_only" } });
+        if (req.method !== "GET")
+          return json(res, 405, { error: { code: "method_not_allowed" } });
+        const css = await readFile(
+          new URL("../admin/style.css", import.meta.url),
+          "utf8",
+        );
+        res.writeHead(200, {
+          "content-type": "text/css; charset=utf-8",
+          "cache-control": "public, max-age=300",
+        });
+        return res.end(css);
       }
       if (url.pathname === "/admin" || url.pathname === "/admin/") {
         if (!loopback(req))
@@ -559,7 +505,7 @@ export function createGateway(
           "content-type": "text/html; charset=utf-8",
           "cache-control": "no-store",
           "content-security-policy":
-            "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'",
+            "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'",
         });
         return res.end(html);
       }
@@ -1620,24 +1566,6 @@ export function createGateway(
     if (!options.store) store.close();
   });
   return server;
-}
-export async function rotateLogFile(
-  logPath: string,
-  maxBytes = 10 * 1024 * 1024,
-  maxFiles = 7,
-) {
-  try {
-    const info = await stat(logPath);
-    if (info.size < maxBytes) return false;
-    await unlink(`${logPath}.${maxFiles}`).catch(() => {});
-    for (let i = maxFiles - 1; i >= 1; i--) {
-      await rename(`${logPath}.${i}`, `${logPath}.${i + 1}`).catch(() => {});
-    }
-    await rename(logPath, `${logPath}.1`).catch(() => {});
-    return true;
-  } catch {
-    return false;
-  }
 }
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   await rotateLogFile(process.env.GATEWAY_LOG || "data/service.log");

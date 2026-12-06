@@ -3,7 +3,8 @@ import { modelLimits } from "../core/model-limits.ts";
 import { antigravityTokenUsage } from "../core/usage.ts";
 import { prepareImages, prepareMedia } from "./images.ts";
 import { AntigravitySummaries } from "./reasoning.ts";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
+import { hashValue, messageHash } from "../core/session-cache.ts";
 import { setTimeout as delay } from "node:timers/promises";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -497,27 +498,16 @@ type CachedCascade = {
   endpoint: Endpoint;
   timer?: NodeJS.Timeout;
 };
-function hashImage(img: any): string {
-  return createHash("sha256")
-    .update(String(img?.dataUrl ?? img?.base64 ?? ""))
-    .update("\0" + String(img?.mimeType ?? ""))
-    .update("\0" + String(img?.detail ?? "auto"))
-    .digest("hex");
-}
-function hashMedia(item: any): string {
-  return createHash("sha256")
-    .update(String(item?.mimeType ?? ""))
-    .update("\0")
-    .update(String(item?.base64 ?? ""))
-    .digest("hex");
-}
-function hashMessage(m: any): string {
-  const { reasoning_content: _displayOnly, ...rest } = m ?? {};
-  return createHash("sha256").update(JSON.stringify(rest)).digest("hex");
-}
-function hashText(text: string): string {
-  return createHash("sha256").update(text).digest("hex");
-}
+const hashImage = (img: any) =>
+  hashValue([
+    img?.dataUrl ?? img?.base64 ?? "",
+    img?.mimeType ?? "",
+    img?.detail ?? "auto",
+  ]);
+const hashMedia = (item: any) =>
+  hashValue([item?.mimeType ?? "", item?.base64 ?? ""]);
+const hashMessage = messageHash;
+const hashText = (text: string) => hashValue(text);
 export class AntigravityAdapter {
   readonly id = "antigravity-client";
   readonly supportsReasoningSummary = true;

@@ -1,9 +1,16 @@
-import { createHash } from "node:crypto";
 import { BackendError } from "./error.ts";
 import { formatModelPrompt } from "./antigravity.ts";
 import { GenerationDeadline } from "./deadline.ts";
 import { resourceLimits } from "../core/resource-limits.ts";
 import { normalizeUsage, type TokenUsage } from "../core/usage.ts";
+import {
+  SessionCache,
+  hashValue,
+  messageHash,
+  isStrictPrefix,
+  isPrefix,
+  sessionKeyFromExecution,
+} from "../core/session-cache.ts";
 import {
   qoderClient,
   qoderError,
@@ -26,19 +33,12 @@ export function qoderUsage(raw: any): TokenUsage | null {
     "qoder-client",
   );
 }
-const hash = (value: any) =>
-  createHash("sha256").update(JSON.stringify(value)).digest("hex");
-const messageHash = (message: any) => {
-  const { reasoning_content: _displayOnly, ...rest } = message ?? {};
-  return hash(rest);
-};
 type Entry = {
   session: QoderSessionLike;
   model: string;
   prefix: string;
   hashes: string[];
   images: string[];
-  timer?: NodeJS.Timeout;
 };
 type Client = Pick<
   typeof qoderClient,
@@ -49,12 +49,15 @@ export class QoderAdapter {
   readonly supportsImages = true;
   readonly supportsReasoningSummary = true;
   private client: Client;
-  private idle = new Map<string, Entry>();
+  private idle: SessionCache<Entry>;
   private active = new Set<QoderSessionLike>();
-  private idleMs: number;
   constructor(client: Client = qoderClient, options: { idleMs?: number } = {}) {
     this.client = client;
-    this.idleMs = options.idleMs ?? 15 * 60000;
+    this.idle = new SessionCache<Entry>({
+      maxEntries: 64,
+      idleMs: options.idleMs ?? 15 * 60000,
+      onEvict: (entry) => void entry.session.close().catch(() => {}),
+    });
   }
   get sessionCount() {
     return this.idle.size + this.active.size;
@@ -65,10 +68,8 @@ export class QoderAdapter {
   async dispose() {
     const all = [
       ...this.active,
-      ...[...this.idle.values()].map((entry) => entry.session),
+      ...this.idle.clear().map((entry) => entry.session),
     ];
-    for (const entry of this.idle.values()) clearTimeout(entry.timer);
-    this.idle.clear();
     this.active.clear();
     await Promise.allSettled(all.map((session) => session.close()));
   }
@@ -117,17 +118,11 @@ export class QoderAdapter {
         : messages;
     const hashes = core.map(messageHash);
     const images = (options.images ?? []).map((image: any) =>
-      hash([image.mimeType, image.base64]),
+      hashValue([image.mimeType, image.base64]),
     );
-    const prefix = hash(options.responseProtocol?.prefixInstruction ?? "");
+    const prefix = hashValue(options.responseProtocol?.prefixInstruction ?? "");
     // Only explicit, owner-scoped conversation identities can reuse history.
-    const key =
-      typeof options.execution?.sessionId === "string" &&
-      options.execution.sessionId
-        ? options.execution.sessionId +
-          ":" +
-          (options.execution.kind ?? "normal")
-        : undefined;
+    const key = sessionKeyFromExecution(options.execution);
     let entry: Entry | undefined;
     let session: QoderSessionLike | undefined;
     let clean = false;
@@ -147,19 +142,15 @@ export class QoderAdapter {
         );
       linked.throwIfAborted();
       if (key) {
-        entry = this.idle.get(key);
-        this.idle.delete(key);
-        clearTimeout(entry?.timer);
+        entry = this.idle.take(key);
         if (
           entry &&
           (entry.session.closed ||
             entry.model !== model ||
             entry.prefix !== prefix ||
             options.responseProtocol?.repair ||
-            entry.hashes.length >= hashes.length ||
-            !entry.hashes.every((h, i) => hashes[i] === h) ||
-            entry.images.length > images.length ||
-            !entry.images.every((h, i) => images[i] === h))
+            !isStrictPrefix(entry.hashes, hashes) ||
+            !isPrefix(entry.images, images))
         ) {
           await entry.session.close();
           entry = undefined;
@@ -325,18 +316,7 @@ export class QoderAdapter {
       clearInterval(watch);
       if (session) this.active.delete(session);
       if (session && clean && key && !linked.aborted && !session.closed) {
-        const prior = this.idle.get(key);
-        if (prior) {
-          clearTimeout(prior.timer);
-          void prior.session.close().catch(() => {});
-        }
-        const parked: Entry = { session, model, prefix, hashes, images };
-        parked.timer = setTimeout(() => {
-          if (this.idle.get(key) === parked) this.idle.delete(key);
-          void parked.session.close().catch(() => {});
-        }, this.idleMs);
-        parked.timer.unref();
-        this.idle.set(key, parked);
+        this.idle.park(key, { session, model, prefix, hashes, images });
       } else {
         await session?.close();
       }

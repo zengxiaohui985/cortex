@@ -1,10 +1,16 @@
-import { createHash } from "node:crypto";
 import { BackendError } from "./error.ts";
 import { formatModelPrompt } from "./antigravity.ts";
 import { GenerationDeadline } from "./deadline.ts";
 import { resourceLimits } from "../core/resource-limits.ts";
 import { normalizeUsage, type TokenUsage } from "../core/usage.ts";
 import { miniMaxClient } from "./minimax-client.ts";
+import {
+  SessionCache,
+  hashValue,
+  messageHash,
+  isStrictPrefix,
+  sessionKeyFromExecution,
+} from "../core/session-cache.ts";
 /** CLI 0.8.2: input excludes cache reads; total includes them. Do not count cached input twice. */
 export function miniMaxUsage(result: any): TokenUsage | null {
   if (
@@ -34,26 +40,19 @@ export function miniMaxUsage(result: any): TokenUsage | null {
     "minimax-client",
   );
 }
-const hash = (v: unknown) =>
-  createHash("sha256").update(JSON.stringify(v)).digest("hex");
-const messageHash = (m: any) => {
-  const { reasoning_content: _display, ...core } = m ?? {};
-  return hash(core);
-};
 type Client = Pick<typeof miniMaxClient, "models" | "modelLimits" | "run">;
 type Entry = {
   sessionId: string;
   model: string;
   prefix: string;
   hashes: string[];
-  timer?: NodeJS.Timeout;
 };
 export class MiniMaxAdapter {
   readonly id = "minimax-client";
   readonly supportsImages = false;
   readonly supportsReasoningSummary = true;
   private client: Client;
-  private idle = new Map<string, Entry>();
+  private idle = new SessionCache<Entry>({ maxEntries: 64, idleMs: 15 * 60_000 });
   constructor(client: Client = miniMaxClient) {
     this.client = client;
   }
@@ -61,7 +60,6 @@ export class MiniMaxAdapter {
     return this.client.modelLimits(model);
   }
   dispose() {
-    for (const e of this.idle.values()) clearTimeout(e.timer);
     this.idle.clear();
   }
   async complete(
@@ -97,24 +95,15 @@ export class MiniMaxAdapter {
         ? messages.slice(1, -1)
         : messages;
     const hashes = core.map(messageHash),
-      prefix = hash(options.responseProtocol?.prefixInstruction ?? "");
-    const key =
-      typeof options.execution?.sessionId === "string" &&
-      options.execution.sessionId
-        ? options.execution.sessionId +
-          ":" +
-          (options.execution.kind ?? "normal")
-        : undefined;
-    let entry = key ? this.idle.get(key) : undefined;
-    if (key) this.idle.delete(key);
-    clearTimeout(entry?.timer);
+      prefix = hashValue(options.responseProtocol?.prefixInstruction ?? "");
+    const key = sessionKeyFromExecution(options.execution);
+    let entry = this.idle.take(key);
     if (
       entry &&
       (entry.model !== model ||
         entry.prefix !== prefix ||
         options.responseProtocol?.repair ||
-        entry.hashes.length >= hashes.length ||
-        !entry.hashes.every((h, i) => hashes[i] === h))
+        !isStrictPrefix(entry.hashes, hashes))
     )
       entry = undefined;
     const prompt = formatModelPrompt(
@@ -256,18 +245,12 @@ export class MiniMaxAdapter {
       if (usage) options.onUsage?.(usage);
       options.onInputStats?.(deadline.diagnostics());
       if (key) {
-        const parked: Entry = {
+        this.idle.park(key, {
           sessionId: result.sessionId,
           model,
           prefix,
           hashes,
-        };
-        clearTimeout(this.idle.get(key)?.timer);
-        parked.timer = setTimeout(() => {
-          if (this.idle.get(key) === parked) this.idle.delete(key);
-        }, 15 * 60000);
-        parked.timer.unref();
-        this.idle.set(key, parked);
+        });
       }
       return { content, reasoning, usage };
     } finally {

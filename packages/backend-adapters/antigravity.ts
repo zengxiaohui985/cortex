@@ -969,7 +969,8 @@ export class AntigravityAdapter {
               "invalid_upstream_response",
               "Model response changed previously emitted text",
             );
-          if (text.length > previous.length) {
+          const hadProgress = text.length > previous.length;
+          if (hadProgress) {
             deadline.progress("body", text.length - previous.length);
             options.onStage?.("first_body_ms");
             options.onDelta?.(text.slice(previous.length));
@@ -985,11 +986,10 @@ export class AntigravityAdapter {
               pid: endpoint.pid,
             };
           }
+          const pollMs =
+            responseBytes > 4 * 1024 * 1024 ? 220 : hadProgress ? 40 : 90;
           await this.io.sleep(
-            Math.min(
-              responseBytes > 4 * 1024 * 1024 ? 250 : 120,
-              Math.max(1, deadline.remainingMs()),
-            ),
+            Math.min(pollMs, Math.max(1, deadline.remainingMs())),
             turnSignal,
           );
         }

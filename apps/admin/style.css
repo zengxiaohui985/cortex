@@ -40,6 +40,14 @@
   --hm-2: #186557;
   --hm-3: #2a9d7f;
   --hm-4: #6ee7b7;
+  --pill-bar-bg: transparent;
+  --pill-bar-pad: 0;
+  --pill-bg: var(--bg);
+  --pill-border: var(--line);
+  --pill-active-bg: var(--accent);
+  --pill-active-text: var(--accent-text);
+  --pill-active-border: var(--accent);
+  --pill-active-shadow: none;
   --radius: 12px;
 }
 :root[data-theme="light"] {
@@ -84,6 +92,14 @@
   --hm-2: #6ee7b7;
   --hm-3: #10b981;
   --hm-4: #047857;
+  --pill-bar-bg: var(--seg-bg);
+  --pill-bar-pad: 3px;
+  --pill-bg: transparent;
+  --pill-border: transparent;
+  --pill-active-bg: var(--panel);
+  --pill-active-text: var(--text);
+  --pill-active-border: var(--line);
+  --pill-active-shadow: var(--seg-active-shadow);
 }
 * {
   box-sizing: border-box;
@@ -817,24 +833,28 @@ dialog.route-dialog .panel-head {
   flex-wrap: wrap;
   gap: 6px;
   align-items: center;
+  background: var(--pill-bar-bg);
+  padding: var(--pill-bar-pad);
+  border-radius: 999px;
 }
 .filter-pill {
   min-height: 32px;
   padding: 4px 12px;
   border-radius: 999px;
   font-size: 12.5px;
-  background: var(--bg);
-  border: 1px solid var(--line);
+  background: var(--pill-bg);
+  border: 1px solid var(--pill-border);
   color: var(--muted);
 }
 .filter-pill:hover {
   color: var(--text);
-  border-color: #466080;
+  border-color: var(--hover-border);
 }
 .filter-pill.active {
-  background: var(--accent);
-  color: var(--accent-text);
-  border-color: var(--accent);
+  background: var(--pill-active-bg);
+  color: var(--pill-active-text);
+  border-color: var(--pill-active-border);
+  box-shadow: var(--pill-active-shadow);
   font-weight: 600;
 }
 .connect-endpoints {
@@ -877,9 +897,6 @@ dialog.route-dialog .panel-head {
 dialog p {
   margin: 12px 0 20px;
   color: var(--muted);
-}
-dialog .error {
-  color: var(--danger);
 }
 footer {
   color: var(--muted);
@@ -1564,21 +1581,6 @@ button {
 .panel,
 .stat {
   box-shadow: var(--card-shadow);
-}
-:root[data-theme="light"] .filter-pill.active {
-  background: var(--panel);
-  color: var(--text);
-  border-color: var(--line);
-  box-shadow: var(--seg-active-shadow);
-}
-:root[data-theme="light"] .filter-pills {
-  background: var(--seg-bg);
-  padding: 3px;
-  border-radius: 999px;
-}
-:root[data-theme="light"] .filter-pill {
-  border-color: transparent;
-  background: transparent;
 }
 .clients-grid {
   display: grid;

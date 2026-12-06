@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { readFile, writeFile, stat, rename, unlink } from "node:fs/promises";
 import { randomUUID, timingSafeEqual } from "node:crypto";
+import { BackendError } from "../../packages/backend-adapters/error.ts";
 import { resourceLimits } from "../../packages/core/resource-limits.ts";
 import { fail } from "../../packages/core/protocol.ts";
 
@@ -90,6 +91,56 @@ export async function upsertEnvFileVar(
   }
   if (value) process.env[varName] = value;
   else delete process.env[varName];
+}
+
+export function gatewayErrorStatus(code: string): number {
+  if (code === "request_too_large") return 400;
+  if (
+    [
+      "invalid_tool_response",
+      "codex_turn_failed",
+      "backend_not_ready",
+      "upstream_too_large",
+      "downstream_too_large",
+      "downstream_timeout",
+      "queue_timeout",
+      "codex_cleanup_failed",
+      "upstream_timeout",
+      "codex_disconnected",
+    ].includes(code)
+  )
+    return 422;
+  if (code === "model_unavailable" || code === "key_not_found") return 404;
+  if (code.endsWith("_conflict")) return 409;
+  if (code === "queue_full" || code === "resource_limit") return 429;
+  if (/^(invalid_request|invalid_config|unsupported_)/.test(code)) return 400;
+  return 502;
+}
+
+export function sendGatewayError(
+  res: ServerResponse,
+  id: string,
+  error: unknown,
+  recovery?: unknown,
+) {
+  if (res.destroyed || res.headersSent) return;
+  const code = error instanceof BackendError ? error.code : "gateway_error";
+  json(res, gatewayErrorStatus(code), {
+    error: {
+      code,
+      ...(error instanceof BackendError && error.reason
+        ? { reason: error.reason }
+        : {}),
+      ...(recovery ? { recovery } : {}),
+      message:
+        error instanceof BackendError
+          ? code === "invalid_tool_response"
+            ? "Model returned an invalid client-tool envelope. No new client tool was dispatched. Retry the same turn manually."
+            : error.message
+          : "Gateway request failed",
+    },
+    request_id: id,
+  });
 }
 
 export async function rotateLogFile(

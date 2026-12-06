@@ -1,149 +1,153 @@
-# Cortex — Local AI Gateway
+# Cortex
 
-一个运行在本机的个人 AI 模型统一代理与路由网关（v0.5.2）。直接复用用户本机已安装并登录的 AI 客户端能力，以及任意 OpenAI 兼容服务商，对外提供标准的 OpenAI `/v1/chat/completions` 接口与零依赖极简管理台。
+**把你电脑上已登录的 AI 客户端与 API 服务商，统一变成一个本机 OpenAI 兼容网关。**
 
-> **安全与边界原则**：客户端与 CLI 均由用户自行安装、登录和更新；Cortex 仅在本地发现并连接，**不附带或安装第三方 CLI，不复制官方 SDK，也不将凭据、对话正文、图片或工具结果写入代理日志**。后续客户端接入请先阅读 [后端接入准则](docs/backend-integration.md)。
+![Node >= 22.18](https://img.shields.io/badge/Node.js-%3E%3D22.18-339933?logo=node.js&logoColor=white)
+![Local First](https://img.shields.io/badge/Privacy-Local--First-0ea5e9)
+![Platform](https://img.shields.io/badge/Platform-macOS%20%7C%20Linux%20%7C%20Windows-64748b)
 
----
-
-## 核心特性
-
-- **多本地客户端 + OpenAI 兼容服务商统一接入**：
-  - **本地客户端（7 端）**：`Codex`、`Antigravity`、`PhanthyWork`、`WorkBuddy`、`TRAE`、`Qoder`、`MiniMax Code`（按「手动覆盖 > 环境变量 > 系统自动发现」三级定位）。
-  - **OpenAI 兼容直连服务商（`openai:<providerId>`）**：支持 DeepSeek、OpenRouter、硅基流动、Ollama、vLLM 等任意兼容端点；支持多模型目录在线拉取（`/v1/models`）；API Key 仅原子写入本地 `.env`，不落配置文件、不回显给前端。
-- **多后端自动切换路由池（`RoutingPool`）**：
-  - 每个公开模型别名可配置独立的多阶段路由链（支持同一后端分预算阶段重复编排），支持 5 种预算规则（不限 / 今日积分上限 / 保留最低剩余积分 / 保留最低剩余额度 % / 今日 Token 上限）。
-  - 软切换会话粘性（预算到线不打断正在进行的长会话，新会话自动顺延）、未出正文前异常自动硬切与熔断冷却、跨后端 `ToolLedger` 续接。
-- **高缓存命中率与增量多模态复用**：
-  - `Antigravity`、`Codex`、`WorkBuddy`、`Qoder`、`MiniMax` 均采用按 `sessionId` 绑定的 LRU 会话复用，续聊仅发增量，云端前缀缓存命中率可达 **95%~98%**。
-  - 支持文本、图片（PNG/JPEG/WebP）、`.docx` 与常见文本/代码文件确定性内联、以及二进制附件（PDF/音视频）增量去重；拒绝远程 URL 与本地任意路径拉取。
-- **工具协议与实时思考流式**：
-  - 支持原生工具调用及显式文本工具协议（JSON Schema 校验、调用 ID 绑定、跨重启恢复、重复提交拦截）；禁止上游客户端静默执行原生工具。
-  - 支持 `reasoning_content` 实时流式推送与单次无损格式自愈。
-- **本机极简管理台（`/admin`）**：
-  - 默认极简浅色 / 深色双主题一键切换（纯 CSS 变量驱动，首屏零闪烁）。
-  - 涵盖 **概览（会员额度 / 缓存命中 / 用量筛选）**、**用量统计（53 周热力日历与模型洞察）**、**模型管理（路由池可视化编排）**、**渠道管理（本机客户端 / OpenAI 服务商）**、**签到管理（批量签到与状态提醒）**、**调用记录**、**密钥管理（多设备独立密钥）**、**接入说明（OpenCode / 通用客户端一键复制）**。
-- **跨平台常驻服务**：
-  - 内置 `service:install / status / restart / uninstall`，自动适配 macOS `launchd`、Linux `systemd --user` 与 Windows 计划任务，启动自动按 10 MiB / 7 份轮转 `data/service.log`。
+如果你电脑上装了多个 AI 编程客户端（Codex、Antigravity、TRAE、WorkBuddy、PhanthyWork、Qoder、MiniMax 等），又同时在用 DeepSeek、OpenRouter 或本机 Ollama，每个工具各有各的入口和额度——**Cortex** 在本机把它们聚合成一个标准的 `http://127.0.0.1:18870/v1` 接口，让你在 OpenCode、ZCode 或任何支持 OpenAI 协议的客户端里统一调用，自带**多后端自动切流、云端缓存保活、额度看板与每日签到管理**。
 
 ---
 
-## 快速开始
+## 为什么用 Cortex？
+
+- **一个入口，聚合全部额度**  
+  自动发现你本机已安装并登录的 AI 客户端，零配置复用现有登录态；同时支持添加任意 OpenAI 兼容服务商（DeepSeek、OpenRouter、硅基流动、Ollama、vLLM 等）。
+- **智能路由与自动兜底**  
+  为一个公开模型名编排多条线路与预算规则（例如：*优先消耗 A 客户端免费额度 → 剩余低于阈值自动切到 B 客户端 → 兜底云端 API*）。长对话中预算到线不强行中断，新会话平滑顺延；上游报错自动熔断切换。
+- **高命中率缓存复用，更省更快**  
+  对长代码库和多轮对话自动保持会话上下文前缀，续聊只发增量，支持图片、DOCX、代码文件与多模态附件，减少重复 Token 消耗并加快首字响应。
+- **开箱即用的本机控制台**  
+  打开 `http://127.0.0.1:18870/admin` 即可使用（支持浅色 / 深色主题），集中查看各客户端会员额度、53 周用量热力图、每日签到提醒、调用记录与多设备密钥。
+- **本地优先，隐私可控**  
+  所有请求与凭据仅留在本机。Cortex 不捆绑第三方 CLI、不复制官方 SDK，也不把你的对话内容、图片或工具结果写入代理日志；服务商 API Key 仅保存在本机受权限保护的 `.env` 中。
+
+---
+
+## 支持的渠道
+
+| 类型 | 支持范围 | 接入方式 |
+| --- | --- | --- |
+| **本机 AI 客户端** | `Codex` · `Antigravity` · `TRAE` · `WorkBuddy` · `PhanthyWork` · `Qoder` · `MiniMax Code` | 用户自行安装登录，Cortex 自动发现连接（支持手动指定路径） |
+| **OpenAI 兼容服务商** | DeepSeek、OpenRouter、硅基流动、Ollama、vLLM 等任意 `/v1` 端点 | 在管理台填入 Base URL 与 API Key，支持一键拉取模型列表 |
+
+> **说明**：Cortex 仅连接你本机已安装并登录的客户端，不会代为安装、破解或修改任何第三方客户端。
+
+---
+
+## 3 分钟快速开始
 
 ### 环境要求
 
-- **Node.js `>= 22.18`**（推荐 Node 24/26，使用原生 TypeScript strip-types 与 `node:sqlite`，零重型原生编译依赖）
-- 至少安装并登录一个本机支持的客户端，或准备一个 OpenAI 兼容服务商 API Key
+- **Node.js `>= 22.18`**（原生运行 TypeScript 与内置 SQLite，无需额外编译）
+- 本机已登录至少一个支持的 AI 客户端，或准备一个 OpenAI 兼容 API Key
 
-### 安装与启动
+### 1. 安装并初始化
 
 ```sh
 git clone https://github.com/zengxiaohui985/cortex.git
 cd cortex
 npm ci --ignore-scripts
 npm run setup
+```
+
+`npm run setup` 会生成本机初始配置与随机调用密钥（不会覆盖已有配置）。
+
+### 2. 启动网关
+
+**方式 A：直接运行（适合试用）**
+
+```sh
 npm start
 ```
 
-`npm run setup` 会初始化本地配置并生成两把独立随机密钥（已有文件不会覆盖，`.env` 仅允许文件所有者读写）。默认监听：
-
-- **模型 API**：`http://127.0.0.1:18870/v1`
-- **本机管理台**：`http://127.0.0.1:18870/admin`（仅限本机访问，打开即用；持久密钥不进入页面或请求日志）
-
-查看本地密钥：
+**方式 B：安装为开机自启后台服务（推荐日常使用）**
 
 ```sh
-npm run key -- inference
-npm run key -- admin
+npm run service:install
 ```
 
-### 安装为系统后台常驻服务
+自动适配 macOS (`launchd`)、Linux (`systemd --user`) 与 Windows 计划任务，日志自动轮转。
+
+### 3. 打开控制台完成配置
+
+浏览器访问：**http://127.0.0.1:18870/admin**（仅限本机打开，免密直达）：
+
+1. 在 **「渠道管理」** 确认本机已自动发现的客户端，或添加你的 OpenAI 兼容服务商。
+2. 在 **「模型管理」** 为模型设置公开别名，按需开启多后端路由池与预算规则。
+3. 在 **「接入说明」** 一键复制 OpenCode / 通用客户端配置，粘贴即可使用。
+
+### 4. 开始调用
+
+在任何支持 OpenAI API 的工具中填写：
+
+- **Base URL**：`http://127.0.0.1:18870/v1`
+- **API Key**：在管理台「密钥管理」复制，或终端运行 `npm run key -- inference` 获取
+
+也可以用 `curl` 快速测试：
 
 ```sh
-npm run service:install    # 注册并启动后台服务（macOS launchd / Linux systemd / Windows schtasks）
-npm run service:status     # 查看运行状态与端口健康检查
+curl http://127.0.0.1:18870/v1/chat/completions \
+  -H "Authorization: Bearer YOUR_INFERENCE_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "your-model-alias",
+    "messages": [{"role": "user", "content": "你好，介绍一下你自己"}],
+    "stream": true
+  }'
+```
+
+---
+
+## 控制台功能一览
+
+| 模块 | 能做什么 |
+| --- | --- |
+| **概览** | 查看各客户端实时会员额度、今日/近 30 天用量与缓存命中占比 |
+| **用量统计** | 53 周活动热力图、按模型与日期下钻分析调用量与成功率 |
+| **模型管理** | 自定义公开模型别名、推理强度、可视化编排多后端路由池与预算规则 |
+| **渠道管理** | 查看本机客户端连接状态与路径覆盖；管理 OpenAI 兼容服务商与模型列表 |
+| **签到管理** | 统一查看支持签到的客户端状态，一键全部签到与每日提醒 |
+| **调用记录** | 查看请求耗时、命中渠道、Token 与缓存统计（不记录对话正文） |
+| **密钥管理** | 为手机、平板、不同编辑器签发独立访问密钥，随时启停或重置 |
+| **接入说明** | 自动生成 OpenCode 与通用 OpenAI 客户端的配置模板，一键复制 |
+
+---
+
+## 日常运维命令
+
+```sh
+npm run service:status     # 查看后台服务状态与端口健康检查
 npm run service:restart    # 重启后台服务
 npm run service:uninstall  # 卸载后台服务
+npm run doctor             # 诊断所有本机客户端连接状态（不消耗额度）
+npm run key -- inference   # 查看默认推理 API Key
 ```
 
 ---
 
-## 架构概览
+## 安全与隐私承诺
 
-| 目录 / 模块 | 职责 |
-| --- | --- |
-| `apps/gateway/main.ts` | 网关主入口：服务启动、鉴权、路由分发与生命周期管理 |
-| `apps/gateway/chat-pipeline.ts` | `/v1/chat/completions` 核心推理流水线（路由、流式/非流式、工具自愈、用量落库） |
-| `apps/gateway/admin-api.ts` | `/admin/api/*` 管理台接口（目录、路由、客户端/服务商、签到、用量、密钥） |
-| `apps/gateway/http-utils.ts` | 公共 HTTP 读写、错误码映射与安全校验工具 |
-| `apps/admin/index.html` + `style.css` | 零构建单页管理台（样式独立外链 + 5 分钟浏览器缓存） |
-| `packages/core/routing-pool.ts` | 多后端预算路由池、熔断冷却与 `(alias, sessionKey)` 粘性会话 |
-| `packages/core/store.ts` | SQLite（WAL + 预编译语句 + 写失效读缓存 + 按日聚合表） |
-| `packages/core/runtime.ts` | `ToolLedger` 工具轮次状态机与跨重启持久化 |
-| `packages/core/session-cache.ts` | 跨适配器共享 LRU 会话缓存与消息前缀哈希工具 |
-| `packages/core/swr-cache.ts` | 通用 Stale-While-Revalidate 异步刷新缓存 |
-| `packages/core/locator.ts` | 跨平台 3 级客户端发现层（覆盖 > 环境变量 > 自动发现） |
-| `packages/core/protocol.ts` | 消息/多模态归一化、`DelimitedTextStream` O(1) 流式协议解析 |
-| `packages/backend-adapters/*` | 各本机客户端适配器、共享 `sse-chat.ts` OpenAI SSE 传输层与额度查询 |
+1. **仅监听本机回环**：默认绑定 `127.0.0.1:18870`，管理台仅允许本机来源访问。
+2. **对话内容不落盘**：SQLite 仅保存请求耗时、模型名、Token 数等元数据；提示词、回复正文、图片、工具输出均不写入代理日志。
+3. **密钥隔离存储**：服务商 API Key 仅原子写入本地 `.env`（仅文件所有者可读写），不会写入 JSON 配置，也不会在管理台明文回显。
+4. **工具执行可控**：默认禁止上游客户端静默执行本地命令或原生工具，工具调用严格交由你的调用方客户端审批执行。
 
 ---
 
-## 验证与性能基准
+## 延伸文档与开发
+
+如果你想深入了解配置细节、接入新的客户端后端，或查看技术演进与基准测试：
+
+- [使用与配置指南](docs/usage.md)
+- [后端接入准则](docs/backend-integration.md)
+- [OpenCode 客户端兼容说明](integrations/opencode-v2/README.md)
+- [Cortex v2 健壮性加固、性能优化与架构演进报告](docs/cortex-v2-hardening-and-refactor-2026-12-06.md)
+
+本地开发验证：
 
 ```sh
-npm run typecheck          # TypeScript 严格类型检查
-npm test                   # 全量 348 项测试（含形式化不变量模型检验 & 随机属性测试）
-node scripts/bench.ts      # 网关可控路径微基准测试（SQLite / 流式解析 / 路由池 / 并发吞吐）
-npm run doctor             # 检查各客户端就绪状态（不消耗推理额度）
-npm run verify:release     # 发布前综合校验
-npm run smoke:features     # 端到端图片与工具冒烟（会消耗对应账号额度）
+npm run typecheck
+npm test
 ```
-
-### 测试与工程质量（`refactor/cortex-v2`）
-
-- **348 / 348 测试全绿**，包含：
-  - **形式化不变量模型检验**（`tests/invariants-model.test.ts`）：对 `SseWriter` 背压状态机、`ToolLedger` 轮次双射与持久化、`RoutingPool` 粘性会话与熔断兜底进行随机化状态机穷举验证。
-  - **零依赖自动收缩属性测试（PBT）**（`tests/helpers/prop.ts`、`tests/property-bugs.test.ts`）：覆盖 6 类历史高危边界缺陷（920+ 轮随机用例）。
-- **可控路径基准性能**（`node scripts/bench.ts` 实测）：
-  - SQLite `stats(today)`：`1.086 ms → 0.014 ms`（**~77x**）；`stats(all)`：`1.078 ms → <0.001 ms`（**>1000x**）
-  - SQLite `recent()`：`0.311 ms → 0.003 ms`（**~103x**）；`usageAnalytics(365)`：`0.243 ms → 0.007 ms`（**~35x**）
-  - `DelimitedTextStream` 256 KB 扫描：`1.328 ms → 0.424 ms`（**3.1x**）
-  - `/admin/api/catalog` 热态响应：`2~8 s → <1 ms`（**>1000x**）
-
-详见最新工程文档：[Cortex v2 健壮性加固、性能优化与架构瘦身报告（2026-12-06）](docs/cortex-v2-hardening-and-refactor-2026-12-06.md)。
-
----
-
-## 文档导航
-
-### 核心架构与演进记录
-
-- [Cortex v2 健壮性加固、性能优化与架构瘦身报告（2026-12-06）](docs/cortex-v2-hardening-and-refactor-2026-12-06.md)
-- [后端接入准则](docs/backend-integration.md)
-- [延迟优化、缓存命中率提升与管理台改版（2026-12-02 ~ 12-06）](docs/latency-cache-and-admin-2026-12-02.md)
-- [使用与配置](docs/usage.md)
-- [管理台设计规则](design-system/local-ai-gateway/MASTER.md)
-
-### 后端与客户端接入
-
-- [PhanthyWork 接入说明](docs/phanthywork.md)
-- [WorkBuddy 接入说明](docs/workbuddy.md)
-- [MiniMax Code 后端](docs/minimax-code.md)
-- [OpenCode V2 客户端兼容示例](integrations/opencode-v2/README.md)
-
-### 专题与历史技术文档
-
-- [缓存 Token 与缓存占比](docs/cache-usage.md) · [Gemini 缓存用量](docs/gemini-cache-usage.md) · [Token 用量统计](docs/token-usage.md)
-- [多密钥管理](docs/key-management.md) · [限制来源与容量策略](docs/resource-limits.md) · [无并发数量限制](docs/unlimited-execution.md)
-- [调用前检查与发布验收](docs/preventive-reliability.md) · [推理摘要转发](docs/reasoning.md) · [官方模型规格与窗口](docs/model-context-limits.md)
-- [Codex 大帧断开修复](docs/codex-large-frame-fix.md) · [长工具回复修复](docs/long-tool-json-recovery.md) · [稳定性修复（2026-11-30 / 12-01）](docs/stability-2026-11-30.md)
-- [OpenCode Context 计数修复](docs/opencode-context.md) · [速度检查](docs/speed.md) · [设计文档（早期蓝图）](docs/design.md)
-
----
-
-## 历史版本摘要
-
-- **v0.5.2-v2（2026-12-06，`refactor/cortex-v2`）**：形式化不变量检验与 4 个真实边界缺陷修复；零依赖 PBT 属性测试；SQLite/流式扫描/目录 SWR 加速（3x~1000x）；`main.ts` 拆分减重 76%、`index.html` 抽离 `style.css` 减重 29%、消除全部组件级浅色覆写与跨适配器重复传输/缓存代码。
-- **v0.5.2（2026-12-03 ~ 12-05）**：统一更名 **Cortex**；新增跨平台常驻服务与 3 级客户端发现、OpenAI 兼容直连服务商、多后端预算路由池、用量统计 53 周热力图、签到管理、极简浅/深双主题、TRAE / Qoder / MiniMax Code 接入及全模态增量前缀缓存复用。
-- **v0.4.8 ~ v0.5.1（2026-12-02 ~ 12-03）**：`ReadinessService` SWR、Antigravity / Codex / WorkBuddy 64 槽位 LRU 会话复用（缓存命中率 95%~98%）、PhanthyWork 接入与详细额度面板。
-- **v0.1.0 ~ v0.4.6**：基础 OpenAI 兼容网关、Codex/Antigravity/PhanthyWork 接入、客户端工具文本协议、多密钥管理、无并发限制执行器池。

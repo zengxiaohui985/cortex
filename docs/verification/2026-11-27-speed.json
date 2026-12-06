@@ -1,0 +1,86 @@
+{
+  "date": "2026-11-27",
+  "scope": "controlled local HTTP, one sample per setting; same prompt, unused tool definition",
+  "before": [
+    {
+      "model": "deepseek-4.1-flash",
+      "httpStatus": 200,
+      "firstContentMs": 20545,
+      "totalMs": 20546,
+      "characters": 564
+    },
+    {
+      "model": "deepseek-4.1-pro",
+      "httpStatus": 200,
+      "firstContentMs": 17022,
+      "totalMs": 17022,
+      "characters": 607
+    }
+  ],
+  "streamingDefaultExperiment": [
+    {
+      "model": "deepseek-4.1-flash",
+      "httpStatus": 200,
+      "firstContentMs": 15040,
+      "totalMs": 17916,
+      "characters": 577
+    },
+    {
+      "model": "deepseek-4.1-pro",
+      "httpStatus": 200,
+      "firstContentMs": 21350,
+      "totalMs": 22456,
+      "characters": 650
+    }
+  ],
+  "flashLow": [
+    {
+      "model": "deepseek-4.1-flash",
+      "httpStatus": 200,
+      "firstContentMs": 7897,
+      "totalMs": 11188,
+      "characters": 620
+    }
+  ],
+  "flashMedium": [
+    {
+      "model": "deepseek-4.1-flash",
+      "httpStatus": 200,
+      "firstContentMs": 16176,
+      "totalMs": 18559,
+      "characters": 601
+    }
+  ],
+  "decisions": {
+    "flash": "same real model, explicit low, incremental plain text with tools",
+    "gemini": "retain original raw text path, Cascade text experiment not enabled"
+  },
+  "limits": "Single controlled samples are not a latency guarantee. Flash low also reached 19.831s TTFT in a later run. One Gemini discovery failure occurred and then doctor recovered. No Windows UI latency measured.",
+  "initialProductionCheck": [
+    {
+      "model": "deepseek-4.1-flash",
+      "httpStatus": 200,
+      "streamMode": "incremental-text-buffered-tools",
+      "done": true,
+      "deltaEvents": 114,
+      "firstContentMs": 19831,
+      "totalMs": 22438,
+      "characters": 614
+    },
+    {
+      "model": "deepseek-4.1-pro",
+      "httpStatus": 502,
+      "streamMode": null,
+      "done": false,
+      "deltaEvents": 0,
+      "firstContentMs": -1,
+      "totalMs": 1612,
+      "characters": 0
+    }
+  ],
+  "effortConfirmation": {
+    "model": "gpt-6.1-sol",
+    "threadStartReasoningEffort": "low",
+    "inferencePerformed": false
+  }
+}

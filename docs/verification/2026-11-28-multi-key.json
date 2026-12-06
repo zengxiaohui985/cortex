@@ -1,0 +1,38 @@
+{
+  "date": "2026-11-28",
+  "version": "0.3.0",
+  "testsPassed": 74,
+  "typecheck": "passed",
+  "legacyKeyPreserved": true,
+  "newSecretsStoredAsHashes": true,
+  "keyScopedToolsAndProgress": "passed",
+  "independentLifecycleAndRestart": "passed",
+  "browserFixtureChecks": [
+    "menu labels",
+    "multiple key rows",
+    "metadata editing",
+    "status filtering",
+    "reset confirmation dialog",
+    "secret dialog and close cleanup",
+    "no JavaScript errors",
+    "no page horizontal overflow at normal desktop viewport"
+  ],
+  "notes": [
+    "Browser fixture has no production keys or model access.",
+    "Production default key will be verified without rotation, disabling, or revocation."
+  ],
+  "deployment": {
+    "health": {
+      "status": "ok",
+      "version": "0.3.0"
+    },
+    "defaultKeyRetained": true,
+    "existingClientModelsHTTP": 200,
+    "models": 5,
+    "inferenceKeyAdminHTTP": 401,
+    "keyCount": 1,
+    "historicalRequestsPreserved": 120
+  },
+  "productionBrowserVerified": true,
+  "screenshot": "docs/assets/key-management.png"
+}

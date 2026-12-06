@@ -1,0 +1,30 @@
+{
+  "pluginVersion": "1.3.8",
+  "copiedAt": "2026-12-02",
+  "files": {
+    "auth.mjs": {
+      "source": "shared/auth.mjs",
+      "sha256": "e3d958f87098b506e7025dfe16df05d51c5e89bad96d414397ac092defc331ce"
+    },
+    "gateway.mjs": {
+      "source": "shared/gateway.mjs",
+      "sha256": "cffe5a3d6c2c86e4b48e16ddc89db8cb714586721d32c8d216a20a7484272759"
+    },
+    "catalog.mjs": {
+      "source": "packages/phanthywork-opencode-plugin/src/catalog.mjs",
+      "sha256": "67f53a2739bbe433964d4756f3fe0ab11191dfaf959a87fc74c90a6b2bca183b"
+    },
+    "headers.mjs": {
+      "source": "packages/phanthywork-opencode-plugin/src/headers.mjs",
+      "sha256": "9d4a182efa216885e096cd966e263843f5ca5f2e6b4cdfaa17a1d1f95eab7e34"
+    },
+    "identity.mjs": {
+      "source": "packages/phanthywork-opencode-plugin/src/identity.mjs",
+      "sha256": "c84ead91e109efe5faaddcaa17fbb6532a8be211d9096942922faa870816a11a"
+    },
+    "device.mjs": {
+      "source": "packages/phanthywork-opencode-plugin/src/device.mjs",
+      "sha256": "fd81070c10843b15edddf02d46198d4934c7ed0e879fade73592dcd2acea356e"
+    }
+  }
+}

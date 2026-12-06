@@ -1,0 +1,23 @@
+{
+  "date": "2026-11-30",
+  "version": "0.3.3",
+  "deployment": "Admin HTML hot update; no proxy restart",
+  "checks": {
+    "typecheck": true,
+    "regressionTestsPassed": 82,
+    "scriptSyntax": true,
+    "modelTableShowsBothBackends": true,
+    "editorGPTContext": 828400,
+    "editorGoogleContext": 512000,
+    "editorShowsPublishedApiWindow": true,
+    "requestLogShowsObservedWindow": true,
+    "browserConsoleErrors": 0
+  },
+  "inferenceKeysAndRoutesChanged": false,
+  "screenshot": {
+    "file": "docs/assets/model-management-capacity.jpg",
+    "format": "JPEG",
+    "width": 1512,
+    "height": 734
+  }
+}

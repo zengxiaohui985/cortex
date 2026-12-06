@@ -1,0 +1,133 @@
+{
+  "date": "2026-12-02T03:04:08.212Z",
+  "model": "gemini-4-neon-high",
+  "samePrompt": true,
+  "reports": [
+    {
+      "round": 1,
+      "cacheLocations": [
+        {
+          "path": "trajectory.steps[].metadata.modelUsage",
+          "counters": {
+            "inputTokens": 5020,
+            "outputTokens": 33,
+            "thinkingOutputTokens": 31,
+            "responseOutputTokens": 2,
+            "cacheReadTokens": 12779
+          }
+        },
+        {
+          "path": "trajectory.generatorMetadata[].chatModel.usage",
+          "counters": {
+            "inputTokens": 5020,
+            "outputTokens": 33,
+            "thinkingOutputTokens": 31,
+            "responseOutputTokens": 2,
+            "cacheReadTokens": 12779
+          }
+        },
+        {
+          "path": "trajectory.generatorMetadata[].chatModel.retryInfos[].usage",
+          "counters": {
+            "inputTokens": 5020,
+            "outputTokens": 33,
+            "thinkingOutputTokens": 31,
+            "responseOutputTokens": 2,
+            "cacheReadTokens": 12779
+          }
+        }
+      ],
+      "usage": {
+        "inputTokens": 5020,
+        "outputTokens": 33,
+        "thinkingOutputTokens": 31,
+        "responseOutputTokens": 2,
+        "cacheReadTokens": 12779
+      },
+      "usageFieldNames": [
+        "model",
+        "inputTokens",
+        "outputTokens",
+        "thinkingOutputTokens",
+        "responseOutputTokens",
+        "cacheReadTokens",
+        "apiProvider",
+        "messageId",
+        "responseHeader",
+        "responseId"
+      ],
+      "completed": true,
+      "normalizedUsage": {
+        "inputTokens": 5020,
+        "outputTokens": 33,
+        "totalTokens": 5053,
+        "source": "antigravity-client",
+        "reasoningOutputTokens": 31
+      },
+      "seconds": 6.1
+    },
+    {
+      "round": 2,
+      "cacheLocations": [
+        {
+          "path": "trajectory.steps[].metadata.modelUsage",
+          "counters": {
+            "inputTokens": 6123,
+            "outputTokens": 40,
+            "thinkingOutputTokens": 38,
+            "responseOutputTokens": 2,
+            "cacheReadTokens": 11678
+          }
+        },
+        {
+          "path": "trajectory.generatorMetadata[].chatModel.usage",
+          "counters": {
+            "inputTokens": 6123,
+            "outputTokens": 40,
+            "thinkingOutputTokens": 38,
+            "responseOutputTokens": 2,
+            "cacheReadTokens": 11678
+          }
+        },
+        {
+          "path": "trajectory.generatorMetadata[].chatModel.retryInfos[].usage",
+          "counters": {
+            "inputTokens": 6123,
+            "outputTokens": 40,
+            "thinkingOutputTokens": 38,
+            "responseOutputTokens": 2,
+            "cacheReadTokens": 11678
+          }
+        }
+      ],
+      "usage": {
+        "inputTokens": 6123,
+        "outputTokens": 40,
+        "thinkingOutputTokens": 38,
+        "responseOutputTokens": 2,
+        "cacheReadTokens": 11678
+      },
+      "usageFieldNames": [
+        "model",
+        "inputTokens",
+        "outputTokens",
+        "thinkingOutputTokens",
+        "responseOutputTokens",
+        "cacheReadTokens",
+        "apiProvider",
+        "messageId",
+        "responseHeader",
+        "responseId"
+      ],
+      "completed": true,
+      "normalizedUsage": {
+        "inputTokens": 6123,
+        "outputTokens": 40,
+        "totalTokens": 6163,
+        "source": "antigravity-client",
+        "reasoningOutputTokens": 38
+      },
+      "seconds": 4.8
+    }
+  ]
+}

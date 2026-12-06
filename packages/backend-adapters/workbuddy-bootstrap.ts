@@ -1,0 +1,181 @@
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { join } from "node:path";
+import { homedir, tmpdir } from "node:os";
+import { setTimeout as delay } from "node:timers/promises";
+import { BackendError } from "./error.ts";
+import { JsonLineReader } from "./ndjson.ts";
+import type { WorkBuddyEndpoint } from "./workbuddy-client.ts";
+export const workBuddyBootstrapEnabled = () =>
+  process.env.CORTEX_WORKBUDDY_BOOTSTRAP_CONSENT === "1";
+const failed = () =>
+  new BackendError(
+    "workbuddy_initialization_failed",
+    "WorkBuddy 官方登录初始化失败，未发送模型请求。请检查客户端版本和登录状态。",
+    "workbuddy_initialization_failed",
+  );
+type Ready = { ready: true; pid: number; port: number; policy: "fields" };
+export class WorkBuddyBootstrapHost {
+  private child: ChildProcessWithoutNullStreams;
+  private ready: Promise<Ready>;
+  private closed = false;
+  private stopped?: Promise<void>;
+  private kill: typeof process.kill;
+  constructor(
+    endpoint: WorkBuddyEndpoint,
+    env: Record<string, string>,
+    cwd: string,
+    accountOnly: boolean,
+    dependencies: {
+      spawnProcess?: typeof spawn;
+      kill?: typeof process.kill;
+    } = {},
+  ) {
+    if (!workBuddyBootstrapEnabled()) throw failed();
+    this.kill = dependencies.kill ?? process.kill.bind(process);
+    const inherited: Record<string, string> = {};
+    for (const key of [
+      "PATH",
+      "LANG",
+      "LC_ALL",
+      "HTTP_PROXY",
+      "HTTPS_PROXY",
+      "ALL_PROXY",
+      "NO_PROXY",
+      "http_proxy",
+      "https_proxy",
+      "all_proxy",
+      "no_proxy",
+      "NODE_EXTRA_CA_CERTS",
+      "SSL_CERT_FILE",
+      "SSL_CERT_DIR",
+    ])
+      if (process.env[key]) inherited[key] = process.env[key]!;
+    this.child = (dependencies.spawnProcess ?? spawn)(
+      join(endpoint.app, "MacOS/Electron"),
+      [
+        fileURLToPath(
+          new URL("./workbuddy-bootstrap-helper.cjs", import.meta.url),
+        ),
+      ],
+      {
+        cwd,
+        detached: true,
+        stdio: ["pipe", "pipe", "pipe"],
+        env: {
+          ...inherited,
+          HOME: homedir(),
+          TMPDIR: tmpdir(),
+          ...env,
+          CORTEX_WORKBUDDY_BOOTSTRAP_CONSENT: "1",
+          CORTEX_WORKBUDDY_RUNTIME_MODE: accountOnly ? "account" : "model",
+        },
+      },
+    ) as ChildProcessWithoutNullStreams;
+    this.ready = new Promise((resolve, reject) => {
+      const reader = new JsonLineReader(65536);
+      this.child.stdout.on("data", (chunk) => {
+        try {
+          reader.push(chunk, (line) => {
+            const value = JSON.parse(line);
+            if (value.error) {
+              reject(failed());
+              return false;
+            }
+            if (
+              Object.keys(value).sort().join(",") !== "pid,policy,port,ready" ||
+              value.ready !== true ||
+              value.policy !== "fields" ||
+              !Number.isSafeInteger(value.pid) ||
+              value.pid < 1 ||
+              !Number.isSafeInteger(value.port) ||
+              value.port < 1 ||
+              value.port > 65535
+            )
+              throw failed();
+            resolve(value);
+            return false;
+          });
+        } catch {
+          reject(failed());
+        }
+      });
+      this.child.once("error", () => reject(failed()));
+      this.child.once("close", () => {
+        this.closed = true;
+        reject(failed());
+      });
+    });
+    void this.ready.catch(() => {});
+    this.child.stderr.resume();
+    this.child.stdin.on("error", () => {});
+  }
+  async open(signal?: AbortSignal) {
+    let timer: NodeJS.Timeout | undefined;
+    let onAbort: (() => void) | undefined;
+    try {
+      signal?.throwIfAborted();
+      const bounded = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(failed()), 35000);
+        onAbort = () => reject(signal!.reason);
+        signal?.addEventListener("abort", onAbort, { once: true });
+      });
+      const info = await Promise.race([this.ready, bounded]);
+      signal?.throwIfAborted();
+      return {
+        pid: info.pid,
+        runtimeId: "owned-bootstrap-" + this.child.pid,
+        acpEndpoint: `http://127.0.0.1:${info.port}/api/v1/acp`,
+      };
+    } finally {
+      if (timer) clearTimeout(timer);
+      if (onAbort) signal?.removeEventListener("abort", onAbort);
+    }
+  }
+  private gone() {
+    if (!this.child.pid) return this.closed;
+    try {
+      this.kill(-this.child.pid, 0);
+      return false;
+    } catch (e: any) {
+      return e.code === "ESRCH";
+    }
+  }
+  private signalGroup(signal: NodeJS.Signals) {
+    if (this.child.pid)
+      try {
+        this.kill(-this.child.pid, signal);
+      } catch {}
+  }
+  stop() {
+    return (this.stopped ??= this.stopOnce());
+  }
+  private async stopOnce() {
+    this.child.stdin.end();
+    const terminate = setTimeout(() => this.signalGroup("SIGTERM"), 3000);
+    const force = setTimeout(() => this.signalGroup("SIGKILL"), 6000);
+    terminate.unref();
+    force.unref();
+    try {
+      const until = Date.now() + 8000;
+      while ((!this.closed || !this.gone()) && Date.now() < until)
+        await delay(50);
+      if (!this.closed || !this.gone()) {
+        this.signalGroup("SIGKILL");
+        const error = new BackendError(
+          "workbuddy_cleanup_failed",
+          "尚未确认 WorkBuddy 独立执行器退出，未自动重发。",
+          "workbuddy_executor_exit_unconfirmed",
+        );
+        error.cleanupPending = (async () => {
+          while (!this.closed || !this.gone())
+            await delay(1000, undefined, { ref: false });
+        })();
+        throw error;
+      }
+    } finally {
+      clearTimeout(terminate);
+      clearTimeout(force);
+    }
+  }
+}

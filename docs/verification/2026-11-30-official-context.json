@@ -1,0 +1,100 @@
+{
+  "date": "2026-11-30",
+  "version": "0.3.3",
+  "codexProbes": [
+    {
+      "model": "gpt-6-astra",
+      "configuredContextWindow": 1050000,
+      "reportedModelContextWindow": 828400,
+      "status": "completed"
+    },
+    {
+      "model": "gpt-6.1-sol",
+      "configuredContextWindow": 1050000,
+      "reportedModelContextWindow": 828400,
+      "status": "completed"
+    },
+    {
+      "model": "gpt-6.1-terra",
+      "configuredContextWindow": 1050000,
+      "reportedModelContextWindow": 828400,
+      "status": "completed"
+    }
+  ],
+  "googleProbes": [
+    {
+      "model": "gemini-4-neon-high",
+      "contextFields": {
+        "trajectory.generatorMetadata.0.chatModel.chatStartMetadata.contextWindowMetadata.maxContextTokens": 512000,
+        "trajectory.generatorMetadata.0.plannerConfig.knowledgeConfig.maxContextTokens": 200000,
+        "trajectory.executorMetadatas.0.cascadeConfig.plannerConfig.knowledgeConfig.maxContextTokens": 200000
+      },
+      "hasUsage": true
+    },
+    {
+      "model": "gemini-4-hydrogen-high",
+      "contextFields": {
+        "trajectory.generatorMetadata.0.chatModel.chatStartMetadata.contextWindowMetadata.maxContextTokens": 512000,
+        "trajectory.generatorMetadata.0.plannerConfig.knowledgeConfig.maxContextTokens": 200000,
+        "trajectory.executorMetadatas.0.cascadeConfig.plannerConfig.knowledgeConfig.maxContextTokens": 200000
+      },
+      "hasUsage": true
+    }
+  ],
+  "tests": {
+    "passed": 82,
+    "typecheck": true
+  },
+  "notVerified": "No million-token payload stress test; Windows runtime requires config merge and restart",
+  "productionCheck": {
+    "health": {
+      "status": "ok",
+      "version": "0.3.3"
+    },
+    "generatedLimits": {
+      "deepseek-4.1-flash": {
+        "context": 512000,
+        "output": 65536
+      },
+      "deepseek-4.1-pro": {
+        "context": 512000,
+        "output": 65536
+      },
+      "glm-5.4": {
+        "context": 828400,
+        "output": 128000
+      },
+      "glm-5.3": {
+        "context": 828400,
+        "output": 128000
+      },
+      "glm-5.3-flash": {
+        "context": 828400,
+        "output": 128000
+      }
+    },
+    "smokes": [
+      {
+        "alias": "glm-5.3-flash",
+        "usageReturned": true,
+        "totalTokens": 15590
+      },
+      {
+        "alias": "deepseek-4.1-flash",
+        "usageReturned": true,
+        "totalTokens": 14617
+      }
+    ],
+    "recordedWindows": {
+      "glm-5.3-flash": 828400,
+      "deepseek-4.1-flash": 512000
+    },
+    "macConfigMatches": true
+  },
+  "adminGuideUIVerified": {
+    "version": "0.3.3",
+    "googleContext": 512000,
+    "gptContext": 828400,
+    "showsPublishedAndClientWindowsSeparately": true
+  }
+}

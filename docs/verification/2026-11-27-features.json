@@ -1,0 +1,39 @@
+{
+  "date": "2026-11-27",
+  "scope": "local gateway HTTP; OpenCode not tested",
+  "results": [
+    {
+      "model": "deepseek-4.1-flash",
+      "scenario": "image",
+      "passed": true,
+      "expected": "red green",
+      "actual": "red green"
+    },
+    {
+      "model": "deepseek-4.1-flash",
+      "scenario": "tools",
+      "passed": true,
+      "toolCallReturnedToClient": true,
+      "actualResultUsed": true
+    },
+    {
+      "model": "deepseek-4.1-pro",
+      "scenario": "image",
+      "passed": true,
+      "expected": "red green",
+      "actual": "red green"
+    },
+    {
+      "model": "deepseek-4.1-pro",
+      "scenario": "tools",
+      "passed": true,
+      "toolCallReturnedToClient": true,
+      "actualResultUsed": true
+    }
+  ],
+  "passed": true,
+  "protocol_tests_passed": 21,
+  "typecheck": "passed",
+  "tool_call_mode": "text_protocol",
+  "windows_opencode": "not_run"
+}

@@ -1,0 +1,51 @@
+{
+  "date": "2026-11-30",
+  "version": "0.3.4",
+  "sourceFailure": "chatcmpl-d404e98d-cc98-4f3a-a9d9-c51354a67e93",
+  "rootError": "unframed_tool_call",
+  "chainedError": "dispatch_interrupted",
+  "firstContentMs": null,
+  "firstReasoningMs": 7874,
+  "reasoningChars": 1479,
+  "testsPassed": 85,
+  "typecheck": true,
+  "installedOpenCodeFixture": {
+    "version": "1.18.31",
+    "mainRequests": 1,
+    "errorName": "UnknownError",
+    "explicitFailureMessage": true,
+    "exitCode": 1,
+    "cloudInference": false
+  },
+  "deployment": "0.3.4 running",
+  "recovery": {
+    "recoveredRound": "call_8d915ddd47e94d198f941dbad85e5e66",
+    "failedRequest": "chatcmpl-d404e98d-cc98-4f3a-a9d9-c51354a67e93",
+    "priorIssuingRequest": "chatcmpl-7f09d8d3-e6df-4643-a36d-c6b86c722237",
+    "calls": 5,
+    "state": "pending",
+    "originalScopeSchemaHistoryAndResultBindingsPreserved": true,
+    "toolsExecutedDuringRecovery": 0,
+    "automaticModelReplay": false
+  },
+  "productionCheck": {
+    "health": {
+      "status": "ok",
+      "version": "0.3.4"
+    },
+    "activeBeforeProbe": 0,
+    "realGoogleToolRoundTrip": {
+      "passed": true,
+      "toolIntents": 1,
+      "syntheticResultsReturned": 1,
+      "userToolsExecuted": 0,
+      "streamUsageReturned": true
+    },
+    "recoveredUserRound": {
+      "state": "pending",
+      "calls": 5,
+      "recoveryAuditPresent": true
+    }
+  },
+  "keysAndMappingsUnchanged": true
+}

@@ -1,0 +1,49 @@
+{
+  "name": "local-ai-gateway",
+  "private": true,
+  "version": "0.5.2",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "start": "node --env-file-if-exists=.env apps/gateway/main.ts",
+    "service:install": "node scripts/service.ts install",
+    "service:uninstall": "node scripts/service.ts uninstall",
+    "service:status": "node scripts/service.ts status",
+    "service:restart": "node scripts/service.ts restart",
+    "doctor": "node scripts/doctor.ts",
+    "test": "node --test tests/*.test.ts",
+    "smoke:text": "node scripts/smoke-text.ts",
+    "setup": "node scripts/setup.ts",
+    "key": "node scripts/show-key.ts",
+    "smoke:features": "node scripts/smoke-features.ts",
+    "typecheck": "tsc --noEmit",
+    "format": "prettier --write apps packages scripts tests tsconfig.json",
+    "smoke:stream-tools": "node scripts/smoke-stream-tools.ts",
+    "check:opencode-reasoning": "node scripts/check-opencode-reasoning.ts",
+    "check:opencode-tools": "node scripts/check-opencode-tools.ts",
+    "check:local-opencode": "node scripts/check-local-opencode.ts",
+    "check:local-reasoning": "node scripts/check-local-reasoning.ts",
+    "check:opencode-progress": "node scripts/check-opencode-progress.ts",
+    "check:opencode-native-reasoning": "python3 scripts/check-opencode-native-reasoning.py",
+    "check:opencode-fixed-tier": "node scripts/check-opencode-fixed-tier.ts",
+    "check:opencode-usage": "node scripts/check-opencode-usage.ts",
+    "check:opencode-long-task": "node scripts/check-opencode-long-task.ts",
+    "check:opencode-slow-turn": "node scripts/check-opencode-slow-turn.ts",
+    "verify:release": "node scripts/verify-release.ts",
+    "check:opencode-workbuddy": "node scripts/check-opencode-workbuddy.ts",
+    "check:opencode-phanthy": "node scripts/check-opencode-phanthy.ts",
+    "check:opencode-qoder": "node scripts/check-opencode-qoder.ts",
+    "check:opencode-minimax": "node scripts/check-opencode-minimax.ts"
+  },
+  "dependencies": {
+    "ajv": "8.20.0",
+    "ajv-formats": "3.0.1"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.11",
+    "prettier": "3.10.1",
+    "typescript": "7.0.2"
+  }
+}

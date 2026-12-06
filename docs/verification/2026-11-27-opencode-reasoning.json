@@ -1,0 +1,6 @@
+{
+  "scope": "isolated installed OpenCode; synthetic transport, no model inference or tools",
+  "passed": true,
+  "reasoningEvents": 1,
+  "textEvents": 1
+}

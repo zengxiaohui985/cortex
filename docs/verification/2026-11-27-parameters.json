@@ -1,0 +1,25 @@
+{
+  "version": "0.1.1",
+  "tests": 26,
+  "typecheck": "passed",
+  "results": [
+    {
+      "model": "deepseek-4.1-flash",
+      "stream": false,
+      "httpStatus": 200,
+      "content": "PARAMETERS_OK",
+      "errorCode": null,
+      "ignoredParameters": "max_tokens,temperature,top_p",
+      "passed": true
+    },
+    {
+      "model": "deepseek-4.1-pro",
+      "stream": true,
+      "httpStatus": 200,
+      "content": "PARAMETERS_OK",
+      "errorCode": null,
+      "ignoredParameters": "max_tokens,temperature,top_p",
+      "passed": true
+    }
+  ]
+}

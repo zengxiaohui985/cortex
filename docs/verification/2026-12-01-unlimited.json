@@ -1,0 +1,119 @@
+{
+  "version": "0.4.1",
+  "unitTests": 180,
+  "releaseChecks": [
+    {
+      "name": "typecheck",
+      "passed": true,
+      "durationMs": 263
+    },
+    {
+      "name": "protocol-regressions",
+      "passed": true,
+      "durationMs": 1633
+    },
+    {
+      "name": "opencode-usage",
+      "passed": true,
+      "durationMs": 1957
+    },
+    {
+      "name": "v1-metadata-compatibility-and-independent-executors",
+      "passed": true,
+      "durationMs": 12571
+    },
+    {
+      "name": "same-codex-backend-background-and-task",
+      "passed": true,
+      "durationMs": 1943
+    },
+    {
+      "name": "queue-timeout-before-dispatch-no-replay",
+      "passed": true,
+      "durationMs": 1879
+    },
+    {
+      "name": "timeout-before-output-no-replay",
+      "passed": true,
+      "durationMs": 1920
+    },
+    {
+      "name": "timeout-after-partial-no-replay",
+      "passed": true,
+      "durationMs": 2119
+    },
+    {
+      "name": "disconnect-before-output-no-replay",
+      "passed": true,
+      "durationMs": 1887
+    },
+    {
+      "name": "disconnect-after-partial-no-replay",
+      "passed": true,
+      "durationMs": 2102
+    },
+    {
+      "name": "twelve-tools-with-injected-failures",
+      "passed": true,
+      "durationMs": 7131
+    },
+    {
+      "name": "slow-100-second-tool-roundtrip",
+      "passed": true,
+      "durationMs": 102489
+    }
+  ],
+  "fingerprint": "26c4ea7548c5a6b3df5efb2b9843297dcefe507a7cb55356a9c09c0d378eeed0",
+  "concurrencyMode": "unlimited",
+  "proxyLimit": null,
+  "backgroundReservation": false,
+  "backendConcurrencyLimits": null,
+  "mockSimultaneousJobs": 100,
+  "mockSimultaneousHttpRequests": 64,
+  "antigravityRequestIsolationVerified": true,
+  "cloudInference": false,
+  "postDeployment": {
+    "version": "0.4.1",
+    "readiness": true,
+    "releaseStatus": "verified",
+    "scheduling": {
+      "total_active": 0,
+      "total_limit": null,
+      "concurrency_mode": "unlimited",
+      "queue_length": 0,
+      "queue_limit": null,
+      "interactive_active": 0,
+      "interactive_queued": 0,
+      "background_active": 0,
+      "background_queued": 0,
+      "background_limit": null,
+      "background_queue_limit": null,
+      "queue_timeout_ms": 0,
+      "quarantined_executors": 0,
+      "totalLimit": null,
+      "backendLimits": {
+        "codex-client": null,
+        "antigravity-client": null
+      },
+      "backendPolicies": {
+        "codex-client": {
+          "concurrency": "global",
+          "isolation": "process",
+          "source": "independent_connections_verified"
+        },
+        "antigravity-client": {
+          "concurrency": "global",
+          "isolation": "cascade",
+          "source": "request_scoped_cascades"
+        }
+      },
+      "queueTimeoutMs": null,
+      "requestTimeoutMs": 700000
+    },
+    "maxConcurrency": null,
+    "macClassifierRemoved": true,
+    "otherConfigUnchanged": true,
+    "protectedFilesUnchanged": true,
+    "cloudInference": false
+  }
+}

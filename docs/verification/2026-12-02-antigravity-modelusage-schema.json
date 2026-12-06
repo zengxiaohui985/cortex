@@ -1,0 +1,124 @@
+{
+  "message": "ModelUsageStats",
+  "fields": [
+    {
+      "name": "model",
+      "number": 1,
+      "type": 14,
+      "jsonName": "model",
+      "typeName": ".exa.codeium_common_pb.Model"
+    },
+    {
+      "name": "input_tokens",
+      "number": 2,
+      "type": 4,
+      "jsonName": "inputTokens",
+      "typeName": ""
+    },
+    {
+      "name": "output_tokens",
+      "number": 3,
+      "type": 4,
+      "jsonName": "outputTokens",
+      "typeName": ""
+    },
+    {
+      "name": "thinking_output_tokens",
+      "number": 9,
+      "type": 4,
+      "jsonName": "thinkingOutputTokens",
+      "typeName": ""
+    },
+    {
+      "name": "response_output_tokens",
+      "number": 10,
+      "type": 4,
+      "jsonName": "responseOutputTokens",
+      "typeName": ""
+    },
+    {
+      "name": "cache_write_tokens",
+      "number": 4,
+      "type": 4,
+      "jsonName": "cacheWriteTokens",
+      "typeName": ""
+    },
+    {
+      "name": "cache_read_tokens",
+      "number": 5,
+      "type": 4,
+      "jsonName": "cacheReadTokens",
+      "typeName": ""
+    },
+    {
+      "name": "api_provider",
+      "number": 6,
+      "type": 14,
+      "jsonName": "apiProvider",
+      "typeName": ".exa.codeium_common_pb.APIProvider"
+    },
+    {
+      "name": "message_id",
+      "number": 7,
+      "type": 9,
+      "jsonName": "messageId",
+      "typeName": ""
+    },
+    {
+      "name": "response_header",
+      "number": 8,
+      "type": 11,
+      "jsonName": "responseHeader",
+      "typeName": ".exa.codeium_common_pb.ModelUsageStats.ResponseHeaderEntry"
+    },
+    {
+      "name": "response_id",
+      "number": 11,
+      "type": 9,
+      "jsonName": "responseId",
+      "typeName": ""
+    },
+    {
+      "name": "provider_assigned_message_id",
+      "number": 12,
+      "type": 9,
+      "jsonName": "providerAssignedMessageId",
+      "typeName": ""
+    },
+    {
+      "name": "service_tier",
+      "number": 13,
+      "type": 9,
+      "jsonName": "serviceTier",
+      "typeName": ""
+    },
+    {
+      "name": "prompt_tokens_details",
+      "number": 14,
+      "type": 11,
+      "jsonName": "promptTokensDetails",
+      "typeName": ".exa.codeium_common_pb.ModalityTokenCount"
+    },
+    {
+      "name": "cache_tokens_details",
+      "number": 15,
+      "type": 11,
+      "jsonName": "cacheTokensDetails",
+      "typeName": ".exa.codeium_common_pb.ModalityTokenCount"
+    },
+    {
+      "name": "candidates_tokens_details",
+      "number": 16,
+      "type": 11,
+      "jsonName": "candidatesTokensDetails",
+      "typeName": ".exa.codeium_common_pb.ModalityTokenCount"
+    },
+    {
+      "name": "tool_use_prompt_tokens_details",
+      "number": 17,
+      "type": 11,
+      "jsonName": "toolUsePromptTokensDetails",
+      "typeName": ".exa.codeium_common_pb.ModalityTokenCount"
+    }
+  ]
+}

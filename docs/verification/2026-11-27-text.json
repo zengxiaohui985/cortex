@@ -1,0 +1,31 @@
+{
+  "date": "2026-11-27",
+  "stage": "p0-text",
+  "tests": {
+    "passed": 7,
+    "failed": 0
+  },
+  "live_smoke": [
+    {
+      "alias": "deepseek-4.1-flash",
+      "adapter": "codex-client",
+      "requested_upstream_model": "gpt-6.1-sol",
+      "http_status": 200,
+      "response": "GATEWAY_OK",
+      "passed": true
+    },
+    {
+      "alias": "probe-antigravity-flash",
+      "adapter": "antigravity-client",
+      "requested_upstream_model": "MODEL_PLACEHOLDER_M318",
+      "reported_upstream_model": null,
+      "http_status": 200,
+      "response": "GATEWAY_OK",
+      "passed": true
+    }
+  ],
+  "windows_tool_loop": "not_run",
+  "neon_model_id": null,
+  "original_bridge_called": false,
+  "credentials_persisted": false
+}

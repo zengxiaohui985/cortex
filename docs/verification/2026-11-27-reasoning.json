@@ -1,0 +1,28 @@
+{
+  "date": "2026-11-27",
+  "scope": "local direct adapters and isolated OpenCode transport; Windows UI not tested",
+  "codexDirectProbe": {
+    "model": "gpt-6.1-sol",
+    "effort": "low",
+    "summaryEvents": 2,
+    "summaryChars": 62,
+    "firstSummaryMs": 16170,
+    "firstAnswerMs": 19591,
+    "totalMs": 19770,
+    "summaryContentPersisted": false
+  },
+  "antigravity": {
+    "summarySupportedForCurrentTransport": false,
+    "imagesEnabled": false,
+    "currentTransport": "GetModelResponse (response string only)",
+    "trajectoryIsolation": "failed; observed GENERIC native command tool in owned math test",
+    "customAgent": "rejected by current service; builtin_agent only allowed for this caller",
+    "fallback": "retain raw text; no native trajectory inference, no new API key"
+  },
+  "opencode": {
+    "installedVersion": "1.18.31",
+    "syntheticTransportPassed": true,
+    "reasoningEvents": 1,
+    "textEvents": 1
+  }
+}

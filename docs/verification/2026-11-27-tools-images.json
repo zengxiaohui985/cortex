@@ -1,0 +1,88 @@
+{
+  "date": "2026-11-27",
+  "version": "0.2.1",
+  "testsPassed": 50,
+  "typecheck": "passed",
+  "toolLedger": {
+    "persistent": true,
+    "ttlHours": 24,
+    "metadataOnly": true,
+    "restartPendingRound": "passed",
+    "replayAfterRestart": "denied",
+    "interruptedDispatch": "not-replayed",
+    "reasonCodes": true
+  },
+  "opencode": {
+    "installedVersion": "1.18.31",
+    "isolatedRealReadTool": "passed",
+    "assistantTextBeforeTool": "passed",
+    "WindowsUI": "not-tested"
+  },
+  "antigravity": {
+    "image": {
+      "date": "2026-11-27",
+      "scope": "local gateway HTTP; OpenCode not tested",
+      "results": [
+        {
+          "model": "deepseek-4.1-pro",
+          "scenario": "image",
+          "passed": true,
+          "expected": "red green",
+          "actual": "red green"
+        },
+        {
+          "model": "deepseek-4.1-pro",
+          "scenario": "tools",
+          "passed": true,
+          "toolCallReturnedToClient": true,
+          "actualResultUsed": true
+        }
+      ],
+      "passed": true
+    },
+    "imageWithClientTools": {
+      "date": "2026-11-27",
+      "scope": "local gateway HTTP; OpenCode not tested",
+      "results": [
+        {
+          "model": "deepseek-4.1-pro",
+          "scenario": "image-tools",
+          "passed": true,
+          "toolCallReturnedToClient": true,
+          "actualResultUsed": true
+        }
+      ],
+      "passed": true
+    },
+    "productionImage": {
+      "date": "2026-11-27",
+      "scope": "local gateway HTTP; OpenCode not tested",
+      "results": [
+        {
+          "model": "deepseek-4.1-pro",
+          "scenario": "image",
+          "passed": true,
+          "expected": "yellow blue",
+          "actual": "yellow blue"
+        }
+      ],
+      "passed": true
+    },
+    "nativeCommand": {
+      "status": "error",
+      "commandIdPresent": false,
+      "markerCreated": false
+    },
+    "nativeRead": {
+      "randomFileContentRead": false
+    },
+    "globalSettingsChanged": false
+  },
+  "runtime": {
+    "managementLANStatus": 403,
+    "modelsWithoutKeyStatus": 401,
+    "modelsWithExistingKeyStatus": 200,
+    "inferenceKeyChanged": false,
+    "imagesEnabledBothAliases": true
+  }
+}

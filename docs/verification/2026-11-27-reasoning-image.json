@@ -1,0 +1,14 @@
+{
+  "date": "2026-11-27",
+  "scope": "local gateway HTTP; OpenCode not tested",
+  "results": [
+    {
+      "model": "deepseek-4.1-flash",
+      "scenario": "image",
+      "passed": true,
+      "expected": "green red",
+      "actual": "green red"
+    }
+  ],
+  "passed": true
+}

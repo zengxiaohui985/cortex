@@ -1,0 +1,104 @@
+{
+  "date": "2026-11-28",
+  "version": "0.2.5",
+  "validation": {
+    "testSuite": {
+      "passed": 64
+    },
+    "typecheck": "passed",
+    "progressTestsAfterRedirectGuard": {
+      "passed": 3
+    }
+  },
+  "openCodeNativeProgress": {
+    "scope": "installed OpenCode server, actual plugin and native tui.toast.show events, isolated synthetic model",
+    "passed": true,
+    "backendCalls": 1,
+    "toasts": [
+      {
+        "title": "系统进度（非模型思考）",
+        "message": "正在连接本地网关 · 请求已用时 0 秒",
+        "elapsedMs": 1211,
+        "beforeAnswer": true
+      },
+      {
+        "title": "系统进度（非模型思考）",
+        "message": "等待模型首段输出 · 请求已用时 0 秒",
+        "elapsedMs": 1714,
+        "beforeAnswer": true
+      },
+      {
+        "title": "系统进度（非模型思考）",
+        "message": "已收到模型响应，正在交给 OpenCode 显示",
+        "elapsedMs": 2140,
+        "beforeAnswer": false
+      }
+    ],
+    "modelTextUnchanged": true,
+    "noFakeReasoning": true
+  },
+  "gptSummaryModeComparison": [
+    {
+      "summaryMode": "auto",
+      "totalMs": 6529,
+      "firstBody": 6205,
+      "summaryChars": 0,
+      "bodyChars": 47
+    },
+    {
+      "summaryMode": "concise",
+      "totalMs": 6756,
+      "firstBody": 6498,
+      "summaryChars": 0,
+      "bodyChars": 47
+    }
+  ],
+  "observedRequests": {
+    "googleScreenshot": {
+      "totalMs": 6622,
+      "firstSummaryMs": 6071,
+      "firstBodyMs": 6071,
+      "summaryChars": 278
+    },
+    "gptScreenshot": [
+      {
+        "totalMs": 8656,
+        "firstBodyMs": 7956,
+        "summaryChars": 0
+      },
+      {
+        "totalMs": 9095,
+        "firstBodyMs": 7845,
+        "summaryChars": 0
+      }
+    ],
+    "productionImageDedup": {
+      "totalMs": 3911,
+      "sessionReadyMs": 518,
+      "firstBodyMs": 3901,
+      "imagesReceived": 2,
+      "imagesForwarded": 1,
+      "bytesReceived": 3490,
+      "bytesForwarded": 1745,
+      "summaryChars": 0
+    }
+  },
+  "limitations": [
+    "System progress is a native OpenCode notification, separate from model reasoning.",
+    "Upstream reasoning summary may be empty or arrive near answer output.",
+    "Image byte reduction is verified; a causal speed improvement is not established.",
+    "Existing interactive OpenCode processes must restart to load the plugin."
+  ],
+  "deployment": {
+    "health": {
+      "status": "ok",
+      "version": "0.2.5"
+    },
+    "macOpenCodeConfigLoaded": true,
+    "existingPluginsPreserved": true,
+    "mappedModelsVerified": 5,
+    "progressWithoutKeyHTTP": 401,
+    "unknownProgressWithKeyHTTP": 404,
+    "interactiveOpenCodeRestartRequired": true
+  }
+}

@@ -1,0 +1,998 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { createConnection, type Socket } from "node:net";
+import { readFile, stat, mkdtemp, rm, realpath } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { createHash, randomUUID, randomBytes } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
+import { BackendError } from "./error.ts";
+import { resourceLimits } from "../core/resource-limits.ts";
+import {
+  WorkBuddyBootstrapHost,
+  workBuddyBootstrapEnabled,
+} from "./workbuddy-bootstrap.ts";
+const exec = promisify(execFile);
+const unavailable = () =>
+  new BackendError(
+    "workbuddy_unavailable",
+    "请启动并登录 Mac 上的 WorkBuddy 官方客户端。",
+    "workbuddy_runtime_unavailable",
+  );
+export const workBuddyDormantMessage =
+  "WorkBuddy 已打开，但 Cortex 所需的后台模型服务尚未就绪。当前版本尚未支持自动初始化；可以浏览模型目录，暂不能调用。";
+const dormant = () =>
+  new BackendError(
+    "workbuddy_runtime_dormant",
+    workBuddyDormantMessage,
+    "workbuddy_runtime_dormant",
+  );
+const appProcessPattern =
+  /^(\d+)\s+(\d+)\s+(\d+)\s+(\/Applications\/(?:WorkBuddy\.app|\.WorkBuddy\.app\.installing\.[A-Za-z0-9.]+)\/Contents)\/MacOS\/Electron$/;
+/** Only process names/PIDs/UIDs, never argv or environment. */
+export function workBuddyDesktopCandidates(output: string, owner: number) {
+  const rows = output.split("\n").flatMap((line) => {
+    const m = line.trim().match(appProcessPattern);
+    return m && Number(m[1]) === owner
+      ? [{ pid: Number(m[2]), parent: Number(m[3]), app: m[4] }]
+      : [];
+  });
+  const ids = new Set(rows.map((row) => row.pid));
+  const roots = rows.filter((row) => !ids.has(row.parent));
+  return roots;
+}
+export function workBuddyDesktopProcess(output: string, owner: number) {
+  const roots = workBuddyDesktopCandidates(output, owner);
+  return roots.length === 1 ? roots[0] : null;
+}
+export async function discoverWorkBuddyDesktop() {
+  try {
+    if (process.platform !== "darwin") throw unavailable();
+    const { stdout } = await exec(
+      "/bin/ps",
+      ["-axo", "uid=,pid=,ppid=,comm="],
+      { timeout: 3000, maxBuffer: 1024 * 1024 },
+    );
+    // Our independent Electron helpers have the same executable name. The
+    // official desktop is the process that owns its documented probe listener.
+    const candidates = await Promise.all(
+      workBuddyDesktopCandidates(stdout, process.getuid!()).map(
+        async (candidate) => {
+          try {
+            const { stdout: listeners } = await exec(
+              "/usr/sbin/lsof",
+              [
+                "-nP",
+                "-a",
+                "-p",
+                String(candidate.pid),
+                "-iTCP",
+                "-sTCP:LISTEN",
+                "-Fn",
+              ],
+              { timeout: 3000, maxBuffer: 65536 },
+            );
+            const port = listeners.match(
+              /^n127\.0\.0\.1:(18488|18489|18490)$/m,
+            )?.[1];
+            return port ? { ...candidate, port } : null;
+          } catch {
+            return null;
+          }
+        },
+      ),
+    );
+    const desktops = candidates.filter((candidate) => candidate !== null);
+    if (desktops.length !== 1) throw unavailable();
+    const desktop = desktops[0];
+    const { stdout: bundle } = await exec(
+      "/usr/bin/plutil",
+      [
+        "-extract",
+        "CFBundleIdentifier",
+        "raw",
+        "-o",
+        "-",
+        join(desktop.app, "Info.plist"),
+      ],
+      { timeout: 3000, maxBuffer: 8192 },
+    );
+    if (bundle.trim() !== "com.tencent.workbuddy.mac") throw unavailable();
+    const { stdout: version } = await exec(
+      "/usr/bin/plutil",
+      [
+        "-extract",
+        "CFBundleShortVersionString",
+        "raw",
+        "-o",
+        "-",
+        join(desktop.app, "Info.plist"),
+      ],
+      { timeout: 3000, maxBuffer: 8192 },
+    );
+    const response = await fetch(
+      `http://127.0.0.1:${desktop.port}/workbuddy/probe`,
+      {
+        redirect: "error",
+        credentials: "omit",
+        signal: AbortSignal.timeout(2000),
+      },
+    );
+    const probe = await response.json();
+    if (
+      !response.ok ||
+      probe?.ok !== true ||
+      probe.app !== "workbuddy-desktop" ||
+      probe.version !== version.trim()
+    )
+      throw unavailable();
+    return {
+      ...desktop,
+      version: version.trim(),
+      config: join(homedir(), ".workbuddy"),
+      product: join(homedir(), ".workbuddy/cache/acc-product-config-v3.json"),
+    };
+  } catch {
+    throw unavailable();
+  }
+}
+async function readWorkBuddyProduct(endpoint: {
+  product: string;
+  version: string;
+}) {
+  const info = await stat(endpoint.product);
+  if (
+    !info.isFile() ||
+    info.uid !== process.getuid!() ||
+    info.size > resourceLimits.upstreamBytes
+  )
+    throw unavailable();
+  const product = JSON.parse(await readFile(endpoint.product, "utf8"));
+  validateWorkBuddyProduct(product, endpoint.version);
+  return product;
+}
+export type WorkBuddyEndpoint = {
+  app: string;
+  version: string;
+  cli: string;
+  product: string;
+  socket?: string;
+  config: string;
+  sidecarPid?: number;
+};
+/** Metadata only: no environment inspection, Token files or decryption material. */
+export async function discoverWorkBuddy(): Promise<WorkBuddyEndpoint> {
+  try {
+    if (process.platform !== "darwin") throw unavailable();
+    const config = join(homedir(), ".workbuddy");
+    const hash = (s: string, n: number) =>
+      createHash("sha1").update(s).digest("hex").slice(0, n);
+    const dir = join(
+      tmpdir(),
+      "wb-" + hash(String(process.getuid!()), 6),
+      hash(config, 12),
+    );
+    const owner = process.getuid!();
+    const regPath = join(dir, "sidecar.pid");
+    try {
+      if (
+        (await stat(dir)).uid !== owner ||
+        (await stat(regPath)).uid !== owner
+      )
+        throw unavailable();
+    } catch (error: any) {
+      if (error?.code === "ENOENT") {
+        await discoverWorkBuddyDesktop();
+        throw dormant();
+      }
+      throw error;
+    }
+    const registry = JSON.parse(await readFile(regPath, "utf8"));
+    if (
+      registry.version !== 6 ||
+      !Number.isSafeInteger(registry.pid) ||
+      registry.pid < 1 ||
+      !/^[a-f0-9]{8}$/.test(registry.controlPipeUuid)
+    )
+      throw unavailable();
+    const { stdout } = await exec(
+      "/bin/ps",
+      ["-p", String(registry.pid), "-o", "uid=,comm="],
+      { timeout: 3000, maxBuffer: 8192 },
+    );
+    const match = stdout
+      .trim()
+      .match(
+        /^(\d+)\s+(\/Applications\/(?:WorkBuddy\.app|\.WorkBuddy\.app\.installing\.[A-Za-z0-9.]+)\/Contents)\/MacOS\/Electron$/,
+      );
+    if (!match || Number(match[1]) !== owner) throw unavailable();
+    const app = match[2];
+    const { stdout: bundle } = await exec(
+      "/usr/bin/plutil",
+      [
+        "-extract",
+        "CFBundleIdentifier",
+        "raw",
+        "-o",
+        "-",
+        join(app, "Info.plist"),
+      ],
+      { timeout: 3000, maxBuffer: 8192 },
+    );
+    if (bundle.trim() !== "com.tencent.workbuddy.mac") throw unavailable();
+    const { stdout: ver } = await exec(
+      "/usr/bin/plutil",
+      [
+        "-extract",
+        "CFBundleShortVersionString",
+        "raw",
+        "-o",
+        "-",
+        join(app, "Info.plist"),
+      ],
+      { timeout: 3000, maxBuffer: 8192 },
+    );
+    const socket = join(dir, "sidecar-" + registry.controlPipeUuid + ".sock");
+    const socketStat = await stat(socket);
+    if (!socketStat.isSocket() || socketStat.uid !== owner) throw unavailable();
+    const { stdout: sockets } = await exec(
+      "/usr/sbin/lsof",
+      ["-nP", "-a", "-p", String(registry.pid), "-U", "-Fn"],
+      { timeout: 3000, maxBuffer: 65536 },
+    );
+    if (!sockets.split("\n").includes("n" + socket)) throw unavailable();
+    const cli = join(app, "Resources/app.asar.unpacked/cli/bin/codebuddy");
+    const product = join(config, "cache/acc-product-config-v3.json");
+    await stat(cli);
+    await readWorkBuddyProduct({ product, version: ver.trim() });
+    return {
+      app,
+      version: ver.trim(),
+      cli,
+      product,
+      socket,
+      config,
+      sidecarPid: registry.pid,
+    };
+  } catch (error) {
+    if (error instanceof BackendError) throw error;
+    throw unavailable();
+  }
+}
+export async function discoverWorkBuddyForExecution(): Promise<WorkBuddyEndpoint> {
+  if (!workBuddyBootstrapEnabled()) return discoverWorkBuddy();
+  const desktop = await discoverWorkBuddyDesktop();
+  await readWorkBuddyProduct(desktop);
+  return {
+    app: desktop.app,
+    version: desktop.version,
+    config: desktop.config,
+    product: desktop.product,
+    cli: join(desktop.app, "Resources/app.asar.unpacked/cli/bin/codebuddy"),
+  };
+}
+export function validateWorkBuddyProduct(value: any, version: string) {
+  if (
+    value?.productName !== "WorkBuddy" ||
+    value.genieVersion !== version ||
+    !Array.isArray(value.models) ||
+    !value.models.length ||
+    !value.agents?.some(
+      (agent: any) =>
+        agent.name === "cli" &&
+        Array.isArray(agent.models) &&
+        agent.models.length > 0,
+    )
+  )
+    throw new BackendError(
+      "workbuddy_catalog_unavailable",
+      "WorkBuddy 当前桌面模型配置尚未就绪，请在官方客户端刷新模型列表。",
+      "workbuddy_desktop_catalog_unavailable",
+    );
+}
+export class WorkBuddySidecar {
+  private socket: Socket;
+  private next = 0;
+  private buffer = "";
+  private pending = new Map<
+    number,
+    {
+      resolve: (v: any) => void;
+      reject: (e: Error) => void;
+      timer: ReturnType<typeof setTimeout>;
+    }
+  >();
+  constructor(path: string) {
+    this.socket = createConnection(path);
+    this.socket.on("error", () => this.fail());
+    this.socket.on("close", () => this.fail());
+    this.socket.on("data", (chunk) => {
+      this.buffer += chunk.toString("utf8");
+      if (Buffer.byteLength(this.buffer) > resourceLimits.upstreamBytes) {
+        this.fail();
+        this.close();
+        return;
+      }
+      let i: number;
+      while ((i = this.buffer.indexOf("\n")) >= 0) {
+        const raw = this.buffer.slice(0, i);
+        this.buffer = this.buffer.slice(i + 1);
+        let msg: any;
+        try {
+          msg = JSON.parse(raw);
+        } catch {
+          this.fail();
+          this.close();
+          return;
+        }
+        const p = this.pending.get(msg.id);
+        if (!p) continue;
+        this.pending.delete(msg.id);
+        clearTimeout(p.timer);
+        if (msg.error)
+          p.reject(
+            new BackendError(
+              "workbuddy_runtime_failed",
+              "WorkBuddy 官方运行进程操作失败，未自动重发。",
+              "workbuddy_sidecar_rejected",
+            ),
+          );
+        else p.resolve(msg.result);
+      }
+    });
+  }
+  request(
+    method: "session.create" | "session.kill",
+    params: any,
+    timeout = 90000,
+  ): Promise<any> {
+    return new Promise((resolve, reject) => {
+      if (this.socket.destroyed) {
+        reject(unavailable());
+        return;
+      }
+      const id = ++this.next;
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(
+          new BackendError(
+            "upstream_timeout",
+            "WorkBuddy 运行进程操作超时，未自动重发。",
+            "workbuddy_sidecar_timeout",
+          ),
+        );
+      }, timeout);
+      this.pending.set(id, { resolve, reject, timer });
+      this.socket.write(
+        JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n",
+      );
+    });
+  }
+  private fail() {
+    for (const p of this.pending.values()) {
+      clearTimeout(p.timer);
+      p.reject(unavailable());
+    }
+    this.pending.clear();
+  }
+  close() {
+    this.socket.destroy();
+    this.fail();
+  }
+}
+export function workBuddyLaunch(
+  endpoint: WorkBuddyEndpoint,
+  password: string,
+  cwd: string,
+  sessionId: string,
+) {
+  return {
+    sessionId,
+    command: join(endpoint.app, "MacOS/Electron"),
+    cwd,
+    port: 0,
+    args: [
+      endpoint.cli,
+      "--serve",
+      "--no-session-persistence",
+      "--tools",
+      "",
+      "--strict-mcp-config",
+      "--mcp-config",
+      '{"mcpServers":{}}',
+      "--setting-sources",
+      "",
+      "--settings",
+      '{"disableAllHooks":true}',
+      "--system-prompt",
+      "Continue the supplied conversation as a model. Local tools are disabled. Functions described in the conversation belong to the external client; output their requested text protocol without executing them.",
+    ],
+    env: {
+      ELECTRON_RUN_AS_NODE: "1",
+      CODEBUDDY_CONFIG_DIR: endpoint.config,
+      WORKBUDDY_CONFIG_DIR: endpoint.config,
+      ACC_PRODUCT_CONFIG_PATH: endpoint.product,
+      CODEBUDDY_FORCE_LITE_WB_BUNDLE: "1",
+      CODEBUDDY_FORCE_HEADLESS_BUNDLE: "1",
+      CODEBUDDY_DISABLE_PRODUCT_CACHE: "1",
+      CODEBUDDY_DISABLE_CUSTOM_MODELS_FILE: "1",
+      CODEBUDDY_HOST: "workbuddy-desktop",
+      CODEBUDDY_GATEWAY_AUTH: "password",
+      CODEBUDDY_GATEWAY_PASSWORD: password,
+      CODEBUDDY_GATEWAY_DISABLE_API_DOCS: "1",
+      DISABLE_TELEMETRY: "1",
+      DISABLE_AUTOUPDATER: "1",
+      CODEBUDDY_DISABLE_CRON: "1",
+      CODEBUDDY_DISABLE_AUTO_MEMORY: "1",
+      CODEBUDDY_DISABLE_SYSTEM_REMINDER_MD: "1",
+      CODEBUDDY_CODE_DISABLE_SESSION_SUMMARY: "1",
+      CODEBUDDY_DISABLE_IDE: "1",
+      CLIENT_INFO_PRODUCT_VERSION: endpoint.version,
+    },
+  };
+}
+export function validateWorkBuddyRuntime(value: any) {
+  let url: URL;
+  try {
+    url = new URL(value?.acpEndpoint);
+  } catch {
+    throw unavailable();
+  }
+  if (
+    url.protocol !== "http:" ||
+    url.hostname !== "127.0.0.1" ||
+    !/^\d+$/.test(url.port) ||
+    Number(url.port) < 1 ||
+    url.pathname !== "/api/v1/acp" ||
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash ||
+    !Number.isSafeInteger(value.pid) ||
+    value.pid < 1 ||
+    typeof value.runtimeId !== "string"
+  )
+    throw unavailable();
+  return url.origin;
+}
+function gone(pid: number) {
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (e: any) {
+    return e.code === "ESRCH";
+  }
+}
+/** Dedicated official child. Account bootstrap travels sidecar -> child, never through Aether. */
+const ownedRuntimes = new Set<WorkBuddyRuntime>();
+export async function disposeWorkBuddyRuntimes() {
+  await Promise.allSettled([...ownedRuntimes].map((runtime) => runtime.stop()));
+}
+export class WorkBuddyRuntime {
+  readonly sessionId = "aether-" + randomUUID();
+  readonly password = randomBytes(32).toString("base64url");
+  endpoint!: WorkBuddyEndpoint;
+  cwd = "";
+  base = "";
+  pid?: number;
+  private runtimeId?: string;
+  private sidecar?: WorkBuddySidecar;
+  private bootstrapHost?: WorkBuddyBootstrapHost;
+  private connectionHeaders: Record<string, string> = {};
+  private next = 0;
+  private closed = false;
+  private stopWork?: Promise<void>;
+  static async open(signal?: AbortSignal, accountOnly = false) {
+    const runtime = new WorkBuddyRuntime();
+    try {
+      signal?.throwIfAborted();
+      const independent = workBuddyBootstrapEnabled();
+      runtime.endpoint = await discoverWorkBuddyForExecution();
+      runtime.cwd = await realpath(
+        await mkdtemp(
+          join(tmpdir(), independent ? "cortex-wb-init-" : "aether-workbuddy-"),
+        ),
+      );
+      if (!independent) {
+        if (!runtime.endpoint.socket) throw unavailable();
+        runtime.sidecar = new WorkBuddySidecar(runtime.endpoint.socket);
+      }
+      ownedRuntimes.add(runtime);
+      signal?.throwIfAborted();
+      const launch = workBuddyLaunch(
+        runtime.endpoint,
+        runtime.password,
+        runtime.cwd,
+        runtime.sessionId,
+      );
+      if (accountOnly) {
+        launch.args = [
+          fileURLToPath(
+            new URL("./workbuddy-account-helper.cjs", import.meta.url),
+          ),
+          join(runtime.endpoint.app, "Resources/app.asar/main"),
+        ];
+      }
+      let value;
+      if (independent) {
+        runtime.bootstrapHost = new WorkBuddyBootstrapHost(
+          runtime.endpoint,
+          launch.env,
+          runtime.cwd,
+          accountOnly,
+        );
+        value = await runtime.bootstrapHost.open(signal);
+      } else value = await runtime.sidecar!.request("session.create", launch);
+      runtime.pid = value.pid;
+      runtime.runtimeId = value.runtimeId;
+      runtime.base = validateWorkBuddyRuntime(value);
+      signal?.throwIfAborted();
+      const health = await runtime.json(
+        "/api/v1/health",
+        "GET",
+        undefined,
+        signal,
+      );
+      if (health?.data?.pid !== runtime.pid || health?.data?.status !== "ok")
+        throw unavailable();
+      if (accountOnly) return runtime;
+      const con = await runtime.json(
+        "/api/v1/acp/connect",
+        "POST",
+        undefined,
+        signal,
+      );
+      if (
+        typeof con.connectionId !== "string" ||
+        !con.connectionId ||
+        typeof con.sessionToken !== "string" ||
+        !con.sessionToken
+      )
+        throw unavailable();
+      runtime.connectionHeaders = {
+        "acp-connection-id": con.connectionId,
+        "acp-session-token": con.sessionToken,
+      };
+      await runtime.request(
+        "initialize",
+        {
+          protocolVersion: 1,
+          clientCapabilities: {
+            fs: { readTextFile: false, writeTextFile: false },
+            terminal: false,
+          },
+          clientInfo: { name: "cortex", version: "0.5.2" },
+        },
+        signal,
+      );
+      return runtime;
+    } catch (e) {
+      await runtime.stop();
+      throw e instanceof BackendError ? e : unavailable();
+    }
+  }
+  async accountCheckin(
+    action: "status" | "claim",
+    input: { salt: string; expectedAccount?: string; expectedDay?: string },
+    signal?: AbortSignal,
+  ) {
+    if (!["status", "claim"].includes(action)) throw unavailable();
+    return this.json("/account/checkin/" + action, "POST", input, signal);
+  }
+  async accountCredits() {
+    return this.json("/account/credits", "GET");
+  }
+  private headers() {
+    return {
+      authorization: "Bearer " + this.password,
+      "X-CodeBuddy-Request": "1",
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+      ...this.connectionHeaders,
+    };
+  }
+  private async json(
+    path: string,
+    method: string,
+    body?: any,
+    signal?: AbortSignal,
+  ) {
+    const response = await fetch(this.base + path, {
+      method,
+      headers: this.headers(),
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      redirect: "error",
+      credentials: "omit",
+      signal: signal
+        ? AbortSignal.any([
+            signal,
+            AbortSignal.timeout(path.startsWith("/account/") ? 35000 : 15000),
+          ])
+        : AbortSignal.timeout(path.startsWith("/account/") ? 35000 : 15000),
+    });
+    const text = await response.text();
+    if (!response.ok || Buffer.byteLength(text) > resourceLimits.upstreamBytes)
+      throw unavailable();
+    try {
+      return JSON.parse(text);
+    } catch {
+      throw unavailable();
+    }
+  }
+  async request(
+    method: string,
+    params: any,
+    signal?: AbortSignal,
+    onUpdate?: (update: any) => void,
+  ): Promise<any> {
+    if (this.closed) throw unavailable();
+    const id = ++this.next;
+    const controller = new AbortController();
+    const linked = signal
+      ? AbortSignal.any([signal, controller.signal])
+      : controller.signal;
+    const timer = setTimeout(
+      () =>
+        controller.abort(
+          new BackendError(
+            "upstream_timeout",
+            "WorkBuddy 协议请求超时，未自动重发。",
+            "workbuddy_rpc_timeout",
+          ),
+        ),
+      method === "session/prompt" ? 600000 : 30000,
+    );
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+    try {
+      const response = await fetch(this.base + "/api/v1/acp", {
+        method: "POST",
+        headers: this.headers(),
+        body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
+        redirect: "error",
+        credentials: "omit",
+        signal: linked,
+      });
+      if (
+        !response.ok ||
+        !response.headers.get("content-type")?.includes("text/event-stream")
+      ) {
+        await response.body?.cancel();
+        throw new BackendError(
+          "workbuddy_rejected",
+          `WorkBuddy 协议请求失败（HTTP ${response.status}），未自动重发。`,
+          "workbuddy_http_rejected",
+        );
+      }
+      reader = response.body?.getReader();
+      if (!reader) throw unavailable();
+      const decoder = new TextDecoder("utf-8", { fatal: true });
+      let buffer = "",
+        bytes = 0;
+      while (true) {
+        const item = await reader.read();
+        if (item.done) break;
+        bytes += item.value.byteLength;
+        if (bytes > resourceLimits.upstreamBytes)
+          throw new BackendError(
+            "upstream_too_large",
+            "WorkBuddy 响应超过本机内存保护上限。",
+          );
+        buffer += decoder.decode(item.value, { stream: true });
+        let frame: RegExpExecArray | null;
+        while ((frame = /\r?\n\r?\n/.exec(buffer))) {
+          const raw = buffer.slice(0, frame.index);
+          buffer = buffer.slice(frame.index + frame[0].length);
+          const data = raw
+            .split(/\r?\n/)
+            .filter((l) => l.startsWith("data:"))
+            .map((l) => l.slice(5).trimStart())
+            .join("\n");
+          if (!data) continue;
+          let message: any;
+          try {
+            message = JSON.parse(data);
+          } catch {
+            throw new BackendError(
+              "invalid_upstream_response",
+              "WorkBuddy 返回了无效协议帧。",
+            );
+          }
+          if (message.method && message.id !== undefined)
+            throw new BackendError(
+              "workbuddy_native_tool_blocked",
+              "WorkBuddy 请求了本机工具或权限，已中止本轮。工具应由 OpenCode 执行。",
+              "workbuddy_native_tool_blocked",
+            );
+          if (message.id === id && !message.method) {
+            if (message.error)
+              throw new BackendError(
+                "workbuddy_turn_failed",
+                "WorkBuddy 未完成请求，请检查官方客户端登录、模型和额度；未自动重发。",
+                "workbuddy_rpc_rejected",
+              );
+            return message.result;
+          }
+          if (message.method === "session/update") {
+            if (message.params?.sessionId !== params.sessionId) continue;
+            const update = message.params.update;
+            if (typeof update?.sessionUpdate !== "string")
+              throw new BackendError(
+                "invalid_upstream_response",
+                "WorkBuddy 返回了无效会话事件。",
+              );
+            if (
+              ["tool_call", "tool_call_update"].includes(update.sessionUpdate)
+            )
+              throw new BackendError(
+                "workbuddy_native_tool_blocked",
+                "WorkBuddy 原生工具事件已拦截，本轮已中止。",
+                "workbuddy_native_tool_blocked",
+              );
+            onUpdate?.(update);
+          }
+        }
+      }
+      throw new BackendError(
+        "workbuddy_stream_incomplete",
+        "WorkBuddy 响应中断，未自动重发。",
+        "workbuddy_missing_result",
+      );
+    } catch (e) {
+      if (linked.aborted) throw linked.reason;
+      if (e instanceof BackendError) throw e;
+      throw new BackendError(
+        "workbuddy_unavailable",
+        "WorkBuddy 连接失败，未自动重发。",
+        "workbuddy_connection_failed",
+      );
+    } finally {
+      clearTimeout(timer);
+      await reader?.cancel().catch(() => {});
+    }
+  }
+  stop() {
+    return (this.stopWork ??= this.stopOnce());
+  }
+  private async stopOnce() {
+    this.closed = true;
+    try {
+      if (this.bootstrapHost) {
+        try {
+          await this.bootstrapHost.stop();
+        } catch (error) {
+          if (error instanceof BackendError && error.cleanupPending) {
+            const cleanup = error.cleanupPending;
+            error.cleanupPending = cleanup.then(async () => {
+              await rm(this.cwd, { recursive: true, force: true });
+              ownedRuntimes.delete(this);
+            });
+          }
+          throw error;
+        }
+      }
+      if (this.sidecar) {
+        const killAcknowledged = await this.sidecar
+          .request(
+            "session.kill",
+            {
+              sessionId: this.sessionId,
+              ...(this.runtimeId ? { expectedRuntimeId: this.runtimeId } : {}),
+            },
+            10000,
+          )
+          .then(
+            () => true,
+            () => false,
+          );
+        if (!this.pid && !killAcknowledged) {
+          throw new BackendError(
+            "workbuddy_cleanup_failed",
+            "WorkBuddy 启动结果未知，且未确认专用执行器已清理；未自动重发。",
+            "workbuddy_executor_exit_unconfirmed",
+          );
+        }
+        if (this.pid) {
+          const pid = this.pid;
+          const until = Date.now() + 5000;
+          while (!gone(pid) && Date.now() < until) await delay(100);
+          if (!gone(pid)) {
+            const error = new BackendError(
+              "workbuddy_cleanup_failed",
+              "尚未确认 WorkBuddy 独立执行器退出；未自动重发。",
+              "workbuddy_executor_exit_unconfirmed",
+            );
+            error.cleanupPending = (async () => {
+              while (!gone(pid)) await delay(1000, undefined, { ref: false });
+              await rm(this.cwd, { recursive: true, force: true });
+              ownedRuntimes.delete(this);
+            })();
+            throw error;
+          }
+        }
+      }
+      if (this.cwd) await rm(this.cwd, { recursive: true, force: true });
+      ownedRuntimes.delete(this);
+    } finally {
+      this.sidecar?.close();
+      this.connectionHeaders = {};
+    }
+  }
+}
+export function workBuddyCatalog(
+  session: any,
+  product: any,
+  version: string,
+  source: "acp" | "desktop" = "acp",
+) {
+  const selectedIds = product?.agents?.find(
+    (agent: any) => agent.name === "cli",
+  )?.models;
+  if (Array.isArray(selectedIds)) {
+    const selected = new Set(selectedIds);
+    if (
+      (session?.models?.availableModels ?? []).some(
+        (m: any) =>
+          typeof m?.modelId === "string" &&
+          !m.modelId.startsWith("custom-") &&
+          m.modelId !== "auto" &&
+          !selected.has(m.modelId),
+      )
+    )
+      throw new BackendError(
+        "workbuddy_catalog_mismatch",
+        "WorkBuddy ACP 目录与当前桌面配置不一致，已拒绝使用旧型号。",
+        "workbuddy_catalog_mismatch",
+      );
+  }
+  const official = new Map(
+    (Array.isArray(product?.models) ? product.models : []).map((m: any) => [
+      m.id,
+      m,
+    ]),
+  );
+  return (session?.models?.availableModels ?? []).flatMap((m: any) => {
+    const known: any = official.get(m?.modelId);
+    if (
+      typeof m?.modelId !== "string" ||
+      ["auto", "fast-model", "balanced-model", "deep-model"].includes(
+        m.modelId,
+      ) ||
+      m.modelId.startsWith("custom-") ||
+      !/^[A-Za-z0-9][A-Za-z0-9._-]{0,179}$/.test(m.modelId)
+    )
+      return [];
+    const meta = m._meta ?? {},
+      positive = (n: any) => Number.isSafeInteger(n) && n > 0;
+    const context = meta.maxInputTokens,
+      output = known?.maxOutputTokens;
+    return [
+      {
+        id: m.modelId,
+        name: typeof m.name === "string" ? m.name : m.modelId,
+        inputModalities:
+          meta.supportsImages === true && m.modelId !== "glm-5.0-turbo"
+            ? ["text", "image"]
+            : ["text"],
+        reasoning: meta.supportsReasoning === true,
+        reasoningEfforts: [],
+        source: "client_catalog",
+        catalogSource: source === "desktop" ? "desktop_export" : "acp",
+        verification: "declared",
+        ...(positive(context) && positive(output)
+          ? {
+              limits: {
+                limit: { context, output },
+                publishedContext: context,
+                publishedSource: "https://www.workbuddy.ai/docs/cli/models",
+                runtimeSource:
+                  source === "desktop"
+                    ? `WorkBuddy ${version} current desktop exported model declarations; runtime not yet connected`
+                    : `WorkBuddy ${version} ACP account catalog maxInputTokens; current desktop exported maxOutputTokens`,
+                verifiedAt: new Date().toISOString().slice(0, 10),
+              },
+            }
+          : {}),
+      },
+    ];
+  });
+}
+/** Catalog declarations are useful before the lazily started sidecar exists.
+ * They never count as a successful runtime/authentication preflight. */
+export function workBuddyDesktopCatalog(product: any, version: string) {
+  validateWorkBuddyProduct(product, version);
+  const selected = new Set(
+    product.agents.find((a: any) => a.name === "cli").models,
+  );
+  return workBuddyCatalog(
+    {
+      models: {
+        availableModels: product.models
+          .filter((m: any) => selected.has(m.id))
+          .map((m: any) => ({ modelId: m.id, name: m.name, _meta: m })),
+      },
+    },
+    product,
+    version,
+    "desktop",
+  );
+}
+export class WorkBuddyClient {
+  private catalog: any[] = [];
+  private until = 0;
+  private pending?: Promise<any[]>;
+  private dependencies: {
+    open: () => Promise<WorkBuddyRuntime>;
+    desktop: typeof discoverWorkBuddyDesktop;
+    product: typeof readWorkBuddyProduct;
+  };
+  constructor(
+    dependencies = {
+      open: () => WorkBuddyRuntime.open(),
+      desktop: discoverWorkBuddyDesktop,
+      product: readWorkBuddyProduct,
+    },
+  ) {
+    this.dependencies = dependencies;
+  }
+  async models(refresh = false) {
+    if (!refresh && this.until > Date.now()) return this.catalog;
+    if (this.pending) return this.pending;
+    this.pending = (async () => {
+      let runtime: WorkBuddyRuntime;
+      try {
+        runtime = await this.dependencies.open();
+      } catch (error) {
+        if (
+          !(error instanceof BackendError) ||
+          error.code !== "workbuddy_runtime_dormant"
+        )
+          throw error;
+        const desktop = await this.dependencies.desktop();
+        const models = workBuddyDesktopCatalog(
+          await this.dependencies.product(desktop),
+          desktop.version,
+        );
+        if (!models.length) throw error;
+        this.catalog = models;
+        // Check again quickly after the user activates the desktop input.
+        this.until = Date.now() + 2000;
+        return models;
+      }
+      try {
+        const session = await runtime.request("session/new", {
+          cwd: runtime.cwd,
+          mcpServers: [],
+        });
+        const product = JSON.parse(
+          await readFile(runtime.endpoint.product, "utf8"),
+        );
+        const models = workBuddyCatalog(
+          session,
+          product,
+          runtime.endpoint.version,
+        );
+        if (!models.length) throw unavailable();
+        this.catalog = models;
+        this.until = Date.now() + 60000;
+        return models;
+      } finally {
+        await runtime.stop();
+      }
+    })();
+    try {
+      return await this.pending;
+    } finally {
+      this.pending = undefined;
+    }
+  }
+  modelLimits(model: string) {
+    return this.catalog.find((m) => m.id === model)?.limits ?? null;
+  }
+}
+export const workBuddyClient = new WorkBuddyClient();
+export const workBuddyModels = () => workBuddyClient.models(true);
+export const inspectWorkBuddy = async () => {
+  await discoverWorkBuddyForExecution();
+  return { models: await workBuddyClient.models() };
+};

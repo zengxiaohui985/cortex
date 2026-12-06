@@ -1,0 +1,178 @@
+{
+  "version": "0.4.0",
+  "date": "2026-12-01",
+  "unitTests": 176,
+  "releaseChecks": [
+    {
+      "name": "typecheck",
+      "passed": true,
+      "durationMs": 261
+    },
+    {
+      "name": "protocol-regressions",
+      "passed": true,
+      "durationMs": 1663
+    },
+    {
+      "name": "opencode-usage",
+      "passed": true,
+      "durationMs": 1936
+    },
+    {
+      "name": "v1-plugin-background-priority-and-executors",
+      "passed": true,
+      "durationMs": 12004
+    },
+    {
+      "name": "same-codex-backend-background-and-task",
+      "passed": true,
+      "durationMs": 1934
+    },
+    {
+      "name": "queue-timeout-before-dispatch-no-replay",
+      "passed": true,
+      "durationMs": 1878
+    },
+    {
+      "name": "timeout-before-output-no-replay",
+      "passed": true,
+      "durationMs": 1928
+    },
+    {
+      "name": "timeout-after-partial-no-replay",
+      "passed": true,
+      "durationMs": 2102
+    },
+    {
+      "name": "disconnect-before-output-no-replay",
+      "passed": true,
+      "durationMs": 1900
+    },
+    {
+      "name": "disconnect-after-partial-no-replay",
+      "passed": true,
+      "durationMs": 2106
+    },
+    {
+      "name": "twelve-tools-with-injected-failures",
+      "passed": true,
+      "durationMs": 7299
+    },
+    {
+      "name": "slow-100-second-tool-roundtrip",
+      "passed": true,
+      "durationMs": 102443
+    }
+  ],
+  "fingerprint": "46538d73ab52adb117e4187a6da7744dfa7b13945f7c56d4a7345d7899ba18a7",
+  "releaseCloudInference": false,
+  "realParallelExecutionPassed": true,
+  "realToolContinuationPassed": false,
+  "realToolContinuationBlockedBy": "codex_usage_limit_exceeded",
+  "liveGlobalPool": {
+    "passed": false,
+    "scope": "Real Sol low, isolated global pool of 3: one tagged background + two foreground executors, then owned tool continuation; no real tools",
+    "httpRequests": 4,
+    "toolRoundTripCompleted": false,
+    "distinctExecutors": 4,
+    "taskGroups": 2,
+    "rows": [
+      {
+        "status": "succeeded",
+        "errorCode": null,
+        "errorReason": null,
+        "durationMs": 9725,
+        "workload": "normal",
+        "queueMs": 0,
+        "backendLimit": 3,
+        "backendActiveAtDispatch": 2,
+        "modelAttempts": 1,
+        "nativeErrorEvents": 0
+      },
+      {
+        "status": "succeeded",
+        "errorCode": null,
+        "errorReason": null,
+        "durationMs": 10622,
+        "workload": "title",
+        "queueMs": 1,
+        "backendLimit": 3,
+        "backendActiveAtDispatch": 1,
+        "modelAttempts": 1,
+        "nativeErrorEvents": 0
+      },
+      {
+        "status": "succeeded",
+        "errorCode": null,
+        "errorReason": null,
+        "durationMs": 18660,
+        "workload": "normal",
+        "queueMs": 0,
+        "backendLimit": 3,
+        "backendActiveAtDispatch": 3,
+        "modelAttempts": 1,
+        "nativeErrorEvents": 0
+      },
+      {
+        "status": "failed",
+        "errorCode": "codex_turn_failed",
+        "errorReason": "codex_usage_limit_exceeded",
+        "durationMs": 6897,
+        "workload": "normal",
+        "queueMs": 0,
+        "backendLimit": 3,
+        "backendActiveAtDispatch": 1,
+        "modelAttempts": 1,
+        "nativeErrorEvents": 1
+      }
+    ],
+    "noExtraCodexCap": true,
+    "finalPoolState": "0.4.0"
+  },
+  "protectedConfigsUnchanged": true,
+  "macPluginInstalled": "/Users/zengxiaohui/.config/opencode/plugins/aether-workloads.ts",
+  "clientRestartRequired": true,
+  "postDeployment": {
+    "version": "0.4.0",
+    "readiness": true,
+    "releaseStatus": "verified",
+    "scheduling": {
+      "total_active": 0,
+      "total_limit": 2,
+      "queue_length": 0,
+      "queue_limit": 24,
+      "interactive_active": 0,
+      "interactive_queued": 0,
+      "background_active": 0,
+      "background_queued": 0,
+      "background_limit": 1,
+      "background_queue_limit": 23,
+      "queue_timeout_ms": 120000,
+      "quarantined_executors": 0,
+      "totalLimit": 2,
+      "backendLimits": {
+        "codex-client": 2,
+        "antigravity-client": 1
+      },
+      "backendPolicies": {
+        "codex-client": {
+          "concurrency": "global",
+          "isolation": "process",
+          "source": "independent_connections_verified"
+        },
+        "antigravity-client": {
+          "concurrency": 1,
+          "isolation": "cascade",
+          "source": "parallel_isolation_not_verified"
+        }
+      },
+      "queueTimeoutMs": 120000,
+      "requestTimeoutMs": 700000
+    },
+    "metadataMigrationVerified": true,
+    "macPluginInstalled": true,
+    "windowsBundleMatches": true,
+    "protectedConfigsUnchanged": true,
+    "cloudInference": false
+  }
+}

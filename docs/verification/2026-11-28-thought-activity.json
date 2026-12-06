@@ -1,0 +1,32 @@
+{
+  "calls": 2,
+  "answerReturned": true,
+  "thoughtMarkerSeen": true,
+  "spinnerFramesSeen": [
+    "⠇",
+    "⠋",
+    "⠏",
+    "⠙",
+    "⠦",
+    "⠧",
+    "⠴",
+    "⠸",
+    "⠹",
+    "⠼"
+  ],
+  "pluginErrors": [],
+  "terminalBytes": 60040,
+  "passed": true,
+  "spinnerRemovedAfterAnswer": true,
+  "answerTextUnchanged": true,
+  "noReasoningPartCreated": true,
+  "scope": "Installed OpenCode 1.18.31 native TUI; isolated synthetic model; no paid inference",
+  "displayPolicyTest": "passed",
+  "gatewayTypecheck": "passed",
+  "codexRecentMetadata": {
+    "requestsObserved": 5,
+    "summariesProvided": 4,
+    "summariesNotProvided": 1,
+    "note": "Observed local logs, not a guarantee for future requests; mappings are user-editable."
+  }
+}

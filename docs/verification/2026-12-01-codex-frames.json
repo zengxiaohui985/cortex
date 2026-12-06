@@ -1,0 +1,174 @@
+{
+  "version": "0.3.8",
+  "date": "2026-12-01",
+  "unitTests": 114,
+  "reproduction": {
+    "failure": {
+      "code": "codex_disconnected"
+    },
+    "reasons": [
+      {
+        "code": "upstream_too_large"
+      },
+      {
+        "code": "upstream_too_large"
+      },
+      {
+        "code": "upstream_too_large"
+      },
+      {
+        "code": "upstream_too_large"
+      },
+      {
+        "code": "codex_disconnected"
+      }
+    ],
+    "maxPending": 4407305,
+    "largeMethods": [
+      {
+        "bytes": 4407305,
+        "method": "item/started"
+      }
+    ],
+    "exit": {
+      "code": 0,
+      "signal": null
+    },
+    "ownedFixtureOnly": true
+  },
+  "fixedOwnedInput": {
+    "contentMatches": true,
+    "frameStats": {
+      "peakBytes": 4407309,
+      "limitBytes": 67108864
+    },
+    "largeMethods": [
+      {
+        "bytes": 4407305,
+        "method": "item/started"
+      },
+      {
+        "bytes": 4407309,
+        "method": "item/completed"
+      }
+    ]
+  },
+  "realTerraTask": {
+    "passed": true,
+    "scope": "Installed OpenCode and real gpt-6.1-terra; three reads of owned temporary files with 300K text and 9 images",
+    "model": "gpt-6.1-terra",
+    "completedTask": true,
+    "toolSteps": 3,
+    "httpRequests": 4,
+    "modelCalls": 4,
+    "imagesPerRequest": 9,
+    "textCharsAtLeast": 300000,
+    "injectedFormatFailures": 0,
+    "injectedTerminalFailures": 0,
+    "compactions": 0,
+    "finalClientInputTokens": 172295,
+    "cloudInference": true,
+    "maxTrajectoryBytes": 0,
+    "formatRepairs": 0,
+    "minCodexFrameBytes": 4425020
+  },
+  "syntheticTwelveToolTask": {
+    "passed": true,
+    "scope": "Installed OpenCode, isolated synthetic backend; twelve real reads of owned temporary files",
+    "model": "synthetic",
+    "completedTask": true,
+    "toolSteps": 12,
+    "httpRequests": 13,
+    "modelCalls": 15,
+    "imagesPerRequest": 9,
+    "textCharsAtLeast": 300000,
+    "injectedFormatFailures": 1,
+    "injectedTerminalFailures": 1,
+    "compactions": 0,
+    "finalClientInputTokens": 150840,
+    "cloudInference": false,
+    "maxTrajectoryBytes": 0,
+    "formatRepairs": 1,
+    "minCodexFrameBytes": 4425773
+  },
+  "releaseChecks": [
+    {
+      "name": "typecheck",
+      "passed": true,
+      "durationMs": 287
+    },
+    {
+      "name": "protocol-regressions",
+      "passed": true,
+      "durationMs": 1460
+    },
+    {
+      "name": "opencode-usage",
+      "passed": true,
+      "durationMs": 1929
+    },
+    {
+      "name": "timeout-before-output-no-replay",
+      "passed": true,
+      "durationMs": 1802
+    },
+    {
+      "name": "timeout-after-partial-no-replay",
+      "passed": true,
+      "durationMs": 1999
+    },
+    {
+      "name": "disconnect-before-output-no-replay",
+      "passed": true,
+      "durationMs": 1772
+    },
+    {
+      "name": "disconnect-after-partial-no-replay",
+      "passed": true,
+      "durationMs": 1922
+    },
+    {
+      "name": "twelve-tools-with-injected-failures",
+      "passed": true,
+      "durationMs": 4883
+    },
+    {
+      "name": "slow-100-second-tool-roundtrip",
+      "passed": true,
+      "durationMs": 102392
+    }
+  ],
+  "releaseFingerprint": "f5fea42a4eef2b674768d4134d7ebf6a9aac20aeb253abd9a00cdc2710891305",
+  "userHistoryCaptured": false,
+  "unknownTurnsAutomaticallyReplayed": false,
+  "postDeployment": {
+    "passed": true,
+    "scope": "Running 0.3.8 production service, real Terra medium, generated history/images only",
+    "httpRequests": 2,
+    "toolRoundTripCompleted": true,
+    "imagesPerRequest": 9,
+    "rows": [
+      {
+        "status": "succeeded",
+        "error_code": null,
+        "duration_ms": 11483,
+        "input_tokens": 128884,
+        "framePeakBytes": 4257799,
+        "frameLimitBytes": 67108864
+      },
+      {
+        "status": "succeeded",
+        "error_code": null,
+        "duration_ms": 10560,
+        "input_tokens": 128350,
+        "framePeakBytes": 4255043,
+        "frameLimitBytes": 67108864
+      }
+    ],
+    "healthVersion": "0.3.8",
+    "active": 0,
+    "queued": 0,
+    "newFailuresAtFinalCheck": 0,
+    "protectedConfigsUnchanged": true
+  }
+}

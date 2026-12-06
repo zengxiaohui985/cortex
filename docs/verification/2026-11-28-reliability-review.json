@@ -1,0 +1,98 @@
+{
+  "date": "2026-11-28",
+  "providerDisplayName": "Aether",
+  "internalProviderID": "local-gateway",
+  "observedErrors": [
+    {
+      "error_code": "unsupported_parameter",
+      "status": "failed",
+      "count": 5,
+      "latest": "2026-11-28T04:01:42.270Z"
+    },
+    {
+      "error_code": null,
+      "status": "cancelled",
+      "count": 3,
+      "latest": "2026-11-27T15:22:44.412Z"
+    },
+    {
+      "error_code": "queue_timeout",
+      "status": "failed",
+      "count": 4,
+      "latest": "2026-11-27T15:19:16.836Z"
+    },
+    {
+      "error_code": "tool_conflict",
+      "status": "failed",
+      "count": 8,
+      "latest": "2026-11-27T10:23:04.574Z"
+    },
+    {
+      "error_code": "invalid_tool_response",
+      "status": "failed",
+      "count": 1,
+      "latest": "2026-11-27T10:22:31.431Z"
+    },
+    {
+      "error_code": "unsupported_image",
+      "status": "failed",
+      "count": 1,
+      "latest": "2026-11-27T09:57:26.591Z"
+    },
+    {
+      "error_code": "local_rpc_unavailable",
+      "status": "failed",
+      "count": 1,
+      "latest": "2026-11-27T08:48:35.016Z"
+    }
+  ],
+  "fixed": [
+    "Explicitly disable OpenCode inferred reasoning-effort variants for fixed-tier Antigravity routes in local, Windows and generated configs.",
+    "Persist stable reason codes for invalid effort, summary and stream options.",
+    "Count cancellation separately from failure and exclude it from the success-rate denominator."
+  ],
+  "validation": {
+    "testsPassed": 71,
+    "typecheck": "passed",
+    "actualOpenCode": {
+      "scope": "Installed OpenCode 1.18.31 with selected medium variant; local synthetic gateway only",
+      "passed": true,
+      "reports": [
+        {
+          "case": "automatic-variants",
+          "status": "failed",
+          "errorReason": "reasoning_effort_fixed_by_model",
+          "backendCalls": 0,
+          "passed": true
+        },
+        {
+          "case": "explicitly-disabled-variants",
+          "status": "succeeded",
+          "errorReason": null,
+          "backendCalls": 1,
+          "passed": true
+        }
+      ]
+    }
+  },
+  "remainingFindings": [
+    "Four historical queue_timeout records hit the existing 30-second queue limit; backend serialization and limits are unchanged pending controlled load validation.",
+    "Older tool-conflict and invalid-tool-response records predate current tool-ledger handling; these logs are historical evidence, not proof of a current regression.",
+    "Recent Codex client/model readiness was about 0.16–0.32 seconds, while first output arrived about 6.7–13 seconds; most observed latency was after local setup."
+  ],
+  "privacy": "Metadata only; no prompts, summaries, credentials or images saved in this report.",
+  "deployment": {
+    "version": "0.2.6",
+    "managementStats": {
+      "requests": 120,
+      "succeeded": 97,
+      "failed": 20,
+      "cancelled": 3,
+      "active": 0,
+      "queued": 0
+    },
+    "providerName": "Aether",
+    "adminConfigGeneratorUpdated": true,
+    "localAndWindowsConfigsUpdated": true
+  }
+}

@@ -1,0 +1,36 @@
+{
+  "date": "2026-11-27",
+  "scope": "local HTTP SSE; client-owned tool roundtrip",
+  "results": [
+    {
+      "model": "deepseek-4.1-flash",
+      "effort": "low",
+      "passed": true,
+      "rounds": [
+        {
+          "firstContentMs": 7347,
+          "totalMs": 7347
+        },
+        {
+          "firstContentMs": 7002,
+          "totalMs": 7528
+        }
+      ]
+    },
+    {
+      "model": "deepseek-4.1-pro",
+      "effort": "backend default",
+      "passed": true,
+      "rounds": [
+        {
+          "firstContentMs": 6794,
+          "totalMs": 6795
+        },
+        {
+          "firstContentMs": 5907,
+          "totalMs": 5907
+        }
+      ]
+    }
+  ]
+}

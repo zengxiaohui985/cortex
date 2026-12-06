@@ -1,0 +1,112 @@
+import { execFile } from "node:child_process";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { locateClients } from "../core/locator.ts";
+import type {
+  CheckinContext,
+  CheckinDriver,
+  CheckinSnapshot,
+} from "../core/checkin.ts";
+import { miniMaxEnvironment } from "./minimax-client.ts";
+import { WorkBuddyRuntime } from "./workbuddy-client.ts";
+function helper(
+  file: string,
+  args: string[],
+  input: any,
+  context: CheckinContext,
+  env: NodeJS.ProcessEnv,
+  cwd?: string,
+): Promise<CheckinSnapshot> {
+  return new Promise((resolve, reject) => {
+    const child = execFile(
+      process.execPath,
+      [fileURLToPath(new URL(file, import.meta.url)), ...args],
+      { env, cwd, signal: context.signal, timeout: 40000, maxBuffer: 65536 },
+      (error, stdout) => {
+        try {
+          const out = JSON.parse(stdout);
+          if (!out.ok || !out.snapshot) throw Error();
+          resolve(out.snapshot);
+        } catch {
+          reject(Error("checkin_backend_unavailable"));
+        }
+      },
+    );
+    child.stdin?.end(JSON.stringify(input));
+  });
+}
+const unauthorized = (backend: string): CheckinSnapshot => ({
+  account: "0".repeat(64),
+  day: new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10),
+  activity: "daily",
+  status: "authorization_required",
+  expectedPoints: null,
+});
+async function minimax(action: string, ctx: CheckinContext) {
+  const loc = locateClients().find((x) => x.id === "minimax-client");
+  if (!loc?.found || !loc.path) throw Error("client_not_found");
+  const cwd = await mkdtemp(join(tmpdir(), "cortex-minimax-checkin-"));
+  try {
+    return await helper(
+      "./minimax-checkin-helper.mjs",
+      [loc.path],
+      {
+        action,
+        salt: ctx.salt,
+        expectedAccount: ctx.expectedAccount,
+        expectedDay: ctx.expectedDay,
+      },
+      ctx,
+      await miniMaxEnvironment(),
+      cwd,
+    );
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
+}
+async function workbuddy(action: string, ctx: CheckinContext) {
+  const runtime = await WorkBuddyRuntime.open(ctx.signal, true);
+  try {
+    return await runtime.accountCheckin(
+      action as "status" | "claim",
+      {
+        salt: ctx.salt,
+        expectedAccount: ctx.expectedAccount,
+        expectedDay: ctx.expectedDay,
+      },
+      ctx.signal,
+    );
+  } finally {
+    await runtime.stop();
+  }
+}
+async function trae(action: string, ctx: CheckinContext) {
+  if (process.env.CORTEX_TRAE_CHECKIN !== "1") return unauthorized("trae");
+  return helper(
+    "./trae-checkin-helper.mjs",
+    [],
+    {
+      action,
+      salt: ctx.salt,
+      expectedAccount: ctx.expectedAccount,
+      expectedDay: ctx.expectedDay,
+    },
+    ctx,
+    { CORTEX_TRAE_CHECKIN: "1" },
+  );
+}
+export const checkinDrivers: Record<string, CheckinDriver> = Object.fromEntries(
+  Object.entries({
+    "workbuddy-client": workbuddy,
+    "trae-client": trae,
+    "minimax-client": minimax,
+  }).map(([id, run]) => [
+    id,
+    {
+      inspect: (ctx: CheckinContext) => run("status", ctx),
+      claim: (ctx: CheckinContext) => run("claim", ctx),
+    },
+  ]),
+);

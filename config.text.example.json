@@ -1,0 +1,30 @@
+{
+  "host": "127.0.0.1",
+  "port": 18870,
+  "aliases": {
+    "deepseek-4.1-flash": {
+      "enabled": true,
+      "adapter": "codex-client",
+      "model": "gpt-6.1-sol",
+      "capabilities": {
+        "images": true,
+        "tools": true,
+        "reasoning": true
+      },
+      "effort": "low"
+    },
+    "DeepSeek-V4-Pro": {
+      "enabled": true,
+      "adapter": "antigravity-client",
+      "model": "gemini-4-neon-high",
+      "capabilities": {
+        "images": false,
+        "tools": true,
+        "reasoning": false
+      }
+    }
+  },
+  "experimentalToolProtocol": true,
+  "maxConcurrency": null,
+  "parameterPolicy": "compatible"
+}

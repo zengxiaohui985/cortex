@@ -1,0 +1,79 @@
+{
+  "version": "0.3.9",
+  "date": "2026-12-01",
+  "unitTests": 122,
+  "releaseChecks": [
+    {
+      "name": "typecheck",
+      "passed": true,
+      "durationMs": 242
+    },
+    {
+      "name": "protocol-regressions",
+      "passed": true,
+      "durationMs": 1495
+    },
+    {
+      "name": "opencode-usage",
+      "passed": true,
+      "durationMs": 1901
+    },
+    {
+      "name": "timeout-before-output-no-replay",
+      "passed": true,
+      "durationMs": 1817
+    },
+    {
+      "name": "timeout-after-partial-no-replay",
+      "passed": true,
+      "durationMs": 1877
+    },
+    {
+      "name": "disconnect-before-output-no-replay",
+      "passed": true,
+      "durationMs": 1744
+    },
+    {
+      "name": "disconnect-after-partial-no-replay",
+      "passed": true,
+      "durationMs": 1931
+    },
+    {
+      "name": "twelve-tools-with-injected-failures",
+      "passed": true,
+      "durationMs": 4992
+    },
+    {
+      "name": "slow-100-second-tool-roundtrip",
+      "passed": true,
+      "durationMs": 102238
+    }
+  ],
+  "fingerprint": "8835964ab349729bd389e9456f1e421c11bcfd9aa20e61c0adda0f99ea5005d0",
+  "cloudInference": true,
+  "scope": "Installed OpenCode, isolated actual Codex parser fixture, owned images/text; real Writable and paused HTTP consumer tests",
+  "sourcePolicy": "Official protocol/model capacities are distinct from local memory protection",
+  "protectedConfigsUnchanged": true,
+  "releaseCloudInference": false,
+  "postDeployment": {
+    "passed": true,
+    "version": "0.3.9",
+    "scope": "Running service and real Terra, 600 generated messages and 40 distinct owned PNGs; no native tools",
+    "httpRequests": 1,
+    "messages": 600,
+    "imageReferences": 40,
+    "bodyBytes": 44855,
+    "errors": [],
+    "doneReceived": true,
+    "answerMatches": true,
+    "durationMs": 15109,
+    "status": "succeeded",
+    "inputTokens": 25977,
+    "imagesForwarded": 40,
+    "modelAttempts": 1,
+    "requestStatusesSinceDeployment": {
+      "succeeded": 1
+    },
+    "protectedConfigsUnchanged": true
+  }
+}

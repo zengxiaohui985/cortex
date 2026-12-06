@@ -1,0 +1,41 @@
+{
+  "date": "2026-11-27",
+  "version": "0.2.0",
+  "testsPassed": 47,
+  "typecheck": "passed",
+  "ui": {
+    "menus": [
+      "overview",
+      "mappings",
+      "requests",
+      "keys",
+      "connect"
+    ],
+    "codexCatalogCount": 10,
+    "antigravityCatalogCount": 27,
+    "mappingModelSelect": true,
+    "catalogEffortSelect": true,
+    "previewMappingSave": "passed; test instance only",
+    "previewKeyRotation": "passed; test instance only",
+    "productionKeyRevealedOrRotated": false,
+    "narrowViewport": {
+      "width": 375,
+      "documentWidth": 375
+    },
+    "productionMappingDefault": "low; unchanged"
+  },
+  "opencode": {
+    "installedVersion": "1.18.31",
+    "isolatedSyntheticTransport": true,
+    "effortsObserved": [
+      "medium",
+      "high"
+    ],
+    "realModelInferencePerformed": false
+  },
+  "runtime": {
+    "managementLANStatus": 403,
+    "inferenceKeyUnchanged": true,
+    "existingKeyModelsStatus": 200
+  }
+}

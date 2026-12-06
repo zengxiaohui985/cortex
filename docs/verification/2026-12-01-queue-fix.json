@@ -1,0 +1,156 @@
+{
+  "version": "0.3.10",
+  "date": "2026-12-01",
+  "unitTests": 140,
+  "releaseChecks": [
+    {
+      "name": "typecheck",
+      "passed": true,
+      "durationMs": 257
+    },
+    {
+      "name": "protocol-regressions",
+      "passed": true,
+      "durationMs": 1618
+    },
+    {
+      "name": "opencode-usage",
+      "passed": true,
+      "durationMs": 2036
+    },
+    {
+      "name": "same-codex-backend-background-and-task",
+      "passed": true,
+      "durationMs": 2012
+    },
+    {
+      "name": "queue-timeout-before-dispatch-no-replay",
+      "passed": true,
+      "durationMs": 1912
+    },
+    {
+      "name": "timeout-before-output-no-replay",
+      "passed": true,
+      "durationMs": 1909
+    },
+    {
+      "name": "timeout-after-partial-no-replay",
+      "passed": true,
+      "durationMs": 2148
+    },
+    {
+      "name": "disconnect-before-output-no-replay",
+      "passed": true,
+      "durationMs": 1899
+    },
+    {
+      "name": "disconnect-after-partial-no-replay",
+      "passed": true,
+      "durationMs": 2121
+    },
+    {
+      "name": "twelve-tools-with-injected-failures",
+      "passed": true,
+      "durationMs": 7386
+    },
+    {
+      "name": "slow-100-second-tool-roundtrip",
+      "passed": true,
+      "durationMs": 102414
+    }
+  ],
+  "fingerprint": "2ccee2188a5877b67bec9fc61e52b7cea334b3825830de9cf3cf34443cb8afaa",
+  "releaseCloudInference": false,
+  "liveSolConcurrency": {
+    "passed": true,
+    "scope": "Real Sol low in isolated gateway: parallel background and tool task, followed by owned tool result; no file/shell/network tools",
+    "httpRequests": 3,
+    "backgroundMatches": true,
+    "toolRoundTripCompleted": true,
+    "rows": [
+      {
+        "status": "succeeded",
+        "errorCode": null,
+        "errorReason": null,
+        "durationMs": 17610,
+        "inputTokens": 15588,
+        "queueMs": 1,
+        "clientReadyMs": 92,
+        "backendLimit": 2,
+        "backendActiveAtDispatch": 1,
+        "modelAttempts": 1,
+        "nativeErrorEvents": 0,
+        "nativeRetryEvents": 0,
+        "nativeLastErrorKind": 0,
+        "nativeLastHttpStatus": 0
+      },
+      {
+        "status": "succeeded",
+        "errorCode": null,
+        "errorReason": null,
+        "durationMs": 18750,
+        "inputTokens": 16248,
+        "queueMs": 0,
+        "clientReadyMs": 90,
+        "backendLimit": 2,
+        "backendActiveAtDispatch": 2,
+        "modelAttempts": 1,
+        "nativeErrorEvents": 0,
+        "nativeRetryEvents": 0,
+        "nativeLastErrorKind": 0,
+        "nativeLastHttpStatus": 0
+      },
+      {
+        "status": "succeeded",
+        "errorCode": null,
+        "errorReason": null,
+        "durationMs": 12887,
+        "inputTokens": 15703,
+        "queueMs": 0,
+        "clientReadyMs": 79,
+        "backendLimit": 2,
+        "backendActiveAtDispatch": 1,
+        "modelAttempts": 1,
+        "nativeErrorEvents": 0,
+        "nativeRetryEvents": 0,
+        "nativeLastErrorKind": 0,
+        "nativeLastHttpStatus": 0
+      }
+    ]
+  },
+  "observedProductionFailures": {
+    "queue_timeout": 8,
+    "model_first_progress_timeout": 3
+  },
+  "protectedConfigsUnchanged": true,
+  "postDeployment": {
+    "version": "0.3.10",
+    "readiness": true,
+    "releaseStatus": "verified",
+    "scheduling": {
+      "totalLimit": 2,
+      "backendLimits": {
+        "codex-client": 2,
+        "antigravity-client": 1
+      },
+      "queueTimeoutMs": 120000,
+      "requestTimeoutMs": 700000
+    },
+    "httpRequests": 1,
+    "ownedInputOnly": true,
+    "passed": true,
+    "status": "succeeded",
+    "errorCode": null,
+    "errorReason": null,
+    "durationMs": 6853,
+    "firstProgressBudgetMs": 300000,
+    "backendLimit": 2,
+    "nativeEvents": 30,
+    "nativeErrors": 0,
+    "modelAttempts": 1,
+    "protectedConfigsUnchanged": true,
+    "requestStatusesSinceDeployment": {
+      "succeeded": 1
+    }
+  }
+}

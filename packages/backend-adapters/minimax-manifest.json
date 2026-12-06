@@ -1,0 +1,10 @@
+{
+  "package": "@minimax-ai/code",
+  "requiredFiles": [
+    "cli.js",
+    "chunks/chunk-KFDJUZHD.js",
+    "chunks/chunk-NKM4MNXZ.js",
+    "chunks/main-V36GMH4T.js",
+    "chunks/run-exec-command-ACBNRQQY.js"
+  ]
+}

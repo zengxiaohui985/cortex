@@ -1,0 +1,101 @@
+{
+  "date": "2026-11-28",
+  "version": "0.2.3",
+  "testsPassed": 58,
+  "typecheck": "passed",
+  "implementation": {
+    "codex": "existing public reasoning-summary events; low effort unchanged",
+    "antigravity": "display thinking snapshots over tool-denied local trajectories; rawThinking and signatures excluded",
+    "summaryTogglePreservesToolRound": true,
+    "metadataOnly": true
+  },
+  "realOpenCodeReasoning": {
+    "scope": "actual local OpenCode, normal global config/plugins, real model display summaries; metadata only",
+    "reports": [
+      {
+        "model": "local-gateway/deepseek-4.1-flash",
+        "passed": true,
+        "exit": 0,
+        "firstReasoningMs": 20185,
+        "firstTextMs": 20380,
+        "totalMs": 20418,
+        "reasoningChars": 58,
+        "textChars": 200,
+        "errors": 0,
+        "stderrPresent": false
+      },
+      {
+        "model": "local-gateway/deepseek-4.1-pro",
+        "passed": true,
+        "exit": 0,
+        "firstReasoningMs": 14862,
+        "firstTextMs": 15683,
+        "totalMs": 15710,
+        "reasoningChars": 875,
+        "textChars": 211,
+        "errors": 0,
+        "stderrPresent": false
+      }
+    ],
+    "passed": true
+  },
+  "realOpenCodeTools": {
+    "scope": "installed local OpenCode with normal global config/plugins; real model inference and owned temporary read tool",
+    "reports": [
+      {
+        "model": "local-gateway/deepseek-4.1-pro",
+        "passed": true,
+        "exitCode": 0,
+        "readToolCompleted": true,
+        "actualFileResultUsed": true,
+        "toolEvents": 1,
+        "errorNames": [],
+        "stderrPresent": false
+      }
+    ],
+    "passed": true
+  },
+  "realOpenCodeImage": {
+    "reports": [
+      {
+        "model": "local-gateway/deepseek-4.1-pro",
+        "scenario": "real OpenCode image attachment",
+        "passed": true,
+        "expected": "yellow red",
+        "recognized": "yellow red",
+        "exitCode": 0,
+        "errorNames": []
+      }
+    ],
+    "passed": true
+  },
+  "gatewayTimings": {
+    "flash": {
+      "firstSummaryMs": 15829,
+      "firstBodyMs": 18012,
+      "totalMs": 18207,
+      "summaryChars": 58
+    },
+    "pro": {
+      "firstSummaryMs": 6002,
+      "firstBodyMs": 12518,
+      "totalMs": 13326,
+      "summaryChars": 875
+    }
+  },
+  "runtime": {
+    "authenticatedModels": 200,
+    "unauthenticatedModels": 401,
+    "currentLANManagement": 403,
+    "currentLANInference": 200,
+    "currentLAN": "192.168.110.226",
+    "keyRotated": false,
+    "opencodeThinkingMode": "show",
+    "defaultEffort": "low"
+  },
+  "limits": [
+    "Upstream may omit display summaries for short requests.",
+    "CLI JSON prints completed reasoning parts; its event time differs from first gateway delta.",
+    "This improves incremental feedback; it does not guarantee shorter total inference time."
+  ]
+}

@@ -1,0 +1,74 @@
+{
+  "date": "2026-11-28",
+  "openCodeVersion": "1.18.31",
+  "scope": "Native reasoning renderer below user question; no custom TUI slot, no toast",
+  "tests": {
+    "unitCasesPassed": 4,
+    "typecheck": "passed"
+  },
+  "nativeTuiCases": [
+    {
+      "passed": true,
+      "case": "no-summary",
+      "scope": "Installed OpenCode native TUI; isolated local fixture, no cloud inference",
+      "nativeThinkingBetweenQuestionAndComposer": true,
+      "linePositions": {
+        "question": 3,
+        "thinking": 6,
+        "composer": 32
+      },
+      "spinnerFramesSeen": [
+        "⠇",
+        "⠋",
+        "⠏",
+        "⠙",
+        "⠦",
+        "⠧",
+        "⠴",
+        "⠸",
+        "⠹",
+        "⠼"
+      ],
+      "removedAfterAnswer": true,
+      "answerUnchanged": true,
+      "realSummaryPreserved": false,
+      "noSyntheticThoughtText": true,
+      "noPendingPartsAfterCompletion": true,
+      "fixtureCalls": 2
+    },
+    {
+      "passed": true,
+      "case": "summary",
+      "scope": "Installed OpenCode native TUI; isolated local fixture, no cloud inference",
+      "nativeThinkingBetweenQuestionAndComposer": true,
+      "linePositions": {
+        "question": 3,
+        "thinking": 6,
+        "composer": 32
+      },
+      "spinnerFramesSeen": [
+        "⠇",
+        "⠋",
+        "⠏",
+        "⠙",
+        "⠦",
+        "⠧",
+        "⠴",
+        "⠸",
+        "⠹",
+        "⠼"
+      ],
+      "removedAfterAnswer": true,
+      "answerUnchanged": true,
+      "realSummaryPreserved": true,
+      "noSyntheticThoughtText": true,
+      "noPendingPartsAfterCompletion": true,
+      "fixtureCalls": 2
+    }
+  ],
+  "notes": [
+    "An empty plugin-owned reasoning part is temporary UI waiting state, not upstream thought text.",
+    "Normal completion leaves no plugin-owned reasoning parts.",
+    "Runtime label is Thinking; completed real summaries use Thought."
+  ]
+}

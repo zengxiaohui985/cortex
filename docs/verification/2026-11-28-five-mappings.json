@@ -1,0 +1,120 @@
+{
+  "date": "2026-11-28",
+  "listedIds": [
+    "deepseek-4.1-flash",
+    "deepseek-4.1-pro",
+    "glm-5.4",
+    "glm-5.3",
+    "glm-5.3-flash"
+  ],
+  "results": [
+    {
+      "alias": "deepseek-4.1-pro",
+      "target": "gemini-4-neon-high",
+      "adapter": "antigravity-client",
+      "passed": true,
+      "status": 200,
+      "durationMs": 4938,
+      "summaryChars": 0
+    },
+    {
+      "alias": "deepseek-4.1-flash",
+      "target": "gemini-4-hydrogen-low",
+      "adapter": "antigravity-client",
+      "passed": true,
+      "status": 200,
+      "durationMs": 2639,
+      "summaryChars": 0
+    },
+    {
+      "alias": "glm-5.4",
+      "target": "claude-opus-5-5-medium",
+      "adapter": "antigravity-client",
+      "passed": true,
+      "status": 200,
+      "durationMs": 3647,
+      "summaryChars": 0
+    },
+    {
+      "alias": "glm-5.3",
+      "target": "gpt-6-astra",
+      "adapter": "codex-client",
+      "passed": true,
+      "status": 200,
+      "durationMs": 9831,
+      "summaryChars": 0
+    },
+    {
+      "alias": "glm-5.3-flash",
+      "target": "gpt-6.1-sol",
+      "adapter": "codex-client",
+      "passed": true,
+      "status": 200,
+      "durationMs": 7864,
+      "summaryChars": 0
+    }
+  ],
+  "passed": true,
+  "mappings": {
+    "deepseek-4.1-pro": {
+      "enabled": true,
+      "adapter": "antigravity-client",
+      "model": "gemini-4-neon-high",
+      "capabilities": {
+        "images": true,
+        "tools": true,
+        "reasoning": true
+      }
+    },
+    "deepseek-4.1-flash": {
+      "enabled": true,
+      "adapter": "antigravity-client",
+      "model": "gemini-4-hydrogen-low",
+      "capabilities": {
+        "images": true,
+        "tools": true,
+        "reasoning": true
+      }
+    },
+    "glm-5.4": {
+      "enabled": true,
+      "adapter": "antigravity-client",
+      "model": "claude-opus-5-5-medium",
+      "capabilities": {
+        "images": true,
+        "tools": true,
+        "reasoning": true
+      }
+    },
+    "glm-5.3": {
+      "enabled": true,
+      "adapter": "codex-client",
+      "model": "gpt-6-astra",
+      "capabilities": {
+        "images": true,
+        "tools": true,
+        "reasoning": true
+      },
+      "effort": "medium"
+    },
+    "glm-5.3-flash": {
+      "enabled": true,
+      "adapter": "codex-client",
+      "model": "gpt-6.1-sol",
+      "capabilities": {
+        "images": true,
+        "tools": true,
+        "reasoning": true
+      },
+      "effort": "low"
+    }
+  },
+  "localOpenCode": {
+    "loaded": true,
+    "defaultModel": "local-gateway/deepseek-4.1-flash",
+    "baseURL": "http://127.0.0.1:18870/v1",
+    "otherProviderRetained": "phanthy",
+    "keyRotated": false
+  },
+  "scope": "Five real text inference calls and OpenCode resolved-config validation; new targets image/tool/reasoning capabilities are configured, not separately benchmarked."
+}

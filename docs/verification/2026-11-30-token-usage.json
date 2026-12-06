@@ -1,0 +1,84 @@
+{
+  "date": "2026-11-30",
+  "version": "0.3.1",
+  "testsPassed": 79,
+  "typecheck": "passed",
+  "codexActualProbe": {
+    "model": "gpt-6-astra",
+    "completed": true,
+    "usage": {
+      "inputTokens": 15586,
+      "outputTokens": 5,
+      "totalTokens": 15591,
+      "source": "codex-client",
+      "cachedInputTokens": 0,
+      "cacheWriteInputTokens": 0,
+      "reasoningOutputTokens": 0
+    }
+  },
+  "googleActualProbe": {
+    "model": "gemini-4-hydrogen-high",
+    "completed": true,
+    "plannerModelUsage": {
+      "inputTokens": 14453,
+      "outputTokens": 208,
+      "thinkingOutputTokens": 203,
+      "responseOutputTokens": 5
+    }
+  },
+  "installedOpenCode": {
+    "passed": true,
+    "scope": "Installed OpenCode with isolated synthetic gateway; no cloud inference",
+    "tokenRecords": [
+      {
+        "total": 130,
+        "input": 80,
+        "output": 20,
+        "reasoning": 10,
+        "cache": {
+          "write": 0,
+          "read": 20
+        }
+      }
+    ]
+  },
+  "browserFixtureVerified": true,
+  "privacy": "Numeric usage only; no prompts, responses, credentials or raw reasoning.",
+  "productionSmoke": [
+    {
+      "alias": "glm-5.4",
+      "backend": "codex-client",
+      "requestId": "chatcmpl-938ed770-79bf-4227-9049-8a8067f3bfb8",
+      "usage": {
+        "prompt_tokens": 15586,
+        "completion_tokens": 5,
+        "total_tokens": 15591,
+        "prompt_tokens_details": {
+          "cached_tokens": 0
+        },
+        "completion_tokens_details": {
+          "reasoning_tokens": 0
+        }
+      },
+      "answerMatched": true,
+      "passed": true
+    },
+    {
+      "alias": "deepseek-4.1-flash",
+      "backend": "antigravity-client",
+      "requestId": "chatcmpl-936ca968-8d46-495b-8766-7a30e619f52f",
+      "usage": {
+        "prompt_tokens": 14448,
+        "completion_tokens": 100,
+        "total_tokens": 14548,
+        "completion_tokens_details": {
+          "reasoning_tokens": 95
+        }
+      },
+      "answerMatched": true,
+      "passed": true
+    }
+  ],
+  "productionBrowserVerified": true,
+  "screenshot": "docs/assets/token-usage.png"
+}

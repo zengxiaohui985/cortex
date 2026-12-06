@@ -1,0 +1,123 @@
+{
+  "version": "0.3.5",
+  "verifiedAt": "2026-11-30",
+  "unitTests": 94,
+  "typecheck": true,
+  "reports": {
+    "google": {
+      "passed": true,
+      "scope": "Installed OpenCode and real gemini-4-hydrogen-high; three reads of owned temporary files with 300K text and 9 images",
+      "model": "gemini-4-hydrogen-high",
+      "completedTask": true,
+      "toolSteps": 3,
+      "httpRequests": 4,
+      "modelCalls": 4,
+      "imagesPerRequest": 9,
+      "textCharsAtLeast": 300000,
+      "injectedFormatFailures": 0,
+      "injectedTerminalFailures": 0,
+      "compactions": 0,
+      "finalClientInputTokens": 91184,
+      "cloudInference": true,
+      "maxTrajectoryBytes": 3585501,
+      "formatRepairs": 0
+    },
+    "gpt": {
+      "passed": true,
+      "scope": "Installed OpenCode and real gpt-6.1-sol; three reads of owned temporary files with 300K text and 9 images",
+      "model": "gpt-6.1-sol",
+      "completedTask": true,
+      "toolSteps": 3,
+      "httpRequests": 4,
+      "modelCalls": 4,
+      "imagesPerRequest": 9,
+      "textCharsAtLeast": 300000,
+      "injectedFormatFailures": 0,
+      "injectedTerminalFailures": 0,
+      "compactions": 0,
+      "finalClientInputTokens": 82089,
+      "cloudInference": true,
+      "maxTrajectoryBytes": 0,
+      "formatRepairs": 0
+    },
+    "fault_injection": {
+      "passed": true,
+      "scope": "Installed OpenCode, isolated synthetic backend; twelve real reads of owned temporary files",
+      "model": "synthetic",
+      "completedTask": true,
+      "toolSteps": 12,
+      "httpRequests": 13,
+      "modelCalls": 15,
+      "imagesPerRequest": 9,
+      "textCharsAtLeast": 300000,
+      "injectedFormatFailures": 1,
+      "injectedTerminalFailures": 1,
+      "compactions": 0,
+      "finalClientInputTokens": 150840,
+      "cloudInference": false,
+      "maxTrajectoryBytes": 0,
+      "formatRepairs": 1
+    },
+    "google_large_trajectory": {
+      "passed": true,
+      "scope": "Real Google Hydrogen, generated context and noise images only",
+      "httpRequests": 2,
+      "messages": 98,
+      "images": 9,
+      "minTextChars": 329385,
+      "maxTrajectoryBytes": 4209942,
+      "responseLimit": 67108864,
+      "formatRepairs": 0,
+      "userToolsExecuted": 0,
+      "toolRoundTripComplete": true
+    }
+  },
+  "windowsVerified": false,
+  "historicalTerraFailureDetailAvailable": false,
+  "postDeployment": {
+    "health": {
+      "status": "ok",
+      "version": "0.3.5"
+    },
+    "active": 0,
+    "queued": 0,
+    "normalOpenCodeMappings": {
+      "scope": "installed local OpenCode with normal global config/plugins; real model inference and owned temporary read tool",
+      "reports": [
+        {
+          "model": "local-gateway/deepseek-4.1-pro",
+          "passed": true,
+          "exitCode": 0,
+          "readToolCompleted": true,
+          "actualFileResultUsed": true,
+          "toolEvents": 1,
+          "errorNames": [],
+          "stderrPresent": false
+        },
+        {
+          "model": "local-gateway/glm-5.3",
+          "passed": true,
+          "exitCode": 0,
+          "readToolCompleted": true,
+          "actualFileResultUsed": true,
+          "toolEvents": 1,
+          "errorNames": [],
+          "stderrPresent": false
+        },
+        {
+          "model": "local-gateway/glm-5.4",
+          "passed": true,
+          "exitCode": 0,
+          "readToolCompleted": true,
+          "actualFileResultUsed": true,
+          "toolEvents": 1,
+          "errorNames": [],
+          "stderrPresent": false
+        }
+      ],
+      "passed": true
+    },
+    "requestsSinceDeployment": 6,
+    "allRequestsSucceeded": true
+  }
+}

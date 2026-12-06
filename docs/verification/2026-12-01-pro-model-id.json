@@ -1,0 +1,46 @@
+{
+  "date": "2026-12-01",
+  "canonicalModelId": "DeepSeek-V4-Pro",
+  "legacyModelId": "deepseek-4.1-pro",
+  "legacyRetained": true,
+  "managementHotUpdated": true,
+  "macConfigured": true,
+  "windowsExportUpdated": true,
+  "windowsInstalledConfigUpdated": false,
+  "backend": "antigravity-client",
+  "realModel": "gemini-4-neon-high",
+  "clientSmoke": {
+    "scope": "installed local OpenCode with normal global config/plugins; real model inference and owned temporary read tool",
+    "reports": [
+      {
+        "model": "local-gateway/DeepSeek-V4-Pro",
+        "passed": true,
+        "exitCode": 0,
+        "readToolCompleted": true,
+        "actualFileResultUsed": true,
+        "toolEvents": 1,
+        "errorNames": [],
+        "stderrPresent": false
+      }
+    ],
+    "passed": true
+  },
+  "productionRequests": [
+    {
+      "timestamp": "2026-12-01T03:23:50.055Z",
+      "alias": "DeepSeek-V4-Pro",
+      "model": "gemini-4-neon-high",
+      "status": "succeeded",
+      "duration_ms": 9360
+    },
+    {
+      "timestamp": "2026-12-01T03:23:40.628Z",
+      "alias": "DeepSeek-V4-Pro",
+      "model": "gemini-4-neon-high",
+      "status": "succeeded",
+      "duration_ms": 10384
+    }
+  ],
+  "keysAndUnrelatedProvidersPreserved": true,
+  "historyRewritten": false
+}

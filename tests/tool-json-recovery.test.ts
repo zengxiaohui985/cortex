@@ -1,0 +1,215 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { createGateway } from "../apps/gateway/main.ts";
+import { RequestStore } from "../packages/core/store.ts";
+import { BackendError } from "../packages/backend-adapters/error.ts";
+import { compileTools, toolProtocol } from "../packages/core/protocol.ts";
+import {
+  parseToolJson,
+  toolJsonCorrectionHint,
+  toolJsonDiagnosticKeys,
+} from "../packages/core/tool-json.ts";
+const key = "owned-tool-json-recovery-key-".repeat(2);
+const tool = {
+  type: "function",
+  function: {
+    name: "save",
+    parameters: {
+      type: "object",
+      properties: { content: { type: "string" } },
+      required: ["content"],
+      additionalProperties: false,
+    },
+  },
+};
+const content =
+  'C:\\work\\file.ts\n"中文🙂"\t'.repeat(2400) + "END_OF_OWNED_FILE";
+function envelope(control: string, payload: string) {
+  const tag = control.match(/<gateway_result_[a-f0-9]+>/)![0];
+  return tag + payload + tag.replace("<", "</");
+}
+const malformed =
+  '{"text":"PRIVATE_MARKER\n' + "x".repeat(50000) + '","calls":[]}';
+function captureParseError(payload: string) {
+  try {
+    parseToolJson(payload);
+    assert.fail("Expected rejection");
+  } catch (error) {
+    assert.ok(error instanceof BackendError);
+    return error;
+  }
+}
+test("large tool arguments preserve newlines, Unicode, quotes and Windows paths exactly", () => {
+  const protocol = toolProtocol(compileTools([tool]))!;
+  const payload = JSON.stringify({
+    text: "",
+    calls: [{ name: "save", arguments: { content } }],
+  });
+  const result = protocol.parse(envelope(protocol.instruction, payload));
+  assert.equal(
+    JSON.parse(result.toolCalls[0].function.arguments).content,
+    content,
+  );
+  assert.match(protocol.instruction, /valid JSON escaping/);
+  assert.ok(payload.length > 50000);
+});
+test("invalid JSON retains only bounded numeric diagnostics, never the V8 response excerpt", () => {
+  const error = captureParseError(malformed);
+  assert.equal(error.reason, "invalid_json");
+  assert.equal(error.diagnostics.tool_json_error_category, 1);
+  assert.equal(error.diagnostics.tool_json_chars, malformed.length);
+  assert.ok(error.diagnostics.tool_json_error_offset >= 0);
+  assert.match(toolJsonCorrectionHint(error.diagnostics), /control characters/);
+  assert.ok(!JSON.stringify(error).includes("PRIVATE_MARKER"));
+  assert.ok(!error.message.includes("PRIVATE_MARKER"));
+  for (const [k, v] of Object.entries(error.diagnostics)) {
+    assert.ok((toolJsonDiagnosticKeys as readonly string[]).includes(k));
+    assert.ok(Number.isSafeInteger(v) && v >= 0);
+  }
+  assert.equal(
+    captureParseError('{"value":"bad\\q"}').diagnostics
+      .tool_json_error_category,
+    2,
+  );
+  assert.equal(
+    captureParseError('{"value":"unfinished').diagnostics
+      .tool_json_error_category,
+    3,
+  );
+  assert.equal(
+    captureParseError('{"value":').diagnostics.tool_json_error_category,
+    4,
+  );
+});
+for (const mode of ["recover", "fails_twice", "no_budget"] as const)
+  test(`five-minute format failure: ${mode}`, async (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 11, 2) });
+    const store = new RequestStore();
+    let calls = 0;
+    const nonces: string[] = [];
+    const originalUser = "ORIGINAL_REQUEST_中文🙂";
+    const server = createGateway(
+      {
+        port: 18870,
+        experimentalToolProtocol: true,
+        aliases: {
+          public: {
+            enabled: true,
+            adapter: "antigravity-client",
+            model: "fixture",
+            capabilities: { tools: true, reasoning: true },
+          },
+        },
+      },
+      key,
+      {
+        store,
+        adapters: {
+          "antigravity-client": {
+            async complete(
+              _model: any,
+              messages: any[],
+              _signal: any,
+              options: any,
+            ) {
+              calls++;
+              assert.ok(
+                messages.some(
+                  (m) => m.role === "user" && m.content === originalUser,
+                ),
+              );
+              const control = messages.at(-1).content;
+              nonces.push(control.match(/gateway_result_[a-f0-9]+/)[0]);
+              options.onReasoning?.(
+                calls === 1 ? "DISCARDED_DISPLAY" : "CORRECTED_DISPLAY",
+              );
+              if (calls === 1)
+                t.mock.timers.tick(mode === "no_budget" ? 699900 : 300000);
+              const usage = {
+                inputTokens: 100,
+                outputTokens: 20,
+                totalTokens: 120,
+              };
+              if (calls === 1 || mode === "fails_twice")
+                return { content: envelope(control, malformed), usage };
+              assert.match(control, /control characters/);
+              assert.equal(options.responseProtocol.repair, true);
+              assert.ok(!control.includes("PRIVATE_MARKER"));
+              return {
+                content: envelope(
+                  control,
+                  JSON.stringify({
+                    calls: [{ name: "save", arguments: { content } }],
+                  }),
+                ),
+                usage,
+              };
+            },
+          },
+        },
+      },
+    );
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    try {
+      const response = await fetch(
+        `http://127.0.0.1:${(server.address() as any).port}/v1/chat/completions`,
+        {
+          method: "POST",
+          headers: {
+            authorization: "Bearer " + key,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({
+            model: "public",
+            messages: [{ role: "user", content: originalUser }],
+            tools: [tool],
+            stream: true,
+            stream_options: { include_usage: true },
+          }),
+        },
+      );
+      const raw = await response.text();
+      assert.ok(!raw.includes("PRIVATE_MARKER"));
+      assert.ok(!raw.includes("DISCARDED_DISPLAY"));
+      assert.equal(calls, mode === "no_budget" ? 1 : 2);
+      const row = store.recent()[0] as any,
+        shape = JSON.parse(row.request_shape);
+      assert.ok(!JSON.stringify(store.recent()).includes("PRIVATE_MARKER"));
+      assert.equal(shape.tool_json_failures, mode === "fails_twice" ? 2 : 1);
+      assert.equal(shape.tool_json_error_category, 1);
+      if (mode !== "no_budget") {
+        assert.notEqual(nonces[0], nonces[1]);
+        assert.ok(shape.format_repair_started_ms >= 300000);
+        assert.ok(shape.format_repair_remaining_ms <= 400000);
+        assert.equal(shape.additional_total_tokens, 120);
+        assert.equal(row.total_tokens, 240);
+      }
+      if (mode === "recover") {
+        assert.equal(response.status, 200);
+        assert.match(raw, /\[DONE\]/);
+        const chunks = raw
+          .split("\n")
+          .filter((l) => l.startsWith("data: {"))
+          .map((l) => JSON.parse(l.slice(6)));
+        const toolChunk = chunks.find((c) => c.choices?.[0]?.delta?.tool_calls);
+        assert.equal(
+          JSON.parse(
+            toolChunk.choices[0].delta.tool_calls[0].function.arguments,
+          ).content,
+          content,
+        );
+        assert.equal(chunks.find((c) => c.usage).usage.total_tokens, 120);
+        assert.equal(row.status, "succeeded");
+      } else {
+        assert.equal(response.status, 422);
+        assert.ok(!raw.includes("[DONE]"));
+        assert.equal(row.status, "failed");
+        assert.equal(row.error_reason, "invalid_json");
+      }
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
+      store.close();
+    }
+  });

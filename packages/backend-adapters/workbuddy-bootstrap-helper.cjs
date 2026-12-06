@@ -1,0 +1,418 @@
+/* Official WorkBuddy initialization. Requires explicit local consent.
+ * The official native module provides bootstrap only inside this official Electron
+ * helper; the bootstrap goes directly to its owned official CLI over a private
+ * Unix socket. stdout exposes only the owned PID and loopback port.
+ */
+const fs = require("node:fs");
+const path = require("node:path");
+const os = require("node:os");
+const net = require("node:net");
+const crypto = require("node:crypto");
+const cp = require("node:child_process");
+const timers = require("node:timers/promises");
+// Verify Tencent's installed application signature, without release-specific hashes.
+function verifyWorkBuddyApplication(contents, run = cp.execFileSync) {
+  run(
+    "/usr/bin/codesign",
+    [
+      "--verify",
+      "--deep",
+      "--strict",
+      "-R",
+      '=anchor apple generic and identifier "com.tencent.workbuddy.mac" and certificate leaf[subject.OU] = "FN2V63AD2J"',
+      path.dirname(contents),
+    ],
+    { timeout: 10000, stdio: "ignore" },
+  );
+}
+function prepareBootstrap({ authorized, native, material, config, owner }) {
+  if (authorized !== true) throw Error("consent_required");
+  let payload, capabilities, bootstrap;
+  try {
+    payload = native.loggerGet();
+    capabilities = material.G(payload);
+    payload = undefined;
+    if (capabilities?.symmetric?.status !== "available")
+      throw Error("bootstrap_unavailable");
+    bootstrap = {
+      policy: "fields",
+      symmetricKey: capabilities.symmetric.value,
+      asymmetricUnavailable: "missing-key",
+    };
+    const keyblob = material.k(config);
+    try {
+      const info = fs.lstatSync(keyblob);
+      if (
+        !info.isFile() ||
+        info.uid !== owner ||
+        (info.mode & 0o077) !== 0 ||
+        info.size > 65536
+      )
+        throw Error("unsafe_keyblob");
+      if (capabilities.developerPublicKey?.status === "available") {
+        const key = material.A({
+          keyblobPath: keyblob,
+          protectorKey: bootstrap.symmetricKey,
+          createIfMissing: false,
+        });
+        if (key.status === "available") {
+          bootstrap.userKey = key.value;
+          bootstrap.developerPublicKey = capabilities.developerPublicKey.value;
+          delete bootstrap.asymmetricUnavailable;
+        } else throw Error("bootstrap_unavailable");
+      }
+    } catch (e) {
+      if (e.code !== "ENOENT") throw e;
+    }
+    return bootstrap;
+  } catch {
+    if (bootstrap) material.w(bootstrap);
+    else capabilities?.symmetric?.value?.key?.fill(0);
+    throw Error("bootstrap_unavailable");
+  } finally {
+    if (Buffer.isBuffer(payload)) payload.fill(0);
+    payload = undefined;
+  }
+}
+function validReady(value, { pid, token, sessionId }) {
+  return (
+    value?.protocolVersion === 1 &&
+    value.pid === pid &&
+    value.token === token &&
+    value.sessionId === sessionId &&
+    Number.isSafeInteger(value.port) &&
+    value.port > 0 &&
+    value.port <= 65535
+  );
+}
+async function deliverBootstrap({
+  socketPath,
+  pid,
+  sessionId,
+  token,
+  bootstrap,
+  owner,
+  isAlive,
+}) {
+  const until = Date.now() + 7000;
+  while (Date.now() < until) {
+    if (!isAlive()) throw Error("child_exited");
+    try {
+      const info = fs.lstatSync(socketPath);
+      if (!info.isSocket() || info.uid !== owner || (info.mode & 0o077) !== 0)
+        throw Error("unsafe_bootstrap_receiver");
+      const owned = cp.execFileSync(
+        "/usr/sbin/lsof",
+        ["-nP", "-a", "-p", String(pid), "-U", "-Fn"],
+        { timeout: 2000, maxBuffer: 65536, encoding: "utf8" },
+      );
+      if (!owned.split("\n").includes("n" + socketPath))
+        throw Error("unverified_bootstrap_receiver");
+      return await new Promise((resolve, reject) => {
+        const socket = net.createConnection(socketPath);
+        let buffer = "";
+        const timer = setTimeout(
+          () => finish(Error("bootstrap_timeout")),
+          4000,
+        );
+        let settled = false;
+        function finish(error) {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          socket.destroy();
+          error ? reject(error) : resolve();
+        }
+        socket.once("connect", () =>
+          socket.write(
+            JSON.stringify({ version: 1, pid, sessionId, token, bootstrap }) +
+              "\n",
+          ),
+        );
+        socket.on("data", (c) => {
+          buffer += c.toString();
+          if (Buffer.byteLength(buffer) > 65536)
+            return finish(Error("invalid_bootstrap_ack"));
+          const end = buffer.indexOf("\n");
+          if (end < 0) return;
+          try {
+            const ack = JSON.parse(buffer.slice(0, end));
+            finish(
+              ack.ok === true && ack.policy === "fields"
+                ? undefined
+                : Error("bootstrap_rejected"),
+            );
+          } catch {
+            finish(Error("invalid_bootstrap_ack"));
+          }
+        });
+        socket.once("error", () => finish(Error("bootstrap_transport_failed")));
+        socket.once("close", () => {
+          if (!settled) finish(Error("bootstrap_transport_closed"));
+        });
+      });
+    } catch (e) {
+      if (e.code !== "ENOENT" && e.code !== "ECONNREFUSED") throw e;
+    }
+    await timers.setTimeout(20);
+  }
+  throw Error("bootstrap_receiver_missing");
+}
+function readOnlyLoginProfile(home, config) {
+  const protectedPaths = [
+    path.join(config, "keyblob"),
+    path.join(config, "auth"),
+    path.join(config, "auth.json"),
+    path.join(config, ".credentials.json"),
+    ...["WorkBuddy", "CodeBuddyExtension"].map((name) =>
+      path.join(home, "Library/Application Support", name, "Data/Public/auth"),
+    ),
+  ];
+  function canonical(p) {
+    let root = p;
+    const suffix = [];
+    while (!fs.existsSync(root)) {
+      suffix.unshift(path.basename(root));
+      const parent = path.dirname(root);
+      if (parent === root) break;
+      root = parent;
+    }
+    return path.join(fs.realpathSync(root), ...suffix);
+  }
+  const filters = [...new Set(protectedPaths.flatMap((p) => [p, canonical(p)]))]
+    .map((p) => `(subpath ${JSON.stringify(p)})`)
+    .join(" ");
+  return `(version 1) (allow default) (deny file-write* ${filters})`;
+}
+async function main() {
+  if (process.env.CORTEX_WORKBUDDY_BOOTSTRAP_CONSENT !== "1")
+    throw Error("consent_required");
+  process.umask(0o077);
+  const output = process.stdout.write.bind(process.stdout);
+  process.stdout.write = () => true;
+  process.stderr.write = () => true;
+  const send = (value) => output(JSON.stringify(value) + "\n");
+  const contents = path.dirname(path.dirname(process.execPath));
+  if (
+    !/^\/Applications\/(?:WorkBuddy\.app|\.WorkBuddy\.app\.installing\.[A-Za-z0-9.]+)\/Contents$/.test(
+      contents,
+    )
+  )
+    throw Error("unverified_official_runtime");
+  const plist = path.join(contents, "Info.plist");
+  const field = (name) =>
+    cp
+      .execFileSync(
+        "/usr/bin/plutil",
+        ["-extract", name, "raw", "-o", "-", plist],
+        { timeout: 3000, encoding: "utf8" },
+      )
+      .trim();
+  if (field("CFBundleIdentifier") !== "com.tencent.workbuddy.mac")
+    throw Error("unsupported_runtime");
+  const asar = path.join(contents, "Resources/app.asar");
+  verifyWorkBuddyApplication(contents);
+  const config = path.join(os.homedir(), ".workbuddy");
+  if (
+    process.env.WORKBUDDY_CONFIG_DIR !== config ||
+    process.env.CODEBUDDY_CONFIG_DIR !== config
+  )
+    throw Error("invalid_config");
+  const cwd = process.cwd(),
+    cwdStat = fs.lstatSync(cwd);
+  if (
+    !path.basename(cwd).startsWith("cortex-wb-init-") ||
+    !cwd.startsWith(fs.realpathSync(os.tmpdir()) + "/") ||
+    cwdStat.uid !== process.getuid() ||
+    (cwdStat.mode & 0o077) !== 0
+  )
+    throw Error("invalid_workspace");
+  const cli = path.join(
+    contents,
+    "Resources/app.asar.unpacked/cli/bin/codebuddy",
+  );
+  const material = require(path.join(asar, "main/app-lifetime-job.js"));
+  if (
+    !["D", "G", "k", "A", "w"].every(
+      (name) => typeof material[name] === "function",
+    )
+  )
+    throw Error("bootstrap_interface_unavailable");
+  material.D();
+  const native = process._linkedBinding("electron_browser_workbuddy_storage");
+  if (typeof native?.loggerGet !== "function")
+    throw Error("bootstrap_interface_unavailable");
+  const sessionId = "cortex-" + crypto.randomUUID(),
+    token = crypto.randomBytes(32).toString("base64url");
+  const readySocket = path.join(cwd, "ready.sock"),
+    bootstrapSocket = path.join(cwd, "bootstrap.sock");
+  let child,
+    bootstrap,
+    server,
+    stopping = false,
+    stage = "load_bootstrap";
+  async function stop() {
+    if (stopping) return;
+    stopping = true;
+    if (bootstrap) {
+      material.w(bootstrap);
+      bootstrap = undefined;
+    }
+    server?.close();
+    if (child && child.exitCode === null) {
+      child.kill("SIGTERM");
+      const deadline = Date.now() + 3000;
+      while (child.exitCode === null && Date.now() < deadline)
+        await timers.setTimeout(25);
+      if (child.exitCode === null) child.kill("SIGKILL");
+      while (child.exitCode === null) await timers.setTimeout(25);
+    }
+  }
+  process.stdin.resume();
+  process.stdin.once("end", () => void stop().finally(() => process.exit(0)));
+  process.once("SIGTERM", () => void stop().finally(() => process.exit(0)));
+  process.once("SIGINT", () => void stop().finally(() => process.exit(0)));
+  try {
+    bootstrap = prepareBootstrap({
+      authorized: true,
+      native,
+      material,
+      config,
+      owner: process.getuid(),
+    });
+    let resolveReady, rejectReady;
+    const ready = new Promise((r, j) => {
+      resolveReady = r;
+      rejectReady = j;
+    });
+    ready.catch(() => {});
+    server = net.createServer((socket) => {
+      let buffer = "";
+      socket.on("data", (c) => {
+        buffer += c.toString();
+        if (Buffer.byteLength(buffer) > 65536) return socket.destroy();
+        const end = buffer.indexOf("\n");
+        if (end < 0) return;
+        try {
+          const message = JSON.parse(buffer.slice(0, end));
+          if (
+            message.method !== "session.ready" ||
+            !validReady(message.params, { pid: child?.pid, token, sessionId })
+          )
+            return socket.destroy();
+          socket.end(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: message.id,
+              result: { ok: true },
+            }) + "\n",
+          );
+          resolveReady(message.params.port);
+        } catch {
+          socket.destroy();
+        }
+      });
+    });
+    await new Promise((r, j) => {
+      server.once("error", j);
+      server.listen(readySocket, r);
+    });
+    stage = "launch_cli";
+    let args = [
+      cli,
+      "--serve",
+      "--no-session-persistence",
+      "--tools",
+      "",
+      "--strict-mcp-config",
+      "--mcp-config",
+      '{"mcpServers":{}}',
+      "--setting-sources",
+      "",
+      "--settings",
+      '{"disableAllHooks":true}',
+      "--system-prompt",
+      "Continue the supplied conversation as a model. Local tools are disabled. Functions described in the conversation belong to the external client; output their requested text protocol without executing them.",
+    ];
+    const mode = process.env.CORTEX_WORKBUDDY_RUNTIME_MODE;
+    if (mode !== "model" && mode !== "account")
+      throw Error("invalid_runtime_mode");
+    if (mode === "account")
+      args = [
+        path.join(__dirname, "workbuddy-account-helper.cjs"),
+        path.join(asar, "main"),
+      ];
+    const env = {
+      ...process.env,
+      WORKBUDDY_AT_REST_ENCRYPTION: "fields",
+      CODEBUDDY_SIDECAR_READY_SOCKET: readySocket,
+      CODEBUDDY_SIDECAR_READY_TOKEN: token,
+      CODEBUDDY_SIDECAR_READY_SESSION_ID: sessionId,
+      CODEBUDDY_SIDECAR_CREDENTIAL_BOOTSTRAP_SOCKET: bootstrapSocket,
+      CODEBUDDY_RUNTIME_INSTANCE_ID: crypto.randomUUID(),
+    };
+    delete env.CORTEX_WORKBUDDY_BOOTSTRAP_CONSENT;
+    delete env.CORTEX_WORKBUDDY_RUNTIME_MODE;
+    child = cp.spawn(
+      "/usr/bin/sandbox-exec",
+      [
+        "-p",
+        readOnlyLoginProfile(os.homedir(), config),
+        process.execPath,
+        ...args,
+      ],
+      { cwd, env, stdio: "ignore" },
+    );
+    child.once("error", () => rejectReady(Error("child_spawn_failed")));
+    child.once("exit", () => {
+      rejectReady(Error("child_exited"));
+      if (!stopping) void stop().finally(() => process.exit(1));
+    });
+    stage = "deliver_bootstrap";
+    await deliverBootstrap({
+      socketPath: bootstrapSocket,
+      pid: child.pid,
+      sessionId,
+      token,
+      bootstrap: material.T(bootstrap),
+      owner: process.getuid(),
+      isAlive: () => child.exitCode === null,
+    });
+    material.w(bootstrap);
+    bootstrap = undefined;
+    stage = "wait_ready";
+    let readyTimer;
+    let port;
+    try {
+      port = await Promise.race([
+        ready,
+        new Promise((_, reject) => {
+          readyTimer = setTimeout(() => reject(Error("ready_timeout")), 20000);
+        }),
+      ]);
+    } finally {
+      clearTimeout(readyTimer);
+    }
+    server.close();
+    send({ ready: true, pid: child.pid, port, policy: "fields" });
+  } catch {
+    await stop();
+    send({ error: "official_initialization_failed", stage });
+    process.exitCode = 1;
+    process.stdin.destroy();
+  }
+}
+module.exports = {
+  verifyWorkBuddyApplication,
+  prepareBootstrap,
+  validReady,
+  deliverBootstrap,
+  readOnlyLoginProfile,
+};
+if (require.main === module)
+  main().catch(() => {
+    process.stdout.write(
+      JSON.stringify({ error: "initialization_refused" }) + "\n",
+    );
+    process.exitCode = 1;
+  });

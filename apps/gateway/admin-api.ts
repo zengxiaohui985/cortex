@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse, Server } from "node:http";
 import { networkInterfaces } from "node:os";
+import { VALID_ADAPTERS } from "../../packages/core/config.ts";
 import { executionPolicies } from "../../packages/core/execution-policy.ts";
 import { failureAdvice } from "../../packages/core/failure-advice.ts";
 import { fail } from "../../packages/core/protocol.ts";
@@ -492,15 +493,9 @@ export async function handleAdminApi(
       scheduling: {
         ...scheduler.snapshot(),
         totalLimit: concurrency,
-        backendLimits: {
-          "codex-client": concurrency,
-          "antigravity-client": concurrency,
-          "phanthy-client": concurrency,
-          "workbuddy-client": concurrency,
-          "trae-client": concurrency,
-          "qoder-client": concurrency,
-          "minimax-client": concurrency,
-        },
+        backendLimits: Object.fromEntries(
+          VALID_ADAPTERS.map((id) => [id, concurrency]),
+        ),
         backendPolicies: executionPolicies,
         queueTimeoutMs: concurrency === null ? null : 120000,
         requestTimeoutMs: requestBudgetMs,

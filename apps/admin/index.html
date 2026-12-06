@@ -1621,6 +1621,22 @@
           table.append(row);
         }
       }
+      function paginateList(items, page, pageSize, ids, unit, showRange = false) {
+        const totalPages = Math.max(1, Math.ceil(items.length / pageSize));
+        const safePage = Math.min(Math.max(1, page), totalPages);
+        const start = (safePage - 1) * pageSize;
+        const pageItems = items.slice(start, start + pageSize);
+        if ($(ids.info)) {
+          $(ids.info).textContent = items.length
+            ? showRange
+              ? `第 ${safePage} / ${totalPages} 页 · 显示第 ${start + 1}-${Math.min(start + pageItems.length, items.length)} 条（共 ${items.length} 条）`
+              : `第 ${safePage} / ${totalPages} 页 · 共 ${items.length} ${unit}`
+            : `第 1 / 1 页 · 共 0 ${unit}`;
+        }
+        if ($(ids.prev)) $(ids.prev).disabled = safePage <= 1;
+        if ($(ids.next)) $(ids.next).disabled = safePage >= totalPages;
+        return { page: safePage, items: pageItems };
+      }
       function backendLabel(id) {
         if (typeof id === "string" && id.startsWith("openai:")) {
           const pid = id.slice("openai:".length);
@@ -1963,20 +1979,16 @@
         );
         $("logCount").textContent =
           filtered.length + " / " + requests.length + " 条";
-        const totalPages = Math.max(
-          1,
-          Math.ceil(filtered.length / logPageSize),
+        const paged = paginateList(
+          filtered,
+          logPage,
+          logPageSize,
+          { info: "logPageInfo", prev: "logPrev", next: "logNext" },
+          "条",
+          true,
         );
-        if (logPage > totalPages) logPage = totalPages;
-        if (logPage < 1) logPage = 1;
-        const start = (logPage - 1) * logPageSize;
-        const pageItems = filtered.slice(start, start + logPageSize);
-        if ($("logPageInfo"))
-          $("logPageInfo").textContent = filtered.length
-            ? `第 ${logPage} / ${totalPages} 页 · 显示第 ${start + 1}-${Math.min(start + pageItems.length, filtered.length)} 条（共 ${filtered.length} 条）`
-            : "第 1 / 1 页 · 共 0 条";
-        if ($("logPrev")) $("logPrev").disabled = logPage <= 1;
-        if ($("logNext")) $("logNext").disabled = logPage >= totalPages;
+        logPage = paged.page;
+        const pageItems = paged.items;
         const tbody = $("requests");
         tbody.replaceChildren();
         for (const q of pageItems) {
@@ -1984,20 +1996,7 @@
             model = document.createElement("td");
           model.append(
             text("code", q.alias || "—"),
-            text(
-              "small",
-              {
-                "codex-client": "Codex",
-                "antigravity-client": "Antigravity",
-                "phanthy-client": "PhanthyWork",
-                "workbuddy-client": "WorkBuddy",
-                "trae-client": "Trae",
-                "qoder-client": "Qoder",
-                "minimax-client": "MiniMax Code",
-              }[q.backend] ||
-                q.backend ||
-                "—",
-            ),
+            text("small", backendLabel(q.backend)),
             text("small", "密钥：" + (q.key_name || "默认（历史）")),
           );
           const status = statusCell(q);
@@ -2089,20 +2088,15 @@
         const entries = Object.entries(snapshot?.config.aliases || {}).filter(
           ([, r]) => !routeBackendFilter || r.adapter === routeBackendFilter,
         );
-        const totalPages = Math.max(
-          1,
-          Math.ceil(entries.length / routePageSize),
+        const paged = paginateList(
+          entries,
+          routePage,
+          routePageSize,
+          { info: "routePageInfo", prev: "routePrev", next: "routeNext" },
+          "个模型",
         );
-        if (routePage > totalPages) routePage = totalPages;
-        if (routePage < 1) routePage = 1;
-        const start = (routePage - 1) * routePageSize;
-        const pageEntries = entries.slice(start, start + routePageSize);
-        if ($("routePageInfo"))
-          $("routePageInfo").textContent = entries.length
-            ? `第 ${routePage} / ${totalPages} 页 · 共 ${entries.length} 个模型`
-            : "第 1 / 1 页 · 共 0 个模型";
-        if ($("routePrev")) $("routePrev").disabled = routePage <= 1;
-        if ($("routeNext")) $("routeNext").disabled = routePage >= totalPages;
+        routePage = paged.page;
+        const pageEntries = paged.items;
         for (const [alias, r] of pageEntries) {
           const row = document.createElement("tr"),
             target = document.createElement("td");
@@ -2910,20 +2904,15 @@
         if ($("keyCount"))
           $("keyCount").textContent =
             filtered.length + " / " + keys.length + " 把";
-        const totalKeyPages = Math.max(
-          1,
-          Math.ceil(filtered.length / keyPageSize),
+        const paged = paginateList(
+          filtered,
+          keyPage,
+          keyPageSize,
+          { info: "keyPageInfo", prev: "keyPrev", next: "keyNext" },
+          "把密钥",
         );
-        if (keyPage > totalKeyPages) keyPage = totalKeyPages;
-        if (keyPage < 1) keyPage = 1;
-        const keyStart = (keyPage - 1) * keyPageSize;
-        const pageKeys = filtered.slice(keyStart, keyStart + keyPageSize);
-        if ($("keyPageInfo"))
-          $("keyPageInfo").textContent = filtered.length
-            ? `第 ${keyPage} / ${totalKeyPages} 页 · 共 ${filtered.length} 把密钥`
-            : "第 1 / 1 页 · 共 0 把密钥";
-        if ($("keyPrev")) $("keyPrev").disabled = keyPage <= 1;
-        if ($("keyNext")) $("keyNext").disabled = keyPage >= totalKeyPages;
+        keyPage = paged.page;
+        const pageKeys = paged.items;
         const tbody = $("keysList");
         tbody.replaceChildren();
         for (const key of pageKeys) {

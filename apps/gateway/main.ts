@@ -85,10 +85,10 @@ import {
   type ServerResponse,
   type IncomingMessage,
 } from "node:http";
-import { readFile, writeFile, stat, rename, unlink } from "node:fs/promises";
-import { networkInterfaces } from "node:os";
-import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { randomBytes, randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
+import { SwrCache } from "../../packages/core/swr-cache.ts";
 import {
   AntigravityAdapter,
   antigravityModels,
@@ -118,10 +118,7 @@ import {
 } from "../../packages/core/config.ts";
 import { RequestStore } from "../../packages/core/store.ts";
 import { InferenceKeys } from "../../packages/core/keys.ts";
-import {
-  locateClients,
-  applyClientOverrides,
-} from "../../packages/core/locator.ts";
+import { applyClientOverrides } from "../../packages/core/locator.ts";
 import { OpenAICompatibleAdapter } from "../../packages/backend-adapters/openai-compatible.ts";
 const defaultAdapters: Record<string, any> = {
   "minimax-client": new MiniMaxAdapter(),
@@ -152,64 +149,57 @@ export function createGateway(
   const adapters: Record<string, any> = {
     ...(options.adapters ?? defaultAdapters),
   };
-  let catalogCache: { at: number; data: Record<string, any> } | null = null;
-  let catalogInFlight: Promise<Record<string, any>> | null = null;
-  const loadCatalogSnapshot = (force = false) => {
-    const now = Date.now();
-    if (!force && catalogCache && now - catalogCache.at < 60_000) {
-      return Promise.resolve(catalogCache.data);
-    }
-    if (catalogInFlight) return catalogInFlight;
-    const providerEntries = Object.entries(
-      (configs.value.providers ?? {}) as Record<string, ProviderConfig>,
+  const catalogSwr = new SwrCache<Record<string, any>>({
+    freshTtlMs: 60_000,
+    staleTtlMs: 5 * 60_000,
+  });
+  const loadCatalogSnapshot = (force = false) =>
+    catalogSwr.get(
+      async () => {
+        const providerEntries = Object.entries(
+          (configs.value.providers ?? {}) as Record<string, ProviderConfig>,
+        );
+        const results = await Promise.allSettled([
+          codexModels(),
+          antigravityModels(undefined, true),
+          phanthyModels(),
+          workBuddyModels(),
+          traeModels(),
+          qoderModels(),
+          miniMaxModels(),
+          ...providerEntries.map(([pid, p]) => {
+            const adapter = adapters[`openai:${pid}`];
+            if (!p.enabled || !adapter?.listModels) return Promise.resolve([]);
+            return adapter.listModels();
+          }),
+        ]);
+        const keys = [
+          "codex-client",
+          "antigravity-client",
+          "phanthy-client",
+          "workbuddy-client",
+          "trae-client",
+          "qoder-client",
+          "minimax-client",
+          ...providerEntries.map(([pid]) => `openai:${pid}`),
+        ];
+        return Object.fromEntries(
+          keys.map((name, i) => [
+            name,
+            results[i].status === "fulfilled"
+              ? { models: (results[i] as any).value }
+              : {
+                  models: [],
+                  error:
+                    (results[i] as any).reason?.code ?? "backend_unavailable",
+                },
+          ]),
+        );
+      },
+      { force },
     );
-    const work = Promise.allSettled([
-      codexModels(),
-      antigravityModels(undefined, true),
-      phanthyModels(),
-      workBuddyModels(),
-      traeModels(),
-      qoderModels(),
-      miniMaxModels(),
-      ...providerEntries.map(([pid, p]) => {
-        const adapter = adapters[`openai:${pid}`];
-        if (!p.enabled || !adapter?.listModels) return Promise.resolve([]);
-        return adapter.listModels();
-      }),
-    ]).then((results) => {
-      const keys = [
-        "codex-client",
-        "antigravity-client",
-        "phanthy-client",
-        "workbuddy-client",
-        "trae-client",
-        "qoder-client",
-        "minimax-client",
-        ...providerEntries.map(([pid]) => `openai:${pid}`),
-      ];
-      const data = Object.fromEntries(
-        keys.map((name, i) => [
-          name,
-          results[i].status === "fulfilled"
-            ? { models: (results[i] as any).value }
-            : {
-                models: [],
-                error:
-                  (results[i] as any).reason?.code ?? "backend_unavailable",
-              },
-        ]),
-      );
-      catalogCache = { at: Date.now(), data };
-      return data;
-    });
-    catalogInFlight = work.finally(() => {
-      if (catalogInFlight === work) catalogInFlight = null;
-    });
-    if (!force && catalogCache) return Promise.resolve(catalogCache.data);
-    return catalogInFlight;
-  };
   const syncProviderAdapters = () => {
-    catalogCache = null;
+    catalogSwr.invalidate();
     const providers: Record<string, ProviderConfig> =
       configs.value.providers ?? {};
     for (const key of Object.keys(adapters)) {

@@ -4,6 +4,7 @@ import { promisify } from "node:util";
 import { stat, realpath } from "node:fs/promises";
 import { CodexRpc, CodexSharedServer } from "./codex.ts";
 import { BackendError } from "./error.ts";
+import { SwrCache } from "../core/swr-cache.ts";
 const exec = promisify(execFile);
 export function traeBinary(options: LocateOptions = {}) {
   const found = locateClients({}, options).find((c) => c.id === "trae-client");
@@ -359,54 +360,41 @@ export function traeCatalog(rows: any[]) {
   });
 }
 export class TraeClient {
-  private cached: any[] = [];
-  private until = 0;
-  private staleUntil = 0;
-  private pending?: Promise<any[]>;
+  private cache = new SwrCache<any[]>({
+    freshTtlMs: 60_000,
+    staleTtlMs: 15 * 60_000,
+  });
   private host: CodexSharedServer;
   constructor(host: CodexSharedServer = sharedTraeServer) {
     this.host = host;
   }
   modelLimits(model: string) {
-    return this.cached.find((m) => m.id === model)?.limits ?? null;
+    return (this.cache.peek() ?? []).find((m) => m.id === model)?.limits ?? null;
   }
   async models(refresh = false): Promise<any[]> {
-    const now = Date.now();
-    if (!refresh && this.until > now) return this.cached;
-    if (!refresh && this.cached.length && this.staleUntil > now) {
-      if (!this.pending) void this.models(true).catch(() => {});
-      return this.cached;
-    }
-    if (this.pending) return this.pending;
-    this.pending = (async () => {
-      await verifyTraeBinary();
-      const client = await this.host.ensureClient();
-      const r = await client.request("model/list", {
-        limit: 100,
-        includeHidden: true,
-      });
-      if (!Array.isArray(r.data) || r.nextCursor)
-        throw new BackendError(
-          "trae_catalog_unavailable",
-          "Trae 模型目录格式已变化，请重新验证 CLI 版本。",
-        );
-      const catalog = traeCatalog(r.data);
-      if (!catalog.length)
-        throw new BackendError(
-          "trae_catalog_unavailable",
-          "Trae 未返回官方模型目录，请先登录。",
-        );
-      const doneAt = Date.now();
-      this.cached = catalog;
-      this.until = doneAt + 60_000;
-      this.staleUntil = doneAt + 15 * 60_000;
-      return catalog;
-    })();
-    try {
-      return await this.pending;
-    } finally {
-      this.pending = undefined;
-    }
+    return this.cache.get(
+      async () => {
+        await verifyTraeBinary();
+        const client = await this.host.ensureClient();
+        const r = await client.request("model/list", {
+          limit: 100,
+          includeHidden: true,
+        });
+        if (!Array.isArray(r.data) || r.nextCursor)
+          throw new BackendError(
+            "trae_catalog_unavailable",
+            "Trae 模型目录格式已变化，请重新验证 CLI 版本。",
+          );
+        const catalog = traeCatalog(r.data);
+        if (!catalog.length)
+          throw new BackendError(
+            "trae_catalog_unavailable",
+            "Trae 未返回官方模型目录，请先登录。",
+          );
+        return catalog;
+      },
+      { force: refresh, canServeStale: (v) => v.length > 0 },
+    );
   }
 }
 export async function verifyTraeBinary(selected = traeBinary()) {

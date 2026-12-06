@@ -94,3 +94,8 @@
     - **跨平台客户端发现层**：新增 `packages/core/locator.ts`，按「手动覆盖（`config.local.json → clients`）> 环境变量 > 托管运行时 > 系统自动发现」定位 `Codex / TRAE / Qoder / Antigravity / WorkBuddy / PhanthyWork`，自动识别非支持平台并暴露 `GET/PUT /admin/api/clients`。
     - **OpenAI 兼容直连渠道**：新增 `packages/backend-adapters/openai-compatible.ts`（原生工具调用、流式正文/思考/缓存用量统计、`/v1/models` 目录发现、401/402/429/5xx 映射至 `RoutingPool` 自动切流），支持任意 `openai:<providerId>` 渠道（DeepSeek、OpenRouter、硅基流动、Ollama、vLLM 等）作为独立模型或路由池兜底节点；API Key 仅原子写入本地 `.env`，严禁明文存入配置或回显给前端。
     - **管理台「客户端与渠道」页**：在 `apps/admin/index.html` 新增 `#clients` 页面，支持本机客户端状态查看/重新扫描/路径覆盖，以及 OpenAI 兼容直连渠道的增删改查，并动态同步至「模型管理」与多后端路由池下拉菜单。
+
+11. **Cortex v2 健壮性加固、性能优化与架构瘦身（2026-12-06，`refactor/cortex-v2`）**：
+    - **形式化不变量与随机属性测试**：新增 `tests/invariants-model.test.ts` 与零依赖 PBT 引擎 `tests/helpers/prop.ts`（`tests/property-bugs.test.ts`），捕获并修复 4 个真实边界缺陷（`SseWriter.dispose()` 挂起 `waiters`、`ToolLedger` 过期边界与双射、`RoutingPool` 粘性作用域与全熔断能力兜底），全量测试增至 **348 / 348**。
+    - **可控路径与感知延迟优化**：SQLite 启用 WAL + 预编译语句 + 写失效读缓存（统计查询提速 35x~1000x）、`DelimitedTextStream` O(1) 扫描提速 3.1x、`/admin/api/catalog` 与 TRAE/MiniMax 目录接入 SWR 缓存、Antigravity 启用 40ms 自适应轮询。
+    - **架构瘦身与公共抽象**：`apps/gateway/main.ts` 拆出 `admin-api.ts` / `chat-pipeline.ts` / `http-utils.ts`（`2,159 → 518` 行，-76%）；`apps/admin/index.html` 抽离 `style.css` 并实现 100% 纯 CSS 变量深浅主题（`7,058 → 4,978` 行，-29%）；抽象共享 `sse-chat.ts`、`session-cache.ts`、`swr-cache.ts`。完整报告见 [Cortex v2 健壮性加固、性能优化与架构瘦身报告](cortex-v2-hardening-and-refactor-2026-12-06.md)。

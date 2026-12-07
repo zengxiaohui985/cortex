@@ -368,8 +368,15 @@ nav a[aria-current="page"] {
 }
 .sidebar-foot {
   margin-top: auto;
-  padding: 20px 12px 0;
+  padding: 16px 10px 0;
   border-top: 1px solid var(--line);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.sidebar-foot-meta {
+  min-width: 0;
 }
 .status-dot {
   display: inline-block;
@@ -1592,14 +1599,21 @@ button {
 .theme-toggle {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  min-height: 40px;
-  padding: 8px 12px;
-  font-size: 13px;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  min-height: 32px;
+  padding: 0;
+  border-radius: 8px;
+  flex-shrink: 0;
+  color: var(--muted);
+}
+.theme-toggle:hover {
+  color: var(--text);
 }
 .theme-toggle svg {
-  width: 15px;
-  height: 15px;
+  width: 16px;
+  height: 16px;
   fill: none;
   stroke: currentColor;
   stroke-width: 1.9;

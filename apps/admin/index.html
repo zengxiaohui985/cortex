@@ -88,25 +88,23 @@
         >
       </nav>
       <div class="sidebar-foot">
-        <small><span class="status-dot"></span>仅本机管理</small>
-        <div class="build" id="buildVersion">正在连接服务</div>
+        <div class="sidebar-foot-meta">
+          <small><span class="status-dot"></span>仅本机管理</small>
+          <div class="build" id="buildVersion">正在连接服务</div>
+        </div>
+        <button
+          id="themeToggle"
+          type="button"
+          class="theme-toggle"
+          aria-label="切换深浅主题"
+          title="切换深浅主题"
+        ></button>
       </div>
     </aside>
     <main id="main" tabindex="-1">
       <header class="topbar">
         <div>
           <h1 id="pageTitle">概览</h1>
-        </div>
-        <div class="top-actions">
-          <span class="badge good" id="connectionState">本机管理</span
-          ><button
-            id="themeToggle"
-            type="button"
-            class="theme-toggle"
-            aria-label="切换深浅主题"
-            title="切换深浅主题"
-          ></button
-          ><button id="refresh" type="button">刷新状态</button>
         </div>
       </header>
       <div id="notice" class="notice" role="status" aria-live="polite"></div>
@@ -1435,6 +1433,14 @@
         if ($("pageDescription"))
           $("pageDescription").textContent = descriptions[view][1];
         if (view !== "keys") hideKey();
+        if (
+          snapshot &&
+          (view === "overview" ||
+            view === "requests" ||
+            view === "keys" ||
+            view === "mappings")
+        )
+          void refresh().catch(() => {});
         if (view === "mappings" || view === "connect")
           loadCatalog().catch((e) => notice(e.message, true));
         if (view === "clients") void loadClientsAndProviders();
@@ -3978,9 +3984,10 @@
             isLight ? "/admin/logo-light.png" : "/admin/logo-dark.png",
           );
         }
+        btn.title = isLight ? "切换为深色主题" : "切换为浅色主题";
         btn.innerHTML = isLight
-          ? '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg>深色'
-          : '<svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>浅色';
+          ? '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg>'
+          : '<svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>';
       }
       if ($("themeToggle")) {
         try {
@@ -4030,7 +4037,6 @@
         });
         $("buildVersion").textContent =
           "v" + health.version + " · " + c.listenAddress;
-        $("connectionState").textContent = "服务已连接";
       }
       async function copy(value) {
         try {
@@ -4232,11 +4238,6 @@
         busy($("catalogRefresh"), async () => {
           await loadCatalog(true);
           notice("模型列表已更新。");
-        });
-      $("refresh").onclick = () =>
-        busy($("refresh"), async () => {
-          await refresh();
-          notice("状态已更新。");
         });
       if ($("readinessRefresh"))
         $("readinessRefresh").onclick = () =>
@@ -4788,6 +4789,13 @@
         });
       };
       window.addEventListener("hashchange", setView);
+      document.addEventListener("visibilitychange", () => {
+        if (document.hidden || !snapshot) return;
+        void refresh().catch(() => {});
+        if (view === "analytics") void loadUsageAnalytics();
+        if (view === "clients") void loadClientsAndProviders();
+        if (view === "checkins") void loadCheckins(false).catch(() => {});
+      });
       setView();
       notice("正在载入本机管理状态…");
       refresh()
@@ -4797,7 +4805,7 @@
             loadCatalog().catch((e) => notice(e.message, true));
         })
         .catch((e) => {
-          $("connectionState").textContent = "连接失败";
+          $("buildVersion").textContent = "连接失败";
           notice(e.message, true);
         });
     </script>

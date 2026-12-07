@@ -614,16 +614,12 @@
       <section data-panel="connect" hidden aria-labelledby="pageTitle">
         <section class="panel section-gap" style="margin-top: 0">
           <div class="panel-head">
-            <div>
-              <h2>连接信息</h2>
-              <p>本机与局域网 API 入口地址，外部调用需携带调用密钥。</p>
-            </div>
-            <a href="#keys">前往密钥管理</a>
+            <h2>连接信息</h2>
           </div>
           <div class="connect-endpoints">
             <div class="endpoint-box">
               <div>
-                <small>本机调用地址</small>
+                <small>本机 API 地址</small>
                 <code id="localApi">—</code>
               </div>
               <button id="copyLocalApi" type="button" class="small">
@@ -632,98 +628,93 @@
             </div>
             <div class="endpoint-box">
               <div>
-                <small>其他设备 / 局域网调用地址</small>
+                <small>局域网 API 地址</small>
                 <code id="lanApi">—</code>
               </div>
               <button id="copyLanApi" type="button" class="small">复制</button>
             </div>
           </div>
         </section>
-        <div class="two">
-          <section class="panel">
-            <div class="panel-head">
-              <div>
-                <h2>Agent 配置生成</h2>
-                <p>选择客户端生成配置模板。</p>
-              </div>
-            </div>
-            <div class="agent-tabs" id="agentTabs">
+        <section class="panel section-gap">
+          <div class="connect-bar">
+            <div class="connect-tabs" id="agentTabs" role="tablist">
               <button
                 type="button"
-                class="filter-pill active"
-                data-agent="opencode"
+                class="active"
+                data-agent="generic"
               >
-                OpenCode
+                通用 OpenAI
               </button>
-              <button type="button" class="filter-pill" data-agent="generic">
-                通用 OpenAI 客户端
+              <button type="button" data-agent="opencode">OpenCode</button>
+              <button type="button" data-agent="curl">cURL 测试</button>
+            </div>
+            <select
+              id="connectAddrSelect"
+              class="connect-addr-select"
+              aria-label="选择入口地址"
+            ></select>
+          </div>
+          <div id="genericGuidePane">
+            <div class="connect-kv-grid">
+              <div class="connect-kv-card">
+                <div class="connect-kv-top">
+                  <span>Base URL</span>
+                  <button id="copyGenericUrl" type="button" class="small">
+                    复制
+                  </button>
+                </div>
+                <code id="genericBaseUrl">—</code>
+              </div>
+              <div class="connect-kv-card">
+                <div class="connect-kv-top">
+                  <span>API Key</span>
+                  <a href="#keys" class="field-inline-link">去密钥管理复制 →</a>
+                </div>
+                <span class="connect-kv-text">使用任意已启用的调用密钥</span>
+              </div>
+            </div>
+            <div class="connect-models-block">
+              <div class="connect-models-head" id="connectModelsHead">
+                已启用模型（支持 /v1/models 自动拉取，也可点击复制）
+              </div>
+              <div class="connect-model-chips" id="connectModelChips"></div>
+            </div>
+          </div>
+          <div id="opencodeGuidePane" hidden>
+            <div class="connect-sub-bar">
+              <label for="guideAlias">默认模型</label>
+              <select id="guideAlias"></select>
+              <button
+                id="copyConfig"
+                type="button"
+                class="small"
+                style="margin-left: auto"
+              >
+                复制配置
               </button>
             </div>
-            <div id="opencodeGuidePane">
-              <div class="guide-controls">
-                <div class="field wide">
-                  <label for="clientURL">API 地址</label
-                  ><input
-                    id="clientURL"
-                    type="url"
-                    placeholder="http://127.0.0.1:18870/v1"
-                  /><small id="clientURLHint"
-                    >同机使用 127.0.0.1，跨设备填写上方局域网地址。</small
-                  >
-                </div>
-                <div class="field">
-                  <label for="guideAlias">默认使用的模型</label
-                  ><select id="guideAlias"></select>
-                </div>
-                <div class="field">
-                  <label for="guideEffort">OpenCode 默认思考强度</label
-                  ><select id="guideEffort">
-                    <option value="">使用模型管理中的默认设置</option>
-                  </select>
-                </div>
-              </div>
-              <div class="row between" style="margin-bottom: 12px">
-                <small id="guideHint">读取模型列表后显示可选思考强度。</small
-                ><button id="copyConfig" type="button">复制配置</button>
-              </div>
-              <div class="code-panel">
-                <pre id="opencodeConfig">正在生成…</pre>
-              </div>
+            <div class="code-panel">
+              <pre id="opencodeConfig">正在生成…</pre>
             </div>
-            <div id="genericGuidePane" hidden>
-              <div class="row between" style="margin-bottom: 12px">
-                <small class="muted"
-                  >适用于 ZCode、Continue、Cline 等支持 OpenAI Chat Completions
-                  协议的客户端。</small
-                ><button id="copyGenericConfig" type="button">复制配置</button>
-              </div>
-              <div class="code-panel">
-                <pre id="genericAgentConfig">正在生成…</pre>
-              </div>
+          </div>
+          <div id="curlGuidePane" hidden>
+            <div class="connect-sub-bar">
+              <label for="curlModel">测试模型</label>
+              <select id="curlModel"></select>
+              <button
+                id="copyCurlConfig"
+                type="button"
+                class="small"
+                style="margin-left: auto"
+              >
+                复制命令
+              </button>
             </div>
-          </section>
-          <section class="panel">
-            <div class="panel-head">
-              <h2>接入要点</h2>
+            <div class="code-panel">
+              <pre id="curlConfig">正在生成…</pre>
             </div>
-            <ol class="help-list">
-              <li>
-                <strong>调用密钥：</strong>设置环境变量
-                <code>CORTEX_API_KEY</code>，或直接替换为<a href="#keys"
-                  >密钥管理</a
-                >中的密钥。
-              </li>
-              <li>
-                <strong>OpenCode 合并：</strong>将生成的
-                <code>provider.cortex</code> 合并到现有配置，无需安装额外插件。
-              </li>
-              <li>
-                <strong>思考强度：</strong>优先使用客户端请求参数（如
-                <code>reasoningEffort</code>），未指定时使用模型管理中的默认配置。
-              </li>
-            </ol>
-          </section>
-        </div>
+          </div>
+        </section>
       </section>
       <footer>
         <span class="footer-brand">
@@ -3001,41 +2992,70 @@
         if (!connection) return;
         $("localApi").textContent = connection.localURL;
         $("lanApi").textContent = connection.lanURLs[0] || "未启用局域网监听";
-        if (!$("clientURL").value)
-          $("clientURL").value = connection.lanURLs[0] || connection.localURL;
-        $("clientURLHint").textContent = connection.lanURLs.length
-          ? "已填入当前局域网地址；同机可改用 127.0.0.1。"
-          : "当前为本机地址；跨设备访问需开启局域网监听。";
+        if ($("copyLanApi")) $("copyLanApi").disabled = !connection.lanURLs[0];
+        const sel = $("connectAddrSelect");
+        if (sel) {
+          const prev = sel.value;
+          sel.replaceChildren();
+          sel.append(new Option("本机地址", connection.localURL));
+          if (connection.lanURLs[0])
+            sel.append(new Option("局域网地址", connection.lanURLs[0]));
+          if ([...sel.options].some((o) => o.value === prev)) sel.value = prev;
+        }
       }
       function renderGuide() {
         if (!snapshot) return;
-        const previous = $("guideAlias").value,
-          entries = Object.entries(snapshot.config.aliases).filter(
-            ([, r]) => r.enabled,
-          );
-        $("guideAlias").replaceChildren();
-        for (const [alias] of entries)
-          $("guideAlias").append(new Option(alias, alias));
-        if (entries.some(([alias]) => alias === previous))
-          $("guideAlias").value = previous;
-        const alias = $("guideAlias").value,
-          route = snapshot.config.aliases[alias],
-          previousEffort = $("guideEffort").value,
-          efforts = ["codex-client", "phanthy-client"].includes(route?.adapter)
-            ? effortsFor(route)
-            : [];
-        $("guideEffort").replaceChildren(
-          new Option("使用模型管理中的默认设置", ""),
+        const entries = Object.entries(snapshot.config.aliases).filter(
+          ([, r]) => r.enabled,
         );
-        for (const effort of efforts)
-          $("guideEffort").append(new Option(effortLabel(effort), effort));
-        $("guideEffort").value = efforts.includes(previousEffort)
-          ? previousEffort
-          : "";
-        $("guideEffort").disabled = !efforts.length;
+        const apiBase =
+          $("connectAddrSelect")?.value ||
+          connection?.localURL ||
+          "http://127.0.0.1:18870/v1";
+        if ($("genericBaseUrl")) $("genericBaseUrl").textContent = apiBase;
+        if ($("connectModelsHead")) {
+          $("connectModelsHead").textContent =
+            "已启用模型（共 " +
+            entries.length +
+            " 个 · 支持 /v1/models 自动拉取，也可点击复制）";
+        }
+        const chips = $("connectModelChips");
+        if (chips) {
+          chips.replaceChildren();
+          if (!entries.length) {
+            chips.append(text("span", "暂无已启用模型", "muted"));
+          } else {
+            for (const [id] of entries) {
+              const btn = text("button", id, "connect-model-chip");
+              btn.type = "button";
+              btn.onclick = () =>
+                copy(id).then(
+                  () => notice("已复制模型：" + id),
+                  (e) => notice(e.message, true),
+                );
+              chips.append(btn);
+            }
+          }
+        }
+        const syncSelect = (selId) => {
+          const sel = $(selId);
+          if (!sel) return "";
+          const prev = sel.value;
+          sel.replaceChildren();
+          for (const [id] of entries) sel.append(new Option(id, id));
+          if (entries.some(([id]) => id === prev)) sel.value = prev;
+          return sel.value;
+        };
+        const ocAlias = syncSelect("guideAlias");
+        const curlAlias = syncSelect("curlModel");
         const models = {};
         for (const [id, r] of entries) {
-          const codex = ["codex-client", "phanthy-client"].includes(r.adapter),
+          const adjustable = [
+              "codex-client",
+              "phanthy-client",
+              "trae-client",
+              "minimax-client",
+            ].includes(r.adapter),
             images = !!r.capabilities?.images,
             summary = r.capabilities?.reasoning !== false;
           const model = {
@@ -3055,52 +3075,20 @@
                 }
               : {}),
           };
-          const supported = codex ? effortsFor(r) : [];
-          if (supported.length)
+          const supported = adjustable ? effortsFor(r) : [];
+          if (supported.length) {
             model.variants = Object.fromEntries(
               supported.map((e) => [e, { reasoningEffort: e }]),
             );
-          if (!codex)
-            model.variants = Object.fromEntries(
-              [
-                "none",
-                "minimal",
-                "low",
-                "medium",
-                "high",
-                "xhigh",
-                "max",
-                "ultra",
-              ].map((e) => [e, { disabled: true }]),
-            );
-          if (r.adapter === "phanthy-client")
-            model.variants = Object.fromEntries(
-              [
-                "none",
-                "minimal",
-                "low",
-                "medium",
-                "high",
-                "xhigh",
-                "max",
-                "ultra",
-              ].map((e) => [
-                e,
-                supported.includes(e)
-                  ? { reasoningEffort: e }
-                  : { disabled: true },
-              ]),
-            );
-          if (codex && id === alias && $("guideEffort").value)
-            model.options = { reasoningEffort: $("guideEffort").value };
+          }
           models[id] = model;
         }
         const data = {
           $schema: "https://opencode.ai/config.json",
-          ...(alias
+          ...(ocAlias
             ? {
-                model: "cortex/" + alias,
-                small_model: "cortex/" + alias,
+                model: "cortex/" + ocAlias,
+                small_model: "cortex/" + ocAlias,
               }
             : {}),
           provider: {
@@ -3108,8 +3096,8 @@
               npm: "@ai-sdk/openai-compatible",
               name: "Cortex",
               options: {
-                baseURL: $("clientURL").value || connection?.localURL || "",
-                apiKey: "{env:CORTEX_API_KEY}",
+                baseURL: apiBase,
+                apiKey: "<替换为你的调用密钥>",
                 timeout: 720000,
                 headerTimeout: 720000,
                 includeUsage: true,
@@ -3119,42 +3107,19 @@
           },
         };
         $("opencodeConfig").textContent = JSON.stringify(data, null, 2);
-        if ($("genericAgentConfig")) {
-          const enabledAliases = Object.entries(snapshot?.config.aliases || {})
-            .filter(([, r]) => r.enabled)
-            .map(([a]) => a);
-          const apiBase =
-            $("clientURL").value.trim() ||
-            connection?.localURL ||
-            "http://127.0.0.1:18870/v1";
-          $("genericAgentConfig").textContent = [
-            "# ZCode / 通用 OpenAI 兼容客户端配置",
-            "OPENAI_BASE_URL=" + apiBase,
-            "OPENAI_API_KEY=<在「密钥管理」中复制调用密钥>",
-            "",
-            "# 当前已启用模型别名：",
-            ...(enabledAliases.length
-              ? enabledAliases.map((a) => "# - " + a)
-              : ["# （暂无已启用模型）"]),
+        if ($("curlConfig")) {
+          const targetModel = curlAlias || "your-model";
+          $("curlConfig").textContent = [
+            "curl " + apiBase + "/chat/completions \\",
+            '  -H "Authorization: Bearer <替换为你的调用密钥>" \\',
+            '  -H "Content-Type: application/json" \\',
+            "  -d '{",
+            '    "model": "' + targetModel + '",',
+            '    "messages": [{"role": "user", "content": "你好，介绍一下你自己"}],',
+            '    "stream": true',
+            "  }'",
           ].join("\n");
         }
-        $("guideHint").textContent =
-          route?.adapter === "antigravity-client"
-            ? "Gemini 的思考强度由所选模型决定；请在模型管理中选择。"
-            : efforts.length
-              ? "可用强度：" + efforts.map(effortLabel).join(" / ") + "。"
-              : "读取模型列表后显示可选思考强度。";
-        const limits = route ? limitsForRoute(route) : null;
-        $("guideHint").textContent += limits
-          ? " 当前可用上下文：" +
-            limits.limit.context.toLocaleString() +
-            " Token；" +
-            (route?.adapter === "qoder-client"
-              ? "官方目录最大输入："
-              : "官方 API 上下文上限：") +
-            limits.publishedContext.toLocaleString() +
-            " Token。"
-          : " 此实际调用模型的容量尚未核实，未生成 limit；请勿沿用其他模型的窗口。";
       }
       function renderReadiness() {
         const rows = $("readinessRows");
@@ -4216,28 +4181,35 @@
       $("agentTabs")?.addEventListener("click", (e) => {
         const btn = e.target.closest("button[data-agent]");
         if (!btn) return;
-        const isGeneric = btn.dataset.agent === "generic";
+        const tab = btn.dataset.agent;
         for (const el of $("agentTabs").querySelectorAll("button"))
           el.classList.toggle("active", el === btn);
-        $("opencodeGuidePane").hidden = isGeneric;
-        $("genericGuidePane").hidden = !isGeneric;
+        $("genericGuidePane").hidden = tab !== "generic";
+        $("opencodeGuidePane").hidden = tab !== "opencode";
+        $("curlGuidePane").hidden = tab !== "curl";
       });
       $("copyLocalApi")?.addEventListener("click", () =>
         busy($("copyLocalApi"), async () => {
           await copy($("localApi").textContent);
-          notice("已复制本机调用地址。");
+          notice("已复制本机 API 地址。");
         }),
       );
       $("copyLanApi")?.addEventListener("click", () =>
         busy($("copyLanApi"), async () => {
           await copy($("lanApi").textContent);
-          notice("已复制局域网调用地址。");
+          notice("已复制局域网 API 地址。");
         }),
       );
-      $("copyGenericConfig")?.addEventListener("click", () =>
-        busy($("copyGenericConfig"), async () => {
-          await copy($("genericAgentConfig").textContent);
-          notice("已复制通用 OpenAI 客户端配置。");
+      $("copyGenericUrl")?.addEventListener("click", () =>
+        busy($("copyGenericUrl"), async () => {
+          await copy($("genericBaseUrl").textContent);
+          notice("已复制 Base URL。");
+        }),
+      );
+      $("copyCurlConfig")?.addEventListener("click", () =>
+        busy($("copyCurlConfig"), async () => {
+          await copy($("curlConfig").textContent);
+          notice("已复制 cURL 测试命令。");
         }),
       );
       $("backend").onchange = () => {
@@ -4361,16 +4333,13 @@
           b.disabled = false;
         }
       };
-      $("guideAlias").onchange = () => {
-        $("guideEffort").value = "";
-        renderGuide();
-      };
-      $("guideEffort").onchange = renderGuide;
-      $("clientURL").oninput = renderGuide;
+      $("connectAddrSelect")?.addEventListener("change", renderGuide);
+      $("guideAlias")?.addEventListener("change", renderGuide);
+      $("curlModel")?.addEventListener("change", renderGuide);
       $("copyConfig").onclick = () =>
         busy($("copyConfig"), async () => {
           await copy($("opencodeConfig").textContent);
-          notice("配置已复制；请合并到现有 OpenCode 配置。");
+          notice("已复制 OpenCode 配置。");
         });
       document.querySelector(".skip").onclick = (e) => {
         e.preventDefault();

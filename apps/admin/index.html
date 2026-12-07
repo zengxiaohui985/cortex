@@ -867,18 +867,12 @@
             >
           </div>
         </div>
-        <div class="dialog-actions full route-dialog-foot">
-          <label class="route-enable-toggle"
-            ><input id="enabled" type="checkbox" checked /><span
-              >启用此模型</span
-            ></label
-          >
-          <div class="row" style="gap: 8px">
-            <button id="resetForm" type="button">取消</button>
-            <button class="primary" id="saveMapping" type="submit">
-              保存配置
-            </button>
-          </div>
+        <input id="enabled" type="checkbox" checked hidden />
+        <div class="dialog-actions full">
+          <button id="resetForm" type="button">取消</button>
+          <button class="primary" id="saveMapping" type="submit">
+            保存配置
+          </button>
         </div>
       </form>
     </dialog>
@@ -2145,9 +2139,25 @@
               tags.append(badge(label));
           caps.append(tags);
           const actions = text("div", "", "actions"),
+            toggle = text("button", r.enabled ? "停用" : "启用", "small"),
             edit = text("button", "编辑", "small"),
             remove = text("button", "删除", "small danger");
-          edit.type = remove.type = "button";
+          toggle.type = edit.type = remove.type = "button";
+          toggle.onclick = () =>
+            busy(toggle, async () => {
+              const aliases = {
+                ...snapshot.config.aliases,
+                [alias]: { ...r, enabled: !r.enabled },
+              };
+              snapshot = await api("config", {
+                method: "PUT",
+                body: JSON.stringify({ revision: snapshot.revision, aliases }),
+              });
+              renderAll();
+              notice(
+                "已" + (!r.enabled ? "启用" : "停用") + "模型“" + alias + "”。",
+              );
+            });
           edit.onclick = () => editMapping(alias);
           remove.onclick = () =>
             busy(remove, async () => {
@@ -2165,7 +2175,7 @@
               if (editingAlias === alias) resetEditor();
               notice("模型配置已删除。");
             });
-          actions.append(edit, remove);
+          actions.append(toggle, edit, remove);
           const actionCell = text("td", "", "center-col");
           actionCell.append(actions);
           row.append(target, strategyCell, capacity, caps, actionCell);

@@ -1722,13 +1722,20 @@ button {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  padding: 7px 12px;
+  width: auto;
+  flex: 0 0 auto;
+  padding: 7px 14px;
   border: 1px solid var(--line);
   border-radius: 9px;
   background: var(--panel-2);
   font-size: 13px;
+  line-height: 1.2;
+  white-space: nowrap;
   cursor: pointer;
   user-select: none;
+}
+.cap-chip span {
+  white-space: nowrap;
 }
 .cap-chip.is-disabled {
   opacity: 0.48;
@@ -1738,26 +1745,8 @@ button {
   width: 15px;
   height: 15px;
   min-height: 15px;
-  margin: 0;
-  accent-color: var(--accent);
-}
-.route-dialog-foot {
-  justify-content: space-between;
-  align-items: center;
-}
-.route-enable-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 13px;
-  font-weight: 500;
-  cursor: pointer;
-  user-select: none;
-}
-.route-enable-toggle input {
-  width: 15px;
-  height: 15px;
-  min-height: 15px;
+  flex: 0 0 15px;
+  padding: 0;
   margin: 0;
   accent-color: var(--accent);
 }

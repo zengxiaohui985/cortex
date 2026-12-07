@@ -805,17 +805,15 @@
           </div>
           <div class="field">
             <div class="field-label-row">
-              <label for="model">实际调用模型</label>
-              <div class="row" style="gap: 10px">
-                <span class="catalog-state" id="catalogState"></span>
-                <button
-                  id="catalogRefresh"
-                  type="button"
-                  class="inline-action-btn"
-                >
-                  刷新模型
-                </button>
-              </div>
+              <label for="model">实际模型</label>
+              <span class="catalog-state" id="catalogState" hidden></span>
+              <button
+                id="catalogRefresh"
+                type="button"
+                class="inline-action-btn"
+              >
+                刷新
+              </button>
             </div>
             <select id="model" required>
               <option value="">读取模型列表后选择</option>

@@ -1626,6 +1626,18 @@ button {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 12px;
+  align-items: start;
+}
+.route-fixed-grid .field-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  white-space: nowrap;
+}
+.route-fixed-grid .field-label-row label {
+  margin: 0;
+  white-space: nowrap;
 }
 @media (max-width: 600px) {
   .route-fixed-grid {

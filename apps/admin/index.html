@@ -280,10 +280,7 @@
       <section data-panel="mappings" hidden aria-labelledby="pageTitle">
         <div class="panel">
           <div class="panel-head">
-            <div>
-              <h2>模型列表</h2>
-              <p>统一管理对外模型别名与多后端路由策略。</p>
-            </div>
+            <h2>模型列表</h2>
             <div class="row">
               <div class="filter-pills" id="routeBackendFilters">
                 <button
@@ -352,8 +349,8 @@
             <table>
               <thead>
                 <tr>
-                  <th>调用名称 / 实际调用模型</th>
-                  <th class="center-col">策略</th>
+                  <th>调用名称 / 调用模型</th>
+                  <th class="center-col">路由策略</th>
                   <th>上下文 / 输出</th>
                   <th class="center-col">支持的功能</th>
                   <th class="center-col">操作</th>
@@ -366,12 +363,7 @@
             class="table-footer row between"
             style="flex-wrap: wrap; gap: 10px"
           >
-            <span>
-              <span id="routePageInfo">第 1 / 1 页</span>
-              <span style="margin-left: 10px; opacity: 0.75" id="revision"
-                >等待加载</span
-              >
-            </span>
+            <span id="routePageInfo">第 1 / 1 页</span>
             <div class="row" style="gap: 8px">
               <select
                 id="routePageSize"
@@ -2092,16 +2084,7 @@
             target = document.createElement("td");
           const chainSummary =
             r.fallbackEnabled && Array.isArray(r.stages) && r.stages.length > 1
-              ? r.stages
-                  .map(
-                    (st, i) =>
-                      (i === 0 ? "主力 " : "") +
-                      backendLabel(st.adapter) +
-                      (st.budgetType && st.budgetType !== "none"
-                        ? "(" + rpBudgetShort(st) + ")"
-                        : ""),
-                  )
-                  .join(" → ")
+              ? r.stages.map((st) => backendLabel(st.adapter)).join(" → ")
               : backendLabel(r.adapter) +
                 " · " +
                 (modelDisplayName(r.adapter, r.model) || "未配置");
@@ -2110,9 +2093,9 @@
           if (r.fallbackEnabled) {
             strategyCell.append(badge("自动切换", "good"));
             if (Array.isArray(r.stages) && r.stages.length > 1)
-              strategyCell.append(text("small", `${r.stages.length} 个顺位`));
+              strategyCell.append(text("small", `${r.stages.length} 条线路`));
           } else {
-            strategyCell.append(badge("固定模型"));
+            strategyCell.append(badge("固定路由"));
           }
           const caps = text("td", "", "center-col");
           const limits = limitsForRoute(r);
@@ -2207,10 +2190,11 @@
           row.append(cell);
           tbody.append(row);
         }
-        $("revision").textContent =
-          "配置版本 " +
-          (snapshot?.revision || "—") +
-          " · 保存后对新请求立即生效";
+        if ($("revision"))
+          $("revision").textContent =
+            "配置版本 " +
+            (snapshot?.revision || "—") +
+            " · 保存后对新请求立即生效";
       }
       function limitsForRoute(route) {
         const fromCatalog = (catalog[route.adapter]?.models || []).find(

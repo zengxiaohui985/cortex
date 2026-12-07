@@ -561,10 +561,7 @@
       <section data-panel="clients" hidden aria-labelledby="pageTitle">
         <section class="panel" style="margin-top: 0">
           <div class="panel-head">
-            <div>
-              <h2>客户端</h2>
-              <p>自动发现本机客户端，支持手动指定路径。</p>
-            </div>
+            <h2>客户端</h2>
             <div class="row">
               <span class="badge" id="clientsPlatformBadge">—</span>
               <button id="rescanClients" type="button" class="small">
@@ -576,12 +573,7 @@
         </section>
         <section class="panel section-gap">
           <div class="panel-head">
-            <div>
-              <h2>服务商</h2>
-              <p>
-                接入任意 OpenAI 兼容接口，密钥仅存本机 <code>.env</code>。
-              </p>
-            </div>
+            <h2>服务商</h2>
             <button id="addProvider" type="button" class="primary">
               + 添加服务商
             </button>
@@ -994,9 +986,7 @@
             maxlength="256"
             placeholder="sk-...（本地 Ollama 可留空）"
             autocomplete="new-password"
-          /><small id="providerApiKeyHint"
-            >仅写入本机 .env，不存入配置文件。</small
-          >
+          /><small id="providerApiKeyHint"></small>
         </div>
         <div class="field full">
           <div class="field-label-row">
@@ -4420,12 +4410,7 @@
             };
             formRow.append(clearBtn);
           }
-          const hint = text(
-            "small",
-            `${item.hint}（环境变量：${item.envVar}）`,
-            "muted",
-          );
-          card.append(head, pathCode, formRow, hint);
+          card.append(head, pathCode, formRow);
           grid.append(card);
         }
 
@@ -4434,7 +4419,7 @@
           const tr = document.createElement("tr");
           const td = text(
             "td",
-            "暂未配置服务商。点击右上角「+ 添加服务商」即可接入 DeepSeek、OpenRouter、硅基流动或本机 Ollama。",
+            "暂无服务商，点击「+ 添加服务商」开始。",
             "empty",
           );
           td.colSpan = 6;
@@ -4569,7 +4554,7 @@
         $("providerApiKey").value = "";
         $("providerApiKeyHint").textContent = existing?.hasApiKey
           ? `已配置（${existing.apiKeyPreview}）；留空保持不变。`
-          : "仅写入本机 .env，不存入配置文件。";
+          : "";
         editingProviderModels = Array.isArray(existing?.models)
           ? [...existing.models]
           : existing?.defaultModel

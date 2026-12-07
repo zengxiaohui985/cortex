@@ -1133,10 +1133,27 @@
           "查看本机/局域网连接地址，生成 OpenCode、ZCode 等 Agent 接入配置。",
         ],
       };
+      let noticeTimer = null;
       function notice(message, error = false) {
-        $("notice").textContent = message;
-        $("notice").className = "notice" + (error ? " error" : "");
+        if (noticeTimer) {
+          clearTimeout(noticeTimer);
+          noticeTimer = null;
+        }
+        const el = $("notice");
+        el.textContent = message || "";
+        el.className = "notice" + (error ? " error" : "");
+        if (message) {
+          noticeTimer = setTimeout(
+            () => {
+              el.textContent = "";
+              el.className = "notice";
+              noticeTimer = null;
+            },
+            error ? 5000 : 2800,
+          );
+        }
       }
+      $("notice").onclick = () => notice("");
       function text(tag, value, className) {
         const e = document.createElement(tag);
         e.textContent = value;
@@ -2141,38 +2158,51 @@
             edit = text("button", "编辑", "small"),
             remove = text("button", "删除", "small danger");
           toggle.type = edit.type = remove.type = "button";
-          toggle.onclick = () =>
-            busy(toggle, async () => {
-              const aliases = {
-                ...snapshot.config.aliases,
-                [alias]: { ...r, enabled: !r.enabled },
-              };
-              snapshot = await api("config", {
-                method: "PUT",
-                body: JSON.stringify({ revision: snapshot.revision, aliases }),
-              });
-              renderAll();
-              notice(
-                "已" + (!r.enabled ? "启用" : "停用") + "模型“" + alias + "”。",
-              );
+          toggle.onclick = () => {
+            const nextEnabled = !r.enabled;
+            askConfirm({
+              title: (nextEnabled ? "启用" : "停用") + "模型“" + alias + "”？",
+              body: nextEnabled
+                ? "启用后客户端即可重新调用此模型别名。"
+                : "停用后客户端将暂时无法调用此模型别名，配置会保留。",
+              confirmText: nextEnabled ? "确认启用" : "确认停用",
+              danger: !nextEnabled,
+              onConfirm: async () => {
+                const aliases = {
+                  ...snapshot.config.aliases,
+                  [alias]: { ...r, enabled: nextEnabled },
+                };
+                snapshot = await api("config", {
+                  method: "PUT",
+                  body: JSON.stringify({ revision: snapshot.revision, aliases }),
+                });
+                renderAll();
+                notice(
+                  "已" + (nextEnabled ? "启用" : "停用") + "模型“" + alias + "”。",
+                );
+              },
             });
+          };
           edit.onclick = () => editMapping(alias);
-          remove.onclick = () =>
-            busy(remove, async () => {
-              if (
-                !confirm("删除模型配置“" + alias + "”？此调用名称将不再可用。")
-              )
-                return;
-              const aliases = { ...snapshot.config.aliases };
-              delete aliases[alias];
-              snapshot = await api("config", {
-                method: "PUT",
-                body: JSON.stringify({ revision: snapshot.revision, aliases }),
-              });
-              renderAll();
-              if (editingAlias === alias) resetEditor();
-              notice("模型配置已删除。");
+          remove.onclick = () => {
+            askConfirm({
+              title: "删除模型“" + alias + "”？",
+              body: "删除后此调用名称将不再可用，且无法恢复。",
+              confirmText: "确认删除",
+              danger: true,
+              onConfirm: async () => {
+                const aliases = { ...snapshot.config.aliases };
+                delete aliases[alias];
+                snapshot = await api("config", {
+                  method: "PUT",
+                  body: JSON.stringify({ revision: snapshot.revision, aliases }),
+                });
+                renderAll();
+                if (editingAlias === alias) resetEditor();
+                notice("模型配置已删除。");
+              },
             });
+          };
           actions.append(toggle, edit, remove);
           const actionCell = text("td", "", "center-col");
           actionCell.append(actions);
@@ -2808,7 +2838,26 @@
         $("keySecretError").textContent = "";
         $("keySecret").showModal();
       }
+      let pendingConfirmAction = null;
+      function askConfirm({
+        title,
+        body,
+        confirmText = "确认",
+        danger = true,
+        onConfirm,
+      }) {
+        pendingKeyAction = null;
+        pendingConfirmAction = onConfirm;
+        $("keyConfirmTitle").textContent = title;
+        $("keyConfirmText").textContent = body;
+        $("keyConfirmError").textContent = "";
+        const btn = $("confirmKeyAction");
+        btn.textContent = confirmText;
+        btn.className = danger ? "danger" : "primary";
+        $("keyConfirm").showModal();
+      }
       function confirmKeyAction(key, action) {
+        pendingConfirmAction = null;
         pendingKeyAction = { key, action };
         $("keyConfirmTitle").textContent =
           action === "rotate" ? "重新生成这把密钥？" : "永久作废这把密钥？";
@@ -2817,8 +2866,9 @@
             ? `“${key.name}”的旧密钥会立即失效，需要更新使用它的客户端。其他密钥继续有效。`
             : `永久作废“${key.name}”后，使用它的客户端将无法发起新请求，此操作不能恢复。其他密钥继续有效。`;
         $("keyConfirmError").textContent = "";
-        $("confirmKeyAction").textContent =
-          action === "rotate" ? "确认重新生成" : "确认永久作废";
+        const btn = $("confirmKeyAction");
+        btn.textContent = action === "rotate" ? "确认重新生成" : "确认永久作废";
+        btn.className = "danger";
         $("keyConfirm").showModal();
       }
       function renderKey() {
@@ -4271,11 +4321,22 @@
           b.disabled = false;
         }
       };
-      $("cancelKeyAction").onclick = () => $("keyConfirm").close();
+      $("cancelKeyAction").onclick = () => {
+        pendingConfirmAction = null;
+        pendingKeyAction = null;
+        $("keyConfirm").close();
+      };
       $("confirmKeyAction").onclick = async () => {
         const b = $("confirmKeyAction");
         b.disabled = true;
         try {
+          if (pendingConfirmAction) {
+            const fn = pendingConfirmAction;
+            await fn();
+            pendingConfirmAction = null;
+            $("keyConfirm").close();
+            return;
+          }
           const { key, action } = pendingKeyAction;
           const result = await api(`keys/${key.id}/${action}`, {
             method: "POST",
@@ -4477,17 +4538,22 @@
           editBtn.onclick = () => openProviderDialog(p);
           const delBtn = text("button", "删除", "small danger");
           delBtn.type = "button";
-          delBtn.onclick = () =>
-            busy(delBtn, async () => {
-              if (!confirm(`确认删除服务商「${p.name}」（openai:${p.id}）？`))
-                return;
-              await api("providers/" + encodeURIComponent(p.id), {
-                method: "DELETE",
-              });
-              await loadClientsAndProviders();
-              await refresh();
-              notice(`已删除服务商「${p.name}」。`);
+          delBtn.onclick = () => {
+            askConfirm({
+              title: `删除服务商「${p.name}」？`,
+              body: `将移除 openai:${p.id} 的配置，绑定到此服务商的模型将无法继续调用。`,
+              confirmText: "确认删除",
+              danger: true,
+              onConfirm: async () => {
+                await api("providers/" + encodeURIComponent(p.id), {
+                  method: "DELETE",
+                });
+                await loadClientsAndProviders();
+                await refresh();
+                notice(`已删除服务商「${p.name}」。`);
+              },
             });
+          };
           actions.append(editBtn, delBtn);
           actionCell.append(actions);
           tr.append(

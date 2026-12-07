@@ -3328,33 +3328,24 @@
       }
       function renderCredits(credits, stale = false) {
         const group = text("div", "", "quota-window quota-credit-body");
-        const workbuddy = credits.source === "workbuddy";
         const qoder = credits.source === "qoder";
         const minimax = credits.source === "minimax";
         const displayPoints = (value) =>
           points(value, qoder || minimax ? "Credits" : "分", minimax ? 6 : 2);
-        const title = workbuddy ? "剩余积分" : "可用积分";
-        group.append(text("div", (stale ? "上次" : "") + title, "muted"));
-        const valRow = text("div", "", "credit-value-row");
-        valRow.append(
-          text(
-            "strong",
-            credits.unlimited === true
-              ? "不限额"
-              : displayPoints(credits.availablePoints),
-            "credit-value",
-          ),
+        const head = text("div", "", "quota-window-head");
+        const amountText =
+          credits.unlimited === true
+            ? "不限额"
+            : displayPoints(credits.availablePoints) +
+              (typeof credits.totalPoints === "number" &&
+              credits.totalPoints > 0
+                ? " / " + displayPoints(credits.totalPoints)
+                : "");
+        head.append(
+          text("span", (stale ? "上次" : "") + "可用积分"),
+          text("strong", amountText),
         );
-        if (
-          !credits.unlimited &&
-          typeof credits.totalPoints === "number" &&
-          credits.totalPoints > 0
-        ) {
-          valRow.append(
-            text("span", "/ " + displayPoints(credits.totalPoints), "credit-total"),
-          );
-        }
-        group.append(valRow);
+        group.append(head);
         if (
           !credits.unlimited &&
           typeof credits.totalPoints === "number" &&
@@ -3375,35 +3366,31 @@
           group.append(bar);
         }
         const expiryCandidates = [];
-        if (credits.planExpiresAt)
-          expiryCandidates.push({ label: "到期", ts: credits.planExpiresAt });
-        if (credits.expiresAt)
-          expiryCandidates.push({ label: "到期", ts: credits.expiresAt });
+        if (credits.planExpiresAt) expiryCandidates.push(credits.planExpiresAt);
+        if (credits.expiresAt) expiryCandidates.push(credits.expiresAt);
         if (Array.isArray(credits.breakdown)) {
           for (const bucket of credits.breakdown) {
-            if (bucket?.expiresAt)
-              expiryCandidates.push({ label: "到期", ts: bucket.expiresAt });
+            if (bucket?.expiresAt) expiryCandidates.push(bucket.expiresAt);
           }
         }
-        if (credits.refreshesAt)
-          expiryCandidates.push({ label: "刷新", ts: credits.refreshesAt });
+        if (credits.refreshesAt) expiryCandidates.push(credits.refreshesAt);
         const validExpiries = expiryCandidates
-          .map((item) => ({ ...item, ms: Date.parse(item.ts) }))
-          .filter((item) => Number.isFinite(item.ms))
-          .sort((a, b) => a.ms - b.ms);
-        const primaryExpiry = validExpiries[0];
-        const expiryText = primaryExpiry
-          ? primaryExpiry.label +
-            " " +
-            new Date(primaryExpiry.ms).toLocaleString("zh-CN", {
-              year: "numeric",
-              month: "2-digit",
-              day: "2-digit",
-              hour: "2-digit",
-              minute: "2-digit",
-              hour12: false,
-            })
-          : "无过期时间";
+          .map((ts) => Date.parse(ts))
+          .filter((ms) => Number.isFinite(ms))
+          .sort((a, b) => a - b);
+        const primaryMs = validExpiries[0];
+        const expiryText =
+          "过期时间：" +
+          (primaryMs !== undefined
+            ? new Date(primaryMs).toLocaleString("zh-CN", {
+                year: "numeric",
+                month: "2-digit",
+                day: "2-digit",
+                hour: "2-digit",
+                minute: "2-digit",
+                hour12: false,
+              })
+            : "无");
         group.append(text("div", expiryText, "quota-reset"));
         return group;
       }

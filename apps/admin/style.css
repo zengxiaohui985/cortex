@@ -564,18 +564,6 @@ summary:focus-visible {
   margin-top: auto;
   padding-top: 8px;
 }
-.credit-value-row {
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
-  margin: 4px 0 8px;
-  flex-wrap: wrap;
-}
-.credit-total {
-  font-size: 12px;
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
-}
 .quota-window-head {
   display: flex;
   justify-content: space-between;
@@ -585,6 +573,7 @@ summary:focus-visible {
 }
 .quota-window-head strong {
   color: var(--accent);
+  font-variant-numeric: tabular-nums;
 }
 .quota-window progress {
   display: block;
@@ -599,15 +588,6 @@ summary:focus-visible {
 .quota-reset {
   color: var(--muted);
   font-size: 11.5px;
-  overflow-wrap: anywhere;
-}
-.credit-value {
-  display: block;
-  margin: 0;
-  font-size: 22px;
-  line-height: 1.2;
-  color: var(--accent);
-  font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
 .backend-card {

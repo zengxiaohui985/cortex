@@ -474,10 +474,9 @@ test("credit card labels points explicitly and keeps unknown distinct from measu
       refreshesAt: "2026-12-31T15:59:59Z",
     }),
   );
-  assert.match(wb, /剩余积分/);
-  assert.match(wb, /762.18 分/);
-  assert.match(wb, /\/ 800 分/);
-  assert.match(wb, /刷新/);
+  assert.match(wb, /可用积分/);
+  assert.match(wb, /762.18 分 \/ 800 分/);
+  assert.match(wb, /过期时间：/);
   assert.doesNotMatch(wb, /待结算预留/);
   assert.match(
     content(context.renderCredits({ source: "workbuddy", unlimited: true })),
@@ -485,7 +484,7 @@ test("credit card labels points explicitly and keeps unknown distinct from measu
   );
   assert.match(card, /可用积分/);
   assert.match(card, /6,358 分/);
-  assert.match(card, /无过期时间/);
+  assert.match(card, /过期时间：无/);
   assert.doesNotMatch(card, /待结算预留/);
   assert.match(
     content(

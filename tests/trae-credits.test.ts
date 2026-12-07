@@ -277,8 +277,9 @@ test("Trae management card renders account and reward expiry without reservation
       traeCreditQuota(sanitizeTraeCredits(raw())).groups[0].credits,
     ),
   );
+  assert.match(card, /可用积分/);
   assert.match(card, /1,938\.72 分/);
-  assert.match(card, /到期/);
+  assert.match(card, /过期时间：/);
   assert.match(card, /2026/);
   assert.doesNotMatch(card, /待结算预留|免费剩余|暂未提供/);
 });

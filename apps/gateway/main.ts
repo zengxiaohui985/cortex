@@ -42,6 +42,7 @@ import { requestTimeoutMs } from "../../packages/backend-adapters/deadline.ts";
 import { ReadinessService } from "../../packages/core/readiness.ts";
 import { QuotaService } from "../../packages/core/quota.ts";
 import { RoutingPool } from "../../packages/core/routing-pool.ts";
+import { ConversationTracker } from "../../packages/core/conversation-tracker.ts";
 import {
   readCodexQuota,
   readAntigravityQuota,
@@ -240,6 +241,8 @@ export function createGateway(
       (backend) => quotas.invalidate?.(backend),
     );
   const routingPool: RoutingPool = options.routingPool ?? new RoutingPool();
+  const conversations: ConversationTracker =
+    options.conversationTracker ?? new ConversationTracker();
   const projectRoot = fileURLToPath(new URL("../../", import.meta.url));
   let verification =
     options.verification ??
@@ -457,6 +460,7 @@ export function createGateway(
         readiness,
         quotas,
         routingPool,
+        conversations,
         requestBudgetMs,
       });
     } catch (error) {

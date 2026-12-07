@@ -89,12 +89,6 @@ server.prependListener("request", (req, res) => {
 server.listen(0, "127.0.0.1");
 await once(server, "listening");
 try {
-  const pluginDir = join(root, "config/opencode/plugins");
-  await mkdir(pluginDir, { recursive: true });
-  await copyFile(
-    new URL("../integrations/opencode/cortex-workloads.ts", import.meta.url),
-    join(pluginDir, "cortex-workloads.ts"),
-  );
   const config = {
     provider: {
       "cortex": {

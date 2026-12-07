@@ -10,6 +10,7 @@ import {
 import { schedulingIdentity } from "../../packages/core/workloads.ts";
 import { SseWriter } from "../../packages/core/sse-writer.ts";
 import { isFailoverEligibleError } from "../../packages/core/routing-pool.ts";
+import type { ConversationTracker } from "../../packages/core/conversation-tracker.ts";
 import { failureAdvice } from "../../packages/core/failure-advice.ts";
 import {
   normalizeUsage,
@@ -51,6 +52,7 @@ export type ChatPipelineDeps = {
   readiness: any;
   quotas: any;
   routingPool: any;
+  conversations: ConversationTracker;
   requestBudgetMs: number;
 };
 
@@ -74,6 +76,7 @@ export async function handleChatCompletions(
     readiness,
     quotas,
     routingPool,
+    conversations,
     requestBudgetMs,
   } = deps;
     let selected: any,
@@ -270,10 +273,11 @@ export async function handleChatCompletions(
         fail("invalid_request", "parallel_tool_calls must be boolean");
       const normalized = normalizeMessages(value.messages);
       const routeBase = selected;
-      const poolSessionKey =
-        execution?.task && authenticatedOwner
-          ? `${authenticatedOwner}:${alias}:${execution.task}`
-          : undefined;
+      const conversationId = conversations.resolve(
+        authenticatedOwner,
+        normalized.messages,
+      );
+      const poolSessionKey = `${authenticatedOwner}:${alias}:${conversationId}`;
       if (routeBase.fallbackEnabled) {
         void quotas.report(false).catch(() => {});
       }
@@ -615,7 +619,7 @@ export async function handleChatCompletions(
                         : {}),
                       execution: {
                         executorId,
-                        sessionId: execution!.conversation,
+                        sessionId: conversationId,
                         taskId: execution!.task,
                         kind: execution!.kind,
                         workload: execution!.workload,
@@ -846,6 +850,12 @@ export async function handleChatCompletions(
           );
           output = runResult.output;
           parsed = runResult.parsed;
+          conversations.record(
+            authenticatedOwner,
+            normalized.messages,
+            { content: parsed.content, toolCalls: parsed.toolCalls },
+            conversationId,
+          );
           if (routeBase.fallbackEnabled) {
             routingPool.recordSessionStage(
               poolSessionKey,

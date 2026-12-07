@@ -37,15 +37,6 @@ const fixture = traeFixture((prompt, index) => {
   );
 });
 const adapter = fixture.adapter;
-const pluginDir = join(root, "config/opencode/plugins");
-await mkdir(pluginDir, { recursive: true });
-await writeFile(
-  join(pluginDir, "cortex-workloads.ts"),
-  await readFile(
-    new URL("../integrations/opencode/cortex-workloads.ts", import.meta.url),
-    "utf8",
-  ),
-);
 const key = "owned-native-tool-fixture-key-0000";
 const server = createGateway(
   {

@@ -114,7 +114,16 @@ try {
         name: m.modelId,
         enabled: m.enabled !== false,
         inputModalities: ["text"],
-        reasoningEfforts: [],
+        reasoningEfforts: Array.isArray(m.effortOptions)
+          ? m.effortOptions
+              .filter(
+                (e) =>
+                  typeof e === "string" &&
+                  e !== "default" &&
+                  /^[a-z0-9_-]{1,24}$/i.test(e),
+              )
+              .map((reasoningEffort) => ({ reasoningEffort }))
+          : [],
         contextLimit:
           Number.isSafeInteger(m.contextLimit) && m.contextLimit > 0
             ? m.contextLimit

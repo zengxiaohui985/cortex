@@ -39,17 +39,22 @@ export class TraeAdapter {
         "unsupported_media",
         "Trae 暂不支持音频、视频或 PDF 二进制附件。",
       );
-    if (options.effort !== undefined)
-      throw new BackendError(
-        "unsupported_parameter",
-        "当前 Trae 模型目录未提供可验证的思考档位，请使用官方默认设置。",
-      );
     const selected = (await this.catalog.models()).find((m) => m.id === model);
     if (!selected)
       throw new BackendError(
         "model_unavailable",
         "所选模型不在 Trae 当前官方账号目录中。",
       );
+    if (options.effort !== undefined) {
+      const supported = (selected.reasoningEfforts ?? []).map(
+        (e: any) => e?.reasoningEffort ?? e,
+      );
+      if (!supported.length || !supported.includes(options.effort))
+        throw new BackendError(
+          "unsupported_parameter",
+          "当前 Trae 模型不支持所选思考强度。",
+        );
+    }
     if (options.images?.length && !selected.inputModalities.includes("image"))
       throw new BackendError(
         "unsupported_image",

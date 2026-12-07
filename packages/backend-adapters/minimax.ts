@@ -79,17 +79,23 @@ export class MiniMaxAdapter {
         "unsupported_media",
         "MiniMax CLI 暂未开放二进制附件输入。",
       );
-    if (options.effort !== undefined)
-      throw new BackendError(
-        "unsupported_parameter",
-        "MiniMax 使用官方模型默认思考设置，不支持覆盖思考强度。",
-      );
     const models = await this.client.models();
-    if (!models.some((m) => m.id === model))
+    const selected = models.find((m) => m.id === model);
+    if (!selected)
       throw new BackendError(
         "model_unavailable",
         "所选模型不在 MiniMax 当前官方目录中。",
       );
+    if (options.effort !== undefined) {
+      const supported = (selected.reasoningEfforts ?? []).map(
+        (e: any) => e?.reasoningEffort ?? e,
+      );
+      if (!supported.length || !supported.includes(options.effort))
+        throw new BackendError(
+          "unsupported_parameter",
+          "当前 MiniMax 模型不支持所选思考强度。",
+        );
+    }
     const core =
       options.responseProtocol && messages.length >= 2
         ? messages.slice(1, -1)
@@ -232,6 +238,7 @@ export class MiniMaxAdapter {
           seen.set(item.id, previous);
         },
         linked,
+        options.effort,
       );
       linked.throwIfAborted();
       if (!content && typeof result.output === "string")

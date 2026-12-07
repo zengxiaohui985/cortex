@@ -2400,7 +2400,12 @@
         const backend = $("backend").value;
         const providerMode = isProviderBackend(backend);
         const codex = backend === "codex-client",
-          adjustable = ["codex-client", "phanthy-client"].includes(backend),
+          adjustable = [
+            "codex-client",
+            "phanthy-client",
+            "trae-client",
+            "minimax-client",
+          ].includes(backend),
           m = selectedModel();
         const currentEffort = preferredEffort ?? $("effort").value;
         const available = adjustable

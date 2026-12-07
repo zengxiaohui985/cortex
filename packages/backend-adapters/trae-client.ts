@@ -336,7 +336,11 @@ export function traeCatalog(rows: any[]) {
         inputModalities: Array.isArray(m.inputModalities)
           ? m.inputModalities.filter((v: any) => ["text", "image"].includes(v))
           : ["text"],
-        reasoningEfforts: [],
+        reasoningEfforts: Array.isArray(m.supportedReasoningEfforts)
+          ? m.supportedReasoningEfforts.filter(
+              (e: any) => typeof e?.reasoningEffort === "string",
+            )
+          : [],
         reasoning: true,
         source: "client_catalog",
         verification: "declared",

@@ -391,6 +391,7 @@ export class MiniMaxClient {
     sessionId: string | undefined,
     onEvent: (event: any) => void,
     signal?: AbortSignal,
+    effort?: string,
   ) {
     return this.owned(signal, async (linked) => {
       const ctx = await this.context();
@@ -406,6 +407,7 @@ export class MiniMaxClient {
         "json",
         "--model",
         `minimax/${model}`,
+        ...(effort ? ["--effort", effort] : []),
         ...(sessionId ? ["--session", sessionId] : ["--mode", "lightweight"]),
       ];
       let result: any;

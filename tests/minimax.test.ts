@@ -493,3 +493,58 @@ test("MiniMax finds user-installed CLI on service paths and Windows npm entries"
   assert.equal(found?.path, "/chosen/cli.js");
   assert.equal(found?.source, "override");
 });
+
+test("MiniMaxAdapter forwards declared effort and rejects unsupported effort", async () => {
+  const seen: any[] = [];
+  const client: any = {
+    models: async () => [
+      {
+        id: "MiniMax-M4",
+        reasoningEfforts: [
+          { reasoningEffort: "low" },
+          { reasoningEffort: "high" },
+        ],
+      },
+      { id: "MiniMax-M3", reasoningEfforts: [] },
+    ],
+    modelLimits: () => null,
+    async run(
+      model: string,
+      _prompt: string,
+      _sessionId: string | undefined,
+      onEvent: (e: any) => void,
+      _signal?: AbortSignal,
+      effort?: string,
+    ) {
+      seen.push({ model, effort });
+      onEvent({
+        type: "item.started",
+        item: { id: "m1", type: "agent_message", contentDelta: "ok" },
+      });
+      onEvent({
+        type: "item.completed",
+        item: { id: "m1", type: "agent_message", content: "ok" },
+      });
+      return { sessionId: "s1", usage: null };
+    },
+  };
+  const adapter = new MiniMaxAdapter(client);
+  const res = await adapter.complete(
+    "MiniMax-M4",
+    [{ role: "user", content: "hi" }],
+    undefined,
+    { effort: "high" },
+  );
+  assert.equal(res.content, "ok");
+  assert.deepEqual(seen, [{ model: "MiniMax-M4", effort: "high" }]);
+  await assert.rejects(
+    () =>
+      adapter.complete(
+        "MiniMax-M3",
+        [{ role: "user", content: "hi" }],
+        undefined,
+        { effort: "high" },
+      ),
+    (e: any) => e.code === "unsupported_parameter",
+  );
+});

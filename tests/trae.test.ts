@@ -358,3 +358,31 @@ test("TRAE execution resolves the user CLI and fails before spawning when absent
     "/user/.local/bin/traecli",
   );
 });
+
+test("traeCatalog exposes supportedReasoningEfforts and TraeAdapter validates effort", async () => {
+  const models = traeCatalog([
+    {
+      model: "GLM-5.4",
+      modelProviderId: "trae",
+      displayName: "GLM-5.4",
+      inputModalities: ["text"],
+      supportedReasoningEfforts: [
+        { reasoningEffort: "low" },
+        { reasoningEffort: "high" },
+        { reasoningEffort: "xhigh" },
+      ],
+    },
+    {
+      model: "Kuka-T",
+      modelProviderId: "trae",
+      displayName: "Kuka-T",
+      inputModalities: ["text"],
+      supportedReasoningEfforts: [],
+    },
+  ]);
+  assert.deepEqual(
+    models[0].reasoningEfforts.map((e: any) => e.reasoningEffort),
+    ["low", "high", "xhigh"],
+  );
+  assert.deepEqual(models[1].reasoningEfforts, []);
+});

@@ -1596,6 +1596,171 @@ button {
 .rp-preview strong {
   color: var(--accent);
 }
+.route-seg {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 3px;
+  gap: 3px;
+}
+.route-seg button {
+  min-height: 34px;
+  height: 34px;
+  padding: 0 12px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+}
+.route-seg button.active {
+  background: var(--panel);
+  color: var(--text);
+  font-weight: 650;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+}
+.route-fixed-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+@media (max-width: 600px) {
+  .route-fixed-grid {
+    grid-template-columns: 1fr;
+  }
+}
+.rp-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.rp-drag-row {
+  display: grid;
+  grid-template-columns: 18px 22px 150px 1fr 28px;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel-2);
+  transition:
+    border-color 0.15s,
+    background 0.15s,
+    opacity 0.15s;
+}
+.rp-drag-row.is-dragging {
+  opacity: 0.45;
+  border-style: dashed;
+}
+.rp-drag-row.is-dragover {
+  border-color: var(--accent);
+  background: var(--accent-soft-bg);
+}
+.rp-drag-handle {
+  cursor: grab;
+  color: var(--muted);
+  display: grid;
+  place-items: center;
+  user-select: none;
+  font-size: 14px;
+  line-height: 1;
+}
+.rp-drag-handle:active {
+  cursor: grabbing;
+}
+.rp-rank-num {
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 650;
+  display: grid;
+  place-items: center;
+  font-variant-numeric: tabular-nums;
+}
+.rp-drag-row.is-first .rp-rank-num {
+  background: var(--accent-soft-bg);
+  border-color: transparent;
+  color: var(--accent);
+}
+.rp-drag-row select,
+.rp-drag-row input {
+  min-height: 34px;
+  height: 34px;
+  padding: 4px 9px;
+  font-size: 13px;
+}
+.rp-del-btn {
+  width: 28px;
+  height: 28px;
+  min-height: 28px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 16px;
+  border-radius: 7px;
+  display: grid;
+  place-items: center;
+}
+.rp-del-btn:hover {
+  background: var(--danger-soft-bg, rgba(220, 38, 38, 0.1));
+  color: var(--danger);
+}
+.route-caps-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.cap-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--panel-2);
+  font-size: 13px;
+  cursor: pointer;
+  user-select: none;
+}
+.cap-chip.is-disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+.cap-chip input {
+  width: 15px;
+  height: 15px;
+  min-height: 15px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.route-dialog-foot {
+  justify-content: space-between;
+  align-items: center;
+}
+.route-enable-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  user-select: none;
+}
+.route-enable-toggle input {
+  width: 15px;
+  height: 15px;
+  min-height: 15px;
+  margin: 0;
+  accent-color: var(--accent);
+}
 .theme-toggle {
   display: inline-flex;
   align-items: center;

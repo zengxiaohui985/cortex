@@ -772,104 +772,113 @@
             placeholder="例如 DeepSeek-V4-Pro"
           />
         </div>
-        <div class="field">
-          <div class="field-label-row">
-            <label for="backend">客户端 / 服务商</label>
-            <a
-              href="#clients"
-              id="manageProvidersLink"
-              class="field-inline-link"
-              >+ 渠道管理</a
-            >
-          </div>
-          <select id="backend">
-            <option value="codex-client">Codex</option>
-            <option value="antigravity-client">Antigravity</option>
-            <option value="phanthy-client">PhanthyWork</option>
-            <option value="workbuddy-client">WorkBuddy</option>
-            <option value="trae-client">Trae</option>
-            <option value="qoder-client">Qoder</option>
-            <option value="minimax-client">MiniMax Code</option>
-          </select>
-        </div>
         <div class="field full">
-          <div class="field-label-row">
-            <label for="model">实际调用模型</label>
-            <div class="row" style="gap: 10px">
-              <span class="catalog-state" id="catalogState"></span>
-              <button
-                id="catalogRefresh"
-                type="button"
-                class="inline-action-btn"
-              >
-                刷新模型
-              </button>
-            </div>
+          <span class="field-label">路由策略</span>
+          <input id="fallbackEnabled" type="checkbox" hidden />
+          <div class="route-seg" role="tablist" aria-label="路由策略">
+            <button type="button" id="routeModeFixed" class="active">
+              固定路由
+            </button>
+            <button type="button" id="routeModeAuto">自动切换</button>
           </div>
-          <select id="model" required>
-            <option value="">读取模型列表后选择</option>
-          </select>
-          <input
-            id="modelCustomInput"
-            list="providerModelDatalist"
-            maxlength="180"
-            placeholder="选择或输入模型 ID（如 deepseek-chat / qwen2.5:32b）"
-            hidden
-          />
-          <datalist id="providerModelDatalist"></datalist>
-          <div id="modelLimitsStrip" class="route-limits-strip" hidden></div>
+        </div>
+        <div id="fixedRouteFields" class="full route-fixed-grid">
+          <div class="field">
+            <div class="field-label-row">
+              <label for="backend">渠道</label>
+              <a
+                href="#clients"
+                id="manageProvidersLink"
+                class="field-inline-link"
+                >+ 渠道管理</a
+              >
+            </div>
+            <select id="backend">
+              <option value="codex-client">Codex</option>
+              <option value="antigravity-client">Antigravity</option>
+              <option value="phanthy-client">PhanthyWork</option>
+              <option value="workbuddy-client">WorkBuddy</option>
+              <option value="trae-client">Trae</option>
+              <option value="qoder-client">Qoder</option>
+              <option value="minimax-client">MiniMax Code</option>
+            </select>
+          </div>
+          <div class="field">
+            <div class="field-label-row">
+              <label for="model">实际调用模型</label>
+              <div class="row" style="gap: 10px">
+                <span class="catalog-state" id="catalogState"></span>
+                <button
+                  id="catalogRefresh"
+                  type="button"
+                  class="inline-action-btn"
+                >
+                  刷新模型
+                </button>
+              </div>
+            </div>
+            <select id="model" required>
+              <option value="">读取模型列表后选择</option>
+            </select>
+            <input
+              id="modelCustomInput"
+              list="providerModelDatalist"
+              maxlength="180"
+              placeholder="选择或输入模型 ID（如 deepseek-chat / qwen2.5:32b）"
+              hidden
+            />
+            <datalist id="providerModelDatalist"></datalist>
+          </div>
+          <div id="modelLimitsStrip" class="route-limits-strip full" hidden></div>
+        </div>
+        <div id="routingPoolBox" class="field full" hidden>
+          <div class="field-label-row">
+            <span class="field-label"
+              >路由优先级
+              <span class="muted" style="font-weight: 400; font-size: 11.5px"
+                >· 拖动排序，从上到下依次切换</span
+              ></span
+            >
+            <button type="button" class="inline-action-btn" id="addRouteStage">
+              + 添加线路
+            </button>
+          </div>
+          <div id="routeStageList" class="rp-list"></div>
         </div>
         <div class="field full" id="effortField">
-          <label for="effort">默认思考强度</label>
-          <select id="effort">
-            <option value="">使用客户端默认</option>
-          </select>
+          <label for="effort">思考强度</label>
+          <select id="effort"></select>
         </div>
-        <div class="full">
-          <label class="check" style="margin: 0; align-items: center"
-            ><input id="fallbackEnabled" type="checkbox" /><span
-              ><strong>启用多后端自动切换</strong></span
-            ></label
-          >
-          <div id="routingPoolBox" class="rp-box" hidden>
-            <div class="rp-head">
-              <span>路由顺位</span>
-              <button type="button" class="small" id="addRouteStage">
-                + 添加阶段
-              </button>
-            </div>
-            <div id="routeStageList" class="rp-list"></div>
-            <div id="routePoolPreview" class="rp-preview"></div>
+        <div class="field full">
+          <span class="field-label">支持能力</span>
+          <div class="route-caps-row">
+            <label class="cap-chip" id="imagesControl"
+              ><input id="images" type="checkbox" /><span>图片输入</span></label
+            >
+            <label class="cap-chip"
+              ><input id="tools" type="checkbox" checked /><span
+                >工具调用</span
+              ></label
+            >
+            <label class="cap-chip" id="reasoningControl"
+              ><input id="reasoning" type="checkbox" checked /><span
+                >思考摘要</span
+              ></label
+            >
           </div>
         </div>
-        <div class="full divider"></div>
-        <div class="full route-checks-grid">
-          <label class="check"
+        <div class="dialog-actions full route-dialog-foot">
+          <label class="route-enable-toggle"
             ><input id="enabled" type="checkbox" checked /><span
-              ><strong>启用</strong></span
+              >启用此模型</span
             ></label
           >
-          <label class="check" id="imagesControl"
-            ><input id="images" type="checkbox" /><span
-              ><strong>图片输入</strong></span
-            ></label
-          >
-          <label class="check"
-            ><input id="tools" type="checkbox" checked /><span
-              ><strong>工具调用</strong></span
-            ></label
-          >
-          <label class="check" id="reasoningControl"
-            ><input id="reasoning" type="checkbox" checked /><span
-              ><strong>思考摘要</strong></span
-            ></label
-          >
-        </div>
-        <div class="dialog-actions full">
-          <button id="resetForm" type="button">取消</button>
-          <button class="primary" id="saveMapping" type="submit">
-            保存配置
-          </button>
+          <div class="row" style="gap: 8px">
+            <button id="resetForm" type="button">取消</button>
+            <button class="primary" id="saveMapping" type="submit">
+              保存配置
+            </button>
+          </div>
         </div>
       </form>
     </dialog>
@@ -2137,13 +2146,13 @@
           caps.append(tags);
           const actions = text("div", "", "actions"),
             edit = text("button", "编辑", "small"),
-            remove = text("button", "移除", "small danger");
+            remove = text("button", "删除", "small danger");
           edit.type = remove.type = "button";
           edit.onclick = () => editMapping(alias);
           remove.onclick = () =>
             busy(remove, async () => {
               if (
-                !confirm("移除模型配置“" + alias + "”？此调用名称将不再可用。")
+                !confirm("删除模型配置“" + alias + "”？此调用名称将不再可用。")
               )
                 return;
               const aliases = { ...snapshot.config.aliases };
@@ -2154,7 +2163,7 @@
               });
               renderAll();
               if (editingAlias === alias) resetEditor();
-              notice("模型配置已移除。");
+              notice("模型配置已删除。");
             });
           actions.append(edit, remove);
           const actionCell = text("td", "", "center-col");
@@ -2359,16 +2368,19 @@
         const available = adjustable
           ? effortsFor({ adapter: backend, model: currentModelValue() })
           : [];
-        $("effort").replaceChildren(new Option("使用客户端默认", ""));
+        $("effort").replaceChildren();
         for (const value of available)
           $("effort").append(new Option(effortLabel(value), value));
         if (adjustable && currentEffort && !available.includes(currentEffort))
-          $("effort").append(new Option(currentEffort, currentEffort));
-        $("effort").value = adjustable ? currentEffort : "";
-        $("effort").disabled =
-          !adjustable || (!available.length && !currentEffort);
+          $("effort").append(new Option(effortLabel(currentEffort), currentEffort));
+        const hasEfforts = adjustable && (available.length > 0 || !!currentEffort);
+        const defaultEffort = available.includes("medium")
+          ? "medium"
+          : available[0] || "";
+        $("effort").value = hasEfforts ? currentEffort || defaultEffort : "";
+        $("effort").disabled = !hasEfforts;
         if ($("effortField")) {
-          $("effortField").hidden = !adjustable;
+          $("effortField").hidden = !hasEfforts;
         }
         const current = editingAlias
           ? snapshot.config.aliases[editingAlias]
@@ -2492,51 +2504,32 @@
         fillModels(first.model);
         updateModelControls(first.effort || "");
       }
+      let draggingStageIdx = null;
+      function syncRouteModeUI() {
+        const auto = $("fallbackEnabled").checked;
+        $("routeModeFixed")?.classList.toggle("active", !auto);
+        $("routeModeAuto")?.classList.toggle("active", auto);
+        if ($("fixedRouteFields")) $("fixedRouteFields").hidden = auto;
+        if ($("routingPoolBox")) $("routingPoolBox").hidden = !auto;
+        if ($("model")) $("model").required = !auto;
+      }
       function renderRouteStages() {
+        syncRouteModeUI();
         const enabled = $("fallbackEnabled").checked;
-        $("routingPoolBox").hidden = !enabled;
         if (!enabled) return;
         const list = $("routeStageList");
         list.innerHTML = "";
         editingStages.forEach((st, idx) => {
-          const bt =
-            RP_BUDGETS.find((x) => x[0] === (st.budgetType || "none")) ||
-            RP_BUDGETS[0];
           const models = rpModelsFor(st.adapter, st.model);
-          const qHint = rpQuotaHint(st.adapter);
           const row = document.createElement("div");
-          row.className = "rp-stage" + (idx === 0 ? " is-primary" : "");
+          row.className = "rp-drag-row" + (idx === 0 ? " is-first" : "");
+          row.draggable = true;
           row.innerHTML =
-            '<div class="rp-stage-top"><div class="rp-stage-left"><span class="rp-rank ' +
-            (idx === 0 ? "primary" : "") +
-            '">' +
-            (idx === 0 ? "#1 主力" : "#" + (idx + 1) + " 备用") +
+            '<span class="rp-drag-handle" title="拖动调整优先级">⋮⋮</span>' +
+            '<span class="rp-rank-num">' +
+            (idx + 1) +
             "</span>" +
-            (qHint
-              ? '<span class="rp-quota">' + uaEscape(qHint) + "</span>"
-              : "") +
-            '</div><div class="rp-actions">' +
-            (idx > 0
-              ? '<button type="button" class="rp-pin" data-rp-pin="' +
-                idx +
-                '">设为主力</button>'
-              : "") +
-            '<button type="button" data-rp-up="' +
-            idx +
-            '" ' +
-            (idx === 0 ? "disabled" : "") +
-            '>↑</button><button type="button" data-rp-down="' +
-            idx +
-            '" ' +
-            (idx === editingStages.length - 1 ? "disabled" : "") +
-            '>↓</button><button type="button" class="danger" data-rp-del="' +
-            idx +
-            '" ' +
-            (editingStages.length <= 1 ? "disabled" : "") +
-            ">✕</button></div></div>" +
-            '<div class="rp-fields ' +
-            (bt[0] === "none" ? "no-val" : "") +
-            '"><select data-rp-adapter="' +
+            '<select data-rp-adapter="' +
             idx +
             '">' +
             RP_BACKENDS.map(
@@ -2574,30 +2567,11 @@
                       .join("")
                   : '<option value="">请先刷新模型列表</option>') +
                 "</select>") +
-            '<select data-rp-btype="' +
+            '<button type="button" class="rp-del-btn" data-rp-del="' +
             idx +
-            '">' +
-            RP_BUDGETS.map(
-              ([id, label]) =>
-                '<option value="' +
-                id +
-                '" ' +
-                (id === (st.budgetType || "none") ? "selected" : "") +
-                ">" +
-                label +
-                "</option>",
-            ).join("") +
-            "</select>" +
-            (bt[0] !== "none"
-              ? '<div class="rp-unit-wrap"><input type="number" min="0" step="any" data-rp-bval="' +
-                idx +
-                '" value="' +
-                Number(st.budgetValue ?? 100) +
-                '" /><span class="rp-unit">' +
-                bt[2] +
-                "</span></div>"
-              : "") +
-            "</div>";
+            '" aria-label="删除线路" ' +
+            (editingStages.length <= 1 ? "disabled" : "") +
+            ">×</button>";
           row.querySelector("[data-rp-adapter]").onchange = (e) => {
             st.adapter = e.target.value;
             const nextModels = rpModelsFor(st.adapter, "");
@@ -2618,7 +2592,6 @@
             modelEl.oninput = (e) => {
               st.model = e.target.value.trim();
               if (idx === 0) syncPrimaryFromStage0();
-              renderRoutePoolPreview();
             };
           } else {
             modelEl.onchange = (e) => {
@@ -2627,83 +2600,52 @@
               renderRouteStages();
             };
           }
-          row.querySelector("[data-rp-btype]").onchange = (e) => {
-            st.budgetType = e.target.value;
-            if (st.budgetType !== "none" && !(st.budgetValue > 0))
-              st.budgetValue = st.budgetType === "min_remaining_pct" ? 10 : 100;
-            renderRouteStages();
-          };
-          const bvalEl = row.querySelector("[data-rp-bval]");
-          if (bvalEl) {
-            bvalEl.oninput = (e) => {
-              st.budgetValue = Math.max(0, Number(e.target.value) || 0);
-              renderRoutePoolPreview();
-            };
-          }
-          const pinBtn = row.querySelector("[data-rp-pin]");
-          if (pinBtn) {
-            pinBtn.onclick = () => {
-              const [picked] = editingStages.splice(idx, 1);
-              editingStages.unshift(picked);
-              syncPrimaryFromStage0();
-              renderRouteStages();
-            };
-          }
-          row.querySelector("[data-rp-up]").onclick = () => {
-            if (idx <= 0) return;
-            [editingStages[idx - 1], editingStages[idx]] = [
-              editingStages[idx],
-              editingStages[idx - 1],
-            ];
-            syncPrimaryFromStage0();
-            renderRouteStages();
-          };
-          row.querySelector("[data-rp-down]").onclick = () => {
-            if (idx >= editingStages.length - 1) return;
-            [editingStages[idx + 1], editingStages[idx]] = [
-              editingStages[idx],
-              editingStages[idx + 1],
-            ];
-            syncPrimaryFromStage0();
-            renderRouteStages();
-          };
           row.querySelector("[data-rp-del]").onclick = () => {
             if (editingStages.length <= 1) return;
             editingStages.splice(idx, 1);
             syncPrimaryFromStage0();
             renderRouteStages();
           };
+          row.addEventListener("dragstart", (e) => {
+            draggingStageIdx = idx;
+            row.classList.add("is-dragging");
+            if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
+          });
+          row.addEventListener("dragend", () => {
+            draggingStageIdx = null;
+            row.classList.remove("is-dragging");
+            list
+              .querySelectorAll(".rp-drag-row.is-dragover")
+              .forEach((n) => n.classList.remove("is-dragover"));
+          });
+          row.addEventListener("dragover", (e) => {
+            e.preventDefault();
+            if (draggingStageIdx === null || draggingStageIdx === idx) return;
+            row.classList.add("is-dragover");
+          });
+          row.addEventListener("dragleave", () => {
+            row.classList.remove("is-dragover");
+          });
+          row.addEventListener("drop", (e) => {
+            e.preventDefault();
+            row.classList.remove("is-dragover");
+            if (draggingStageIdx === null || draggingStageIdx === idx) return;
+            const [moved] = editingStages.splice(draggingStageIdx, 1);
+            editingStages.splice(idx, 0, moved);
+            syncPrimaryFromStage0();
+            renderRouteStages();
+          });
           list.appendChild(row);
         });
-        renderRoutePoolPreview();
       }
-      function renderRoutePoolPreview() {
-        const el = $("routePoolPreview");
-        if (!el || !editingStages.length) return;
-        const summary = editingStages
-          .map(
-            (st, i) =>
-              "#" +
-              (i + 1) +
-              " " +
-              backendLabel(st.adapter) +
-              "(" +
-              rpBudgetShort(st) +
-              ")",
-          )
-          .join(" → ");
-        el.innerHTML =
-          "路由顺位：<strong>" +
-          uaEscape(summary) +
-          "</strong>（预算到线时正在跑的长会话不打断，新会话顺延下一顺位）";
-      }
-      $("fallbackEnabled").onchange = () => {
-        if ($("fallbackEnabled").checked) {
+      function setRouteMode(auto) {
+        $("fallbackEnabled").checked = !!auto;
+        if (auto) {
           if (!editingStages.length) {
             editingStages = [
               {
                 adapter: $("backend").value,
-                model: $("model").value,
+                model: currentModelValue(),
                 effort: $("effort").value || undefined,
                 budgetType: "none",
                 budgetValue: 0,
@@ -2711,7 +2653,7 @@
             ];
           } else {
             editingStages[0].adapter = $("backend").value;
-            editingStages[0].model = $("model").value;
+            editingStages[0].model = currentModelValue() || editingStages[0].model;
           }
           if (editingStages.length === 1) {
             const alt =
@@ -2728,7 +2670,11 @@
           }
         }
         renderRouteStages();
-      };
+      }
+      $("routeModeFixed").onclick = () => setRouteMode(false);
+      $("routeModeAuto").onclick = () => setRouteMode(true);
+      $("fallbackEnabled").onchange = () =>
+        setRouteMode($("fallbackEnabled").checked);
       $("addRouteStage").onclick = () => {
         const last = editingStages[editingStages.length - 1];
         const nextAdapter = last?.adapter || $("backend").value;
@@ -2799,10 +2745,12 @@
         renderRouteStages();
         $("resetForm").textContent = "取消";
         if (!$("routeEditorDialog").open) $("routeEditorDialog").showModal();
-        (isProviderBackend(r.adapter)
-          ? $("modelCustomInput")
-          : $("model")
-        ).focus();
+        if (!r.fallbackEnabled) {
+          (isProviderBackend(r.adapter)
+            ? $("modelCustomInput")
+            : $("model")
+          ).focus();
+        }
         loadCatalog().catch((e) => notice(e.message, true));
       }
       function resetEditor() {
@@ -2811,7 +2759,7 @@
         editingStages = [];
         $("routeForm").reset();
         $("fallbackEnabled").checked = false;
-        $("routingPoolBox").hidden = true;
+        syncRouteModeUI();
         $("alias").readOnly = false;
         $("editorTitle").textContent = "添加模型";
         $("resetForm").textContent = "取消";

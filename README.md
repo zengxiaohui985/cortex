@@ -1,10 +1,23 @@
+<div align="center">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="apps/admin/logo-dark.png" />
+  <source media="(prefers-color-scheme: light)" srcset="apps/admin/logo-light.png" />
+  <img alt="Cortex Logo" src="apps/admin/logo-light.png" width="80" height="80" />
+</picture>
+
 # Cortex
 
-**把你电脑上已登录的 AI 客户端与 API 服务商，统一变成一个本机 OpenAI 兼容网关。**
+**多端归一，智路由你**
+
+把你电脑上已登录的 AI 客户端与 API 服务商，统一变成一个本机 OpenAI 兼容网关。
 
 ![Node >= 22.18](https://img.shields.io/badge/Node.js-%3E%3D22.18-339933?logo=node.js&logoColor=white)
 ![Local First](https://img.shields.io/badge/Privacy-Local--First-0ea5e9)
+![Zero Plugin](https://img.shields.io/badge/Clients-Zero--Plugin-6366f1)
 ![Platform](https://img.shields.io/badge/Platform-macOS%20%7C%20Linux%20%7C%20Windows-64748b)
+
+</div>
 
 如果你电脑上装了多个 AI 编程客户端（Codex、Antigravity、TRAE、WorkBuddy、PhanthyWork、Qoder、MiniMax 等），又同时在用 DeepSeek、OpenRouter 或本机 Ollama，每个工具各有各的入口和额度——**Cortex** 在本机把它们聚合成一个标准的 `http://127.0.0.1:18870/v1` 接口，让你在 OpenCode、ZCode 或任何支持 OpenAI 协议的客户端里统一调用，自带**多后端自动切流、云端缓存保活、额度看板与每日签到管理**。
 

@@ -310,6 +310,8 @@ export function createGateway(
         url.pathname === "/admin" ||
         url.pathname === "/admin/" ||
         url.pathname === "/admin/style.css" ||
+        url.pathname === "/admin/logo-light.png" ||
+        url.pathname === "/admin/logo-dark.png" ||
         url.pathname.startsWith("/admin/api/")
       ) {
         const host = req.headers.host?.match(
@@ -335,6 +337,25 @@ export function createGateway(
           "cache-control": "public, max-age=300",
         });
         return res.end(css);
+      }
+      if (
+        url.pathname === "/admin/logo-light.png" ||
+        url.pathname === "/admin/logo-dark.png"
+      ) {
+        if (!loopback(req))
+          return json(res, 403, { error: { code: "local_admin_only" } });
+        if (req.method !== "GET")
+          return json(res, 405, { error: { code: "method_not_allowed" } });
+        const file =
+          url.pathname === "/admin/logo-dark.png"
+            ? "../admin/logo-dark.png"
+            : "../admin/logo-light.png";
+        const png = await readFile(new URL(file, import.meta.url));
+        res.writeHead(200, {
+          "content-type": "image/png",
+          "cache-control": "public, max-age=86400",
+        });
+        return res.end(png);
       }
       if (url.pathname === "/admin" || url.pathname === "/admin/") {
         if (!loopback(req))
@@ -506,7 +527,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     );
   server.listen(config.port, config.host || "127.0.0.1", () =>
     console.log(
-      `Cortex :${config.port}; management http://127.0.0.1:${config.port}/admin`,
+      `Cortex v0.5.2 — 多端归一，智路由你 (:${config.port}; http://127.0.0.1:${config.port}/admin)`,
     ),
   );
   for (const signal of ["SIGINT", "SIGTERM"] as const)

@@ -186,7 +186,7 @@
             <table>
               <thead>
                 <tr>
-                  <th>调用名称 / 实际调用模型</th>
+                  <th>调用名称 / 调用模型</th>
                   <th>输入</th>
                   <th>输出</th>
                   <th>累计 Token</th>
@@ -788,7 +788,7 @@
           </div>
           <div class="field">
             <div class="field-label-row">
-              <label for="model">实际模型</label>
+              <label for="model">调用模型</label>
               <span class="catalog-state" id="catalogState" hidden></span>
               <button
                 id="catalogRefresh"
@@ -876,7 +876,7 @@
             id="keyName"
             maxlength="64"
             required
-            placeholder="例如 Windows OpenCode"
+            placeholder="例如 公司笔记本 / Cursor"
             autocomplete="off"
           />
         </div>
@@ -1717,7 +1717,7 @@
       function requestIssue(q) {
         const reasons = {
           reasoning_effort_fixed_by_model:
-            "此模型的思考强度由所选模型决定，请关闭 OpenCode 中的强度选项。",
+            "此模型的思考强度由所选模型决定，请关闭客户端中的思考强度选项。",
           invalid_reasoning_effort:
             "思考强度设置无效，请选择此模型支持的强度。",
           invalid_reasoning_summary: "思考摘要设置无效，请检查客户端配置。",
@@ -1766,7 +1766,7 @@
           phanthy_incomplete_response:
             "PhanthyWork 输出未完成，可能达到输出上限；未派发工具。",
           workbuddy_runtime_unavailable:
-            "请启动并登录 Mac 上的 WorkBuddy 官方客户端。",
+            "请启动并登录本机 WorkBuddy 官方客户端。",
           workbuddy_runtime_dormant:
             "WorkBuddy 已打开，但官方登录初始化尚未启用，后台服务也未就绪。",
           workbuddy_initialization_failed:
@@ -1780,7 +1780,7 @@
           workbuddy_rpc_rejected:
             "WorkBuddy 未完成调用，请检查官方客户端的模型、额度和登录状态。",
           workbuddy_native_tool_blocked:
-            "已中止 WorkBuddy 本机工具请求；工具应由 OpenCode 执行。",
+            "已中止 WorkBuddy 本机工具请求；工具应由调用方客户端执行。",
           workbuddy_missing_result:
             "WorkBuddy 响应中途断开，未派发未完成的工具调用。",
           minimax_unavailable: "MiniMax CLI 暂不可用，请检查登录、网络和版本。",
@@ -1789,13 +1789,13 @@
             "MiniMax CLI 已升级或文件不匹配，需要重新校验。",
           minimax_turn_failed: "MiniMax 未完整结束回答，本轮未自动重发。",
           minimax_native_tool_blocked:
-            "MiniMax 本地工具调用已阻止，工具应由 OpenCode 执行。",
+            "MiniMax 本地工具调用已阻止，工具应由调用方客户端执行。",
           qoder_unavailable:
             "Qoder 客户端运行时不可用，请检查用户安装的官方客户端与登录状态。",
           qoder_login_required: "Qoder 运行时需要官方登录。",
           qoder_turn_failed: "Qoder 未完整结束回答，本轮未自动重发。",
           qoder_native_tool_blocked:
-            "Qoder 尝试运行本地工具，已中止；工具应由 OpenCode 执行。",
+            "Qoder 尝试运行本地工具，已中止；工具应由调用方客户端执行。",
           trae_unavailable:
             "Trae CLI 不可用或版本不匹配，请检查 CLI 和官方登录状态。",
           trae_catalog_unavailable:
@@ -2190,11 +2190,6 @@
           row.append(cell);
           tbody.append(row);
         }
-        if ($("revision"))
-          $("revision").textContent =
-            "配置版本 " +
-            (snapshot?.revision || "—") +
-            " · 保存后对新请求立即生效";
       }
       function limitsForRoute(route) {
         const fromCatalog = (catalog[route.adapter]?.models || []).find(
@@ -2337,7 +2332,7 @@
         select.replaceChildren();
         select.append(
           new Option(
-            items.length ? "请选择实际调用模型" : "模型列表尚未就绪",
+            items.length ? "请选择调用模型" : "模型列表尚未就绪",
             "",
           ),
         );
@@ -4007,7 +4002,7 @@
       }
       $("routeForm").onsubmit = (e) => {
         e.preventDefault();
-        if (!snapshot) return notice("配置尚未载入，请先刷新状态。", true);
+        if (!snapshot) return notice("配置尚未载入，请刷新页面重试。", true);
         busy($("saveMapping"), async () => {
           const alias = $("alias").value.trim();
           if (!editingAlias && Object.hasOwn(snapshot.config.aliases, alias))
@@ -4499,7 +4494,7 @@
           delBtn.onclick = () => {
             askConfirm({
               title: `删除服务商「${p.name}」？`,
-              body: `将移除 openai:${p.id} 的配置，绑定到此服务商的模型将无法继续调用。`,
+              body: `将删除 openai:${p.id} 的配置，绑定到此服务商的模型将无法继续调用。`,
               confirmText: "确认删除",
               danger: true,
               onConfirm: async () => {

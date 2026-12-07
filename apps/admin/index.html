@@ -140,20 +140,10 @@
         </div>
         <section class="panel section-gap" aria-labelledby="quotaTitle">
           <div class="panel-head">
-            <div>
-              <h2 id="quotaTitle">会员额度</h2>
-              <p>
-                官方账号的剩余额度和积分，包含其他客户端的使用；与下方 Token
-                统计分别计算。
-              </p>
-            </div>
-            <button id="quotaRefresh" type="button">刷新额度</button>
+            <h2 id="quotaTitle">会员额度</h2>
           </div>
           <div id="quotaCards" class="quota-grid" aria-busy="true">
-            <p class="muted" role="status">正在读取官方会员额度…</p>
-          </div>
-          <div class="table-footer" id="quotaHint">
-            页面显示期间每分钟更新。重置时间按当前设备时区显示。
+            <p class="muted" role="status">正在读取会员额度…</p>
           </div>
         </section>
         <section class="panel section-gap" aria-labelledby="usageTitle">
@@ -3337,16 +3327,16 @@
           : "暂未提供";
       }
       function renderCredits(credits, stale = false) {
-        const group = text("div", "", "quota-window");
+        const group = text("div", "", "quota-window quota-credit-body");
         const workbuddy = credits.source === "workbuddy";
         const qoder = credits.source === "qoder";
-        const trae = credits.source === "trae";
         const minimax = credits.source === "minimax";
         const displayPoints = (value) =>
           points(value, qoder || minimax ? "Credits" : "分", minimax ? 6 : 2);
         const title = workbuddy ? "剩余积分" : "可用积分";
         group.append(text("div", (stale ? "上次" : "") + title, "muted"));
-        group.append(
+        const valRow = text("div", "", "credit-value-row");
+        valRow.append(
           text(
             "strong",
             credits.unlimited === true
@@ -3356,7 +3346,17 @@
           ),
         );
         if (
-          !workbuddy &&
+          !credits.unlimited &&
+          typeof credits.totalPoints === "number" &&
+          credits.totalPoints > 0
+        ) {
+          valRow.append(
+            text("span", "/ " + displayPoints(credits.totalPoints), "credit-total"),
+          );
+        }
+        group.append(valRow);
+        if (
+          !credits.unlimited &&
           typeof credits.totalPoints === "number" &&
           credits.totalPoints > 0 &&
           typeof credits.availablePoints === "number"
@@ -3374,155 +3374,37 @@
           if (pct < 20) bar.className = "low";
           group.append(bar);
         }
-        const details = text("dl", "", "credit-details");
-        const rows = workbuddy
-          ? [
-              ["积分总额", credits.totalPoints],
-              ["已使用积分", credits.usedPoints],
-            ]
-          : [
-              ...(credits.totalPoints != null
-                ? [
-                    ["积分总额", credits.totalPoints],
-                    ["已用积分", credits.usedPoints],
-                  ]
-                : trae || minimax
-                  ? []
-                  : [["积分余额", credits.balancePoints]]),
-              ...(!qoder && !trae && !minimax
-                ? [["待结算预留", credits.reservedPoints]]
-                : []),
-            ];
-        for (const [label, value] of rows) {
-          const row = text("div", "");
-          row.append(
-            text("dt", label),
-            text(
-              "dd",
-              workbuddy && credits.unlimited && label === "积分总额"
-                ? "不限额"
-                : displayPoints(value),
-            ),
-          );
-          details.append(row);
-        }
-        if ((qoder || trae || minimax) && Array.isArray(credits.breakdown)) {
+        const expiryCandidates = [];
+        if (credits.planExpiresAt)
+          expiryCandidates.push({ label: "到期", ts: credits.planExpiresAt });
+        if (credits.expiresAt)
+          expiryCandidates.push({ label: "到期", ts: credits.expiresAt });
+        if (Array.isArray(credits.breakdown)) {
           for (const bucket of credits.breakdown) {
-            const row = text("div", "");
-            row.append(
-              text("dt", bucket.name + "剩余"),
-              text(
-                "dd",
-                displayPoints(bucket.availablePoints) +
-                  (typeof bucket.totalPoints === "number"
-                    ? " / " + displayPoints(bucket.totalPoints)
-                    : ""),
-              ),
-            );
-            details.append(row);
-            if (
-              trae &&
-              bucket.expiresAt &&
-              Number.isFinite(Date.parse(bucket.expiresAt))
-            ) {
-              const expiry = text("div", "");
-              expiry.append(
-                text("dt", bucket.name + "到期"),
-                text(
-                  "dd",
-                  new Date(bucket.expiresAt).toLocaleString("zh-CN", {
-                    year: "numeric",
-                    month: "2-digit",
-                    day: "2-digit",
-                    hour: "2-digit",
-                    minute: "2-digit",
-                    hour12: false,
-                  }),
-                ),
-              );
-              details.append(expiry);
-            }
+            if (bucket?.expiresAt)
+              expiryCandidates.push({ label: "到期", ts: bucket.expiresAt });
           }
         }
-        if (!workbuddy && credits.planTotalCredits != null) {
-          const row = text("div", "");
-          row.append(
-            text("dt", (credits.planName || "套餐") + "剩余"),
-            text(
-              "dd",
-              displayPoints(credits.planRemainingCredits) +
-                " / " +
-                displayPoints(credits.planTotalCredits),
-            ),
-          );
-          details.append(row);
-        }
-        if (!workbuddy && credits.planExpiresAt) {
-          const row = text("div", "");
-          row.append(
-            text("dt", "套餐到期"),
-            text(
-              "dd",
-              new Date(credits.planExpiresAt).toLocaleString("zh-CN", {
-                month: "2-digit",
-                day: "2-digit",
-                hour: "2-digit",
-                minute: "2-digit",
-                hour12: false,
-              }),
-            ),
-          );
-          details.append(row);
-        }
-        if (!workbuddy && credits.todayUsedPoints != null) {
-          const row = text("div", "");
-          row.append(
-            text("dt", "今日消耗"),
-            text(
-              "dd",
-              displayPoints(credits.todayUsedPoints) +
-                (credits.todayRequests != null
-                  ? " · " + credits.todayRequests + " 次"
-                  : ""),
-            ),
-          );
-          details.append(row);
-        }
-        if (!workbuddy && credits.recent7dUsedPoints != null) {
-          const row = text("div", "");
-          row.append(
-            text("dt", "近 7 日消耗"),
-            text("dd", displayPoints(credits.recent7dUsedPoints)),
-          );
-          details.append(row);
-        }
-        if (workbuddy && credits.refreshesAt) {
-          const row = text("div", "");
-          row.append(
-            text("dt", "积分刷新"),
-            text(
-              "dd",
-              new Date(credits.refreshesAt).toLocaleString("zh-CN", {
-                hour12: false,
-              }),
-            ),
-          );
-          details.append(row);
-        }
-        group.append(
-          details,
-          text(
-            "small",
-            qoder
-              ? "来自 Qoder 官方账户额度，汇总可用积分并保留分类明细。"
-              : trae
-                ? "来自 Trae 官方用量管理，余额和到期时间与客户端同步。"
-                : workbuddy
-                  ? "来自 WorkBuddy 官方账户用量，与客户端显示口径一致。"
-                  : "直接读取官方钱包积分，不与 Token 或模型额度相加。",
-            "muted",
-          ),
-        );
+        if (credits.refreshesAt)
+          expiryCandidates.push({ label: "刷新", ts: credits.refreshesAt });
+        const validExpiries = expiryCandidates
+          .map((item) => ({ ...item, ms: Date.parse(item.ts) }))
+          .filter((item) => Number.isFinite(item.ms))
+          .sort((a, b) => a.ms - b.ms);
+        const primaryExpiry = validExpiries[0];
+        const expiryText = primaryExpiry
+          ? primaryExpiry.label +
+            " " +
+            new Date(primaryExpiry.ms).toLocaleString("zh-CN", {
+              year: "numeric",
+              month: "2-digit",
+              day: "2-digit",
+              hour: "2-digit",
+              minute: "2-digit",
+              hour12: false,
+            })
+          : "无过期时间";
+        group.append(text("div", expiryText, "quota-reset"));
         return group;
       }
       function quotaDisplayGroups(backend) {
@@ -3579,7 +3461,7 @@
         const cards = $("quotaCards");
         cards.replaceChildren();
         if (!quotaReport) {
-          cards.append(text("p", "正在读取官方会员额度…", "muted"));
+          cards.append(text("p", "正在读取会员额度…", "muted"));
           return;
         }
         for (const backend of quotaReport.backends || []) {
@@ -3595,65 +3477,14 @@
                     : ""),
               ),
             );
-            if (
-              ["workbuddy-client", "trae-client", "minimax-client"].includes(
-                backend.backend,
-              )
-            ) {
-              const link = text("a", "查看今日签到", "muted");
-              link.href = "#checkins";
-              card.append(link);
-            }
             const checkedAt = group?.credits?.updatedAt || backend.checkedAt;
             const stale = Date.now() - Date.parse(checkedAt) > 90000;
-            const checked =
-              checkedAt && Number.isFinite(Date.parse(checkedAt))
-                ? new Date(checkedAt).toLocaleTimeString("zh-CN", {
-                    hour12: false,
-                  })
-                : "未知";
-            card.append(
-              text(
-                "small",
-                (group?.plan ? "套餐：" + group.plan + " · " : "") +
-                  (group?.credits
-                    ? group.credits.updatedAt
-                      ? "余额更新于 "
-                      : "读取于 "
-                    : "更新于 ") +
-                  checked,
-              ),
-            );
-            if (stale)
-              card.append(
-                text(
-                  "small",
-                  "数据已过期，请刷新；下方为上次读取的额度。",
-                  "quota-warning",
-                ),
-              );
             if (!group) {
               card.append(
                 text(
                   "p",
-                  [
-                    "phanthy-client",
-                    "workbuddy-client",
-                    "qoder-client",
-                    "minimax-client",
-                    "trae-client",
-                  ].includes(backend.backend)
-                    ? backend.status === "not_provided"
-                      ? "官方客户端暂未提供积分余额。"
-                      : backend.backend === "minimax-client"
-                        ? "暂时无法读取积分，请确认已自行安装并登录 MiniMax CLI，然后检查网络。"
-                        : "暂时无法读取积分，请确认 " +
-                          backend.name +
-                          " 已运行并登录；客户端升级后可能需要适配。"
-                    : backend.status === "not_provided"
-                      ? "官方接口暂未提供额度数据。"
-                      : "暂时无法读取额度，请确认客户端已登录并稍后刷新。",
-                  "muted",
+                  backend.status === "not_provided" ? "暂未提供" : "未登录或暂不可读",
+                  "muted quota-empty",
                 ),
               );
             }
@@ -3689,9 +3520,8 @@
                   item.disabled
                     ? "暂不可用"
                     : remaining === null
-                      ? "剩余额度未知"
-                      : (stale || pastReset ? "上次剩余 " : "剩余 ") +
-                        remaining,
+                      ? "未知"
+                      : (stale || pastReset ? "上次 " : "") + remaining,
                 ),
               );
               row.append(head);
@@ -3723,27 +3553,19 @@
         quotaLoading = true;
         const sequence = ++quotaSequence;
         $("quotaCards").setAttribute("aria-busy", "true");
-        $("quotaRefresh").disabled = true;
         try {
           const data = await api("quotas" + (force ? "?refresh=1" : ""));
           if (sequence !== quotaSequence) return;
           quotaReport = data;
           renderQuotas();
-          $("quotaHint").textContent =
-            "官方额度快照 · 页面显示期间每分钟更新 · 重置时间按当前设备时区显示。";
-        } catch (e) {
-          $("quotaHint").textContent =
-            "额度刷新失败：" +
-            e.message +
-            (quotaReport ? " 下方保留上次读取的数据。" : "");
+        } catch {
           if (!quotaReport)
             $("quotaCards").replaceChildren(
-              text("p", "暂时无法读取会员额度，请稍后刷新。", "muted"),
+              text("p", "暂不可读", "muted"),
             );
         } finally {
           quotaLoading = false;
           $("quotaCards").setAttribute("aria-busy", "false");
-          $("quotaRefresh").disabled = false;
         }
       }
       const UA_WEEKDAYS = [
@@ -4495,7 +4317,6 @@
             }
             notice("连接与模型检查已更新，未发送聊天请求。");
           });
-      $("quotaRefresh").onclick = () => loadQuotas(true);
       setInterval(() => {
         if (view === "overview" && !document.hidden) void loadQuotas(true);
       }, 60000);

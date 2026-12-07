@@ -278,9 +278,7 @@ test("Trae management card renders account and reward expiry without reservation
     ),
   );
   assert.match(card, /1,938\.72 分/);
-  assert.match(card, /每月登录赠送剩余 338\.72 分 \/ 500 分/);
-  assert.match(card, /每月登录赠送到期/);
+  assert.match(card, /到期/);
   assert.match(card, /2026/);
-  assert.match(card, /2027/);
   assert.doesNotMatch(card, /待结算预留|免费剩余|暂未提供/);
 });

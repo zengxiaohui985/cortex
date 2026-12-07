@@ -498,10 +498,9 @@ export async function handleChatCompletions(
             "summary_size_limit",
           );
         reasoningText += text;
-        // Hold tool-turn summaries until a valid text envelope starts or the full
-        // tool intent is validated, unless streamToolReasoning is explicitly enabled
-        // to prioritize real-time thinking feedback over silent format repair.
-        if (!protocol || emitted || config.streamToolReasoning)
+        // Stream reasoning immediately by default; only buffer until text/tool
+        // envelope validation when streamToolReasoning is explicitly set to false.
+        if (!protocol || emitted || config.streamToolReasoning !== false)
           flushReasoning();
       };
       progressId = progress.begin(

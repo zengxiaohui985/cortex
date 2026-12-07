@@ -108,7 +108,7 @@ await once(server, "listening");
 try {
   const config = {
     provider: {
-      "local-gateway": {
+      "cortex": {
         npm: "@ai-sdk/openai-compatible",
         options: {
           baseURL: `http://127.0.0.1:${(server.address() as any).port}/v1`,
@@ -125,8 +125,8 @@ try {
         },
       },
     },
-    model: "local-gateway/owned",
-    small_model: "local-gateway/owned",
+    model: "cortex/owned",
+    small_model: "cortex/owned",
     plugin: [],
     permission: { "*": "deny", read: "allow" },
   };

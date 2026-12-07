@@ -134,7 +134,7 @@ await once(server, "listening");
 try {
   const config = {
     provider: {
-      "local-gateway": {
+      "cortex": {
         npm: "@ai-sdk/openai-compatible",
         options: {
           baseURL: `http://127.0.0.1:${(server.address() as any).port}/v1`,
@@ -163,8 +163,8 @@ try {
         },
       },
     },
-    model: "local-gateway/qoder-test",
-    small_model: "local-gateway/qoder-test",
+    model: "cortex/qoder-test",
+    small_model: "cortex/qoder-test",
     plugin: [pathToFileURL(plugin).href],
     permission: { "*": "deny", read: "allow" },
   };

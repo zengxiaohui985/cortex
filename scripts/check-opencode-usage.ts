@@ -156,7 +156,7 @@ try {
   }
   const config = {
     provider: {
-      "local-gateway": {
+      "cortex": {
         npm: "@ai-sdk/openai-compatible",
         options: {
           baseURL: `http://127.0.0.1:${(server.address() as any).port}/v1`,
@@ -175,8 +175,8 @@ try {
         },
       },
     },
-    model: "local-gateway/public",
-    small_model: "local-gateway/public",
+    model: "cortex/public",
+    small_model: "cortex/public",
     plugin: [],
     permission: { "*": toolError ? "ask" : "deny" },
   };

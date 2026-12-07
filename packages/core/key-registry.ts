@@ -141,7 +141,7 @@ export class KeyRegistry {
     if (Number(count.n) >= 128)
       throw new BackendError("resource_limit", "最多保留 128 个未撤销密钥");
     const id = "key_" + randomUUID(),
-      key = "sk-aether-" + randomBytes(32).toString("base64url");
+      key = "sk-cortex-" + randomBytes(32).toString("base64url");
     this.db
       .prepare(
         "INSERT INTO inference_keys(id,name,note,verifier,preview,status,created_at) VALUES(?,?,?,?,?,'active',?)",
@@ -151,7 +151,7 @@ export class KeyRegistry {
         name,
         note,
         fingerprint(key),
-        "sk-aether-••••" + key.slice(-6),
+        "sk-cortex-••••" + key.slice(-6),
         new Date().toISOString(),
       );
     return { ...this.view(this.row(id)), key };
@@ -199,12 +199,12 @@ export class KeyRegistry {
         await this.primary.rotate(this.primary.revision);
         key = this.primary.reveal();
       } else {
-        key = "sk-aether-" + randomBytes(32).toString("base64url");
+        key = "sk-cortex-" + randomBytes(32).toString("base64url");
         this.db
           .prepare(
             "UPDATE inference_keys SET verifier=?,preview=?,revision=revision+1 WHERE id=?",
           )
-          .run(fingerprint(key), "sk-aether-••••" + key.slice(-6), id);
+          .run(fingerprint(key), "sk-cortex-••••" + key.slice(-6), id);
       }
       return { ...this.view(this.row(id)), key };
     } finally {

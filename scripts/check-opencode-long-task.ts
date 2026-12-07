@@ -176,7 +176,7 @@ await once(server, "listening");
 try {
   const config = {
     provider: {
-      "local-gateway": {
+      "cortex": {
         name: "Aether long-task fixture",
         npm: "@ai-sdk/openai-compatible",
         options: {
@@ -197,8 +197,8 @@ try {
         },
       },
     },
-    model: "local-gateway/public",
-    small_model: "local-gateway/public",
+    model: "cortex/public",
+    small_model: "cortex/public",
     plugin: [],
     permission: {
       "*": "deny",

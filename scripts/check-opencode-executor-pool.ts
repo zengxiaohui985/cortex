@@ -92,12 +92,12 @@ try {
   const pluginDir = join(root, "config/opencode/plugins");
   await mkdir(pluginDir, { recursive: true });
   await copyFile(
-    new URL("../integrations/opencode-v1/aether-workloads.ts", import.meta.url),
-    join(pluginDir, "aether-workloads.ts"),
+    new URL("../integrations/opencode/cortex-workloads.ts", import.meta.url),
+    join(pluginDir, "cortex-workloads.ts"),
   );
   const config = {
     provider: {
-      "local-gateway": {
+      "cortex": {
         npm: "@ai-sdk/openai-compatible",
         options: {
           baseURL: `http://127.0.0.1:${(server.address() as any).port}/v1`,
@@ -112,8 +112,8 @@ try {
         },
       },
     },
-    model: "local-gateway/owned",
-    small_model: "local-gateway/owned",
+    model: "cortex/owned",
+    small_model: "cortex/owned",
     plugin: [],
     permission: { "*": "deny" },
   };

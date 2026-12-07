@@ -469,36 +469,6 @@ test("SQLite metadata survives restart and excludes conversation contents", asyn
   }
 });
 
-import { gatewayRequest } from "../integrations/opencode-v2/local-gateway/index.ts";
-test("OpenCode example disables unsupported settings before transport and preserves tools and auth", async () => {
-  const input = new Request("http://127.0.0.1:18870/v1/chat/completions", {
-    method: "POST",
-    headers: {
-      authorization: "Bearer TEST_ONLY",
-      "content-type": "application/json",
-    },
-    body: JSON.stringify({
-      model: "public",
-      messages: [user],
-      tools: [tool],
-      max_tokens: 123,
-      temperature: 0.5,
-    }),
-  });
-  const result = await gatewayRequest(input);
-  const body = await result.json();
-  assert.equal(body.model, "public");
-  assert.deepEqual(body.tools, [tool]);
-  assert.deepEqual(body.messages, [user]);
-  assert.equal(body.max_tokens, undefined);
-  assert.equal(body.temperature, undefined);
-  assert.equal(result.headers.get("authorization"), "Bearer TEST_ONLY");
-  assert.match(
-    result.headers.get("x-local-gateway-disabled-options") ?? "",
-    /max_tokens/,
-  );
-});
-
 import { negotiateParameters } from "../packages/core/parameters.ts";
 test("strict mode still rejects controls it cannot enforce", () => {
   assert.throws(() => negotiateParameters({ max_tokens: 32000 }, "strict"), {
@@ -876,6 +846,7 @@ test("tool summaries are held until validation and echoed summaries do not break
         };
       },
     },
+    { streamToolReasoning: false },
   );
 });
 test("JSON completion separates a final-only summary from body and records metadata only", async () => {

@@ -162,6 +162,7 @@ for (const kind of ["format", "terminal"] as const)
       {
         port: 18870,
         experimentalToolProtocol: true,
+        streamToolReasoning: false,
         aliases: {
           public: {
             enabled: true,

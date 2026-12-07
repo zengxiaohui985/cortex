@@ -167,7 +167,7 @@ export class PhanthyClient {
       this.headersHook(
         {
           model: { providerID: "phanthy", id: body.model },
-          sessionID: options.execution?.taskId || "aether_" + randomUUID(),
+          sessionID: options.execution?.taskId || "cortex_" + randomUUID(),
         },
         output,
       ),

@@ -7,8 +7,8 @@ const root = await realpath(await mkdtemp(join(tmpdir(), "gateway-local-opencode
 const reports: any[] = [];
 try {
   for (const model of process.env.GATEWAY_CHECK_MODELS?.split(",") ?? [
-    "local-gateway/deepseek-4.1-flash",
-    "local-gateway/DeepSeek-V4-Pro",
+    "cortex/deepseek-4.1-flash",
+    "cortex/DeepSeek-V4-Pro",
   ]) {
     const cwd = join(root, model.split("/").at(-1)!);
     await mkdir(cwd);

@@ -764,7 +764,7 @@
             </div>
             <div class="info section-gap">
               配置中的 apiKey 是环境变量引用。请设置
-              <code>LOCAL_AI_GATEWAY_KEY</code>，或将该值替换为<a href="#keys"
+              <code>CORTEX_API_KEY</code>，或将该值替换为<a href="#keys"
                 >调用密钥</a
               >。
             </div>
@@ -3107,17 +3107,17 @@
           $schema: "https://opencode.ai/config.json",
           ...(alias
             ? {
-                model: "local-gateway/" + alias,
-                small_model: "local-gateway/" + alias,
+                model: "cortex/" + alias,
+                small_model: "cortex/" + alias,
               }
             : {}),
           provider: {
-            "local-gateway": {
+            cortex: {
               npm: "@ai-sdk/openai-compatible",
               name: "Cortex",
               options: {
                 baseURL: $("clientURL").value || connection?.localURL || "",
-                apiKey: "{env:LOCAL_AI_GATEWAY_KEY}",
+                apiKey: "{env:CORTEX_API_KEY}",
                 timeout: 720000,
                 headerTimeout: 720000,
                 includeUsage: true,

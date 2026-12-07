@@ -5,13 +5,13 @@ const load = async () =>
   (
     await import(
       new URL(
-        "../integrations/opencode-v1/aether-workloads.ts",
+        "../integrations/opencode/cortex-workloads.ts",
         import.meta.url,
       ).href
     )
   ).default;
 const input = (agent = "build") => ({
-  model: { providerID: "local-gateway" },
+  model: { providerID: "cortex" },
   agent,
   sessionID: "ses_fixture",
   message: { id: "msg_fixture", agent: "build" },

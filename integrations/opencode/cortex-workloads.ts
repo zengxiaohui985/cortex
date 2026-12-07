@@ -11,11 +11,12 @@ const validID = (value: unknown): value is string =>
   /^[A-Za-z0-9]/.test(value) &&
   !/[^A-Za-z0-9_.:/-]/.test(value);
 
-/** V1 execution metadata only; the gateway decides scheduling priority. */
-export default async function AetherWorkloads() {
+/** Optional OpenCode plugin: forwards opaque session/turn/workload hints to Cortex. */
+export default async function CortexWorkloads() {
   return {
     "chat.headers": async (input: HeaderInput, output: HeaderOutput) => {
-      if (input.model?.providerID !== "local-gateway") return;
+      const providerID = input.model?.providerID;
+      if (providerID !== "cortex" && providerID !== "local-gateway") return;
       const headers = output.headers;
       for (const name of Object.keys(headers)) {
         if (ownedHeaders.has(name.toLowerCase())) delete headers[name];
@@ -31,6 +32,7 @@ export default async function AetherWorkloads() {
     },
   };
 }
+
 type HeaderInput = {
   model?: { providerID?: unknown };
   agent?: unknown;

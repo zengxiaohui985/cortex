@@ -79,7 +79,7 @@ try {
       };
       const config = {
         provider: {
-          "local-gateway": {
+          "cortex": {
             name: "Aether",
             npm: "@ai-sdk/openai-compatible",
             options: {
@@ -89,8 +89,8 @@ try {
             models: { "deepseek-4.1-flash": model },
           },
         },
-        model: "local-gateway/deepseek-4.1-flash",
-        small_model: "local-gateway/deepseek-4.1-flash",
+        model: "cortex/deepseek-4.1-flash",
+        small_model: "cortex/deepseek-4.1-flash",
         plugin: [],
         permission: { "*": "deny" },
       };

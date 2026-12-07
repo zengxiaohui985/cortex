@@ -236,7 +236,7 @@ test("preflight failure leaves tool results pending and provides a traceable rec
     const error = await failed.json();
     assert.equal(failed.status, 422);
     assert.equal(error.error.recovery.action, "sign_in");
-    assert.equal(failed.headers.get("x-aether-request-id"), error.request_id);
+    assert.equal(failed.headers.get("x-cortex-request-id"), error.request_id);
     assert.equal(calls, 1);
     loggedIn = true;
     now += 2001;

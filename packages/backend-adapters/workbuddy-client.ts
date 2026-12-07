@@ -470,7 +470,7 @@ export async function disposeWorkBuddyRuntimes() {
   await Promise.allSettled([...ownedRuntimes].map((runtime) => runtime.stop()));
 }
 export class WorkBuddyRuntime {
-  readonly sessionId = "aether-" + randomUUID();
+  readonly sessionId = "cortex-" + randomUUID();
   readonly password = randomBytes(32).toString("base64url");
   endpoint!: WorkBuddyEndpoint;
   cwd = "";
@@ -491,7 +491,7 @@ export class WorkBuddyRuntime {
       runtime.endpoint = await discoverWorkBuddyForExecution();
       runtime.cwd = await realpath(
         await mkdtemp(
-          join(tmpdir(), independent ? "cortex-wb-init-" : "aether-workbuddy-"),
+          join(tmpdir(), independent ? "cortex-wb-init-" : "cortex-workbuddy-"),
         ),
       );
       if (!independent) {

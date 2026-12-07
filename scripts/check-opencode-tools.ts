@@ -75,7 +75,7 @@ try {
   await writeFile(join(cwd, "nonce.txt"), "OWNED_FIXTURE");
   const config = {
     provider: {
-      "local-gateway": {
+      "cortex": {
         npm: "@ai-sdk/openai-compatible",
         options: {
           baseURL: `http://127.0.0.1:${(server.address() as any).port}/v1`,
@@ -93,8 +93,8 @@ try {
         },
       },
     },
-    model: "local-gateway/public",
-    small_model: "local-gateway/public",
+    model: "cortex/public",
+    small_model: "cortex/public",
     permission: {
       "*": "deny",
       read: { "*": "deny", [join(cwd, "nonce.txt")]: "allow" },
@@ -122,7 +122,7 @@ try {
       "json",
       "--thinking",
       "--model",
-      "local-gateway/public",
+      "cortex/public",
       "--variant",
       "high",
       "--dir",

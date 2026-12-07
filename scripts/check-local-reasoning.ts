@@ -8,12 +8,12 @@ const cwd = await realpath(
 const reports: any[] = [];
 const cases = [
   {
-    model: "local-gateway/deepseek-4.1-flash",
+    model: "cortex/deepseek-4.1-flash",
     prompt:
       "A token starts at 0. In exactly 18 moves, each move adds 2 or subtracts 1. Count the sequences ending at 9 that never go below 0. Return the integer and a brief result explanation. Do not use tools.",
   },
   {
-    model: "local-gateway/DeepSeek-V4-Pro",
+    model: "cortex/DeepSeek-V4-Pro",
     prompt:
       "Five people Ada, Bob, Cai, Dan and Emma sit left to right. Ada is somewhere left of Bob. Cai is immediately right of Dan. Emma is not at either end. Bob is at an end. Dan is left of Emma. Give one seating order and a brief justification. Do not use tools.",
   },

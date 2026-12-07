@@ -862,7 +862,7 @@ export class CodexAdapter {
     }
     const cwd =
       matchedThread?.cwd ??
-      (await mkdtemp(join(tmpdir(), "local-ai-gateway-codex-")));
+      (await mkdtemp(join(tmpdir(), "cortex-codex-")));
     let turnPrompt = prompt;
     let turnImages = prepared.images;
     if (matchedThread) {

@@ -142,7 +142,7 @@ npm run key -- inference   # 查看默认推理 API Key
 
 - [使用与配置指南](docs/usage.md)
 - [后端接入准则](docs/backend-integration.md)
-- [OpenCode 客户端兼容说明](integrations/opencode-v2/README.md)
+- [OpenCode 接入说明](integrations/opencode/README.md)
 - [Cortex v2 健壮性加固、性能优化与架构演进报告](docs/cortex-v2-hardening-and-refactor-2026-12-06.md)
 
 本地开发验证：

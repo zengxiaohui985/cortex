@@ -93,6 +93,7 @@ for (const mode of ["recover", "fails_twice", "no_budget"] as const)
       {
         port: 18870,
         experimentalToolProtocol: true,
+        streamToolReasoning: false,
         aliases: {
           public: {
             enabled: true,

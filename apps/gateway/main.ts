@@ -300,7 +300,7 @@ export function createGateway(
         throw new BackendError("invalid_request", "Malformed request URL");
       }
       if (url.pathname.startsWith("/v1/"))
-        res.setHeader("x-aether-request-id", id);
+        res.setHeader("x-cortex-request-id", id);
       if (req.method === "GET" && url.pathname === "/healthz")
         return json(res, 200, { status: "ok", version: "0.5.2" });
       if (
@@ -422,7 +422,7 @@ export function createGateway(
             .map(([name, r]: any) => ({
               id: name,
               object: "model",
-              owned_by: "local-gateway",
+              owned_by: "cortex",
               capabilities: {
                 text: true,
                 image_input:

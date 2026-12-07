@@ -96,9 +96,6 @@
       <header class="topbar">
         <div>
           <h1 id="pageTitle">概览</h1>
-          <p id="pageDescription" class="muted">
-            查看服务状态、模型用量和最近的请求。
-          </p>
         </div>
         <div class="top-actions">
           <span class="badge good" id="connectionState">本机管理</span
@@ -120,7 +117,6 @@
               请求次数（今天）
             </div>
             <div class="stat-value" id="total">—</div>
-            <small>已保存的请求记录（最长 30 天）</small>
           </div>
           <div class="stat">
             <div class="stat-label">成功率（不含取消）</div>
@@ -130,7 +126,6 @@
           <div class="stat">
             <div class="stat-label">平均请求耗时</div>
             <div class="stat-value" id="average">—</div>
-            <small>包含排队和等待模型的时间</small>
           </div>
           <div class="stat">
             <div class="stat-label">缓存命中占比</div>
@@ -148,12 +143,7 @@
         </section>
         <section class="panel section-gap" aria-labelledby="usageTitle">
           <div class="panel-head">
-            <div>
-              <h2 id="usageTitle">Token 用量</h2>
-              <p id="usageRangeDesc">
-                今天已记录的用量。未获取到用量的请求不按 0 计算。
-              </p>
-            </div>
+            <h2 id="usageTitle">Token 用量</h2>
             <div class="filter-pills" id="usageRangePills">
               <button
                 type="button"
@@ -177,12 +167,10 @@
             <div class="stat">
               <div class="stat-label">累计 Token 用量</div>
               <div class="stat-value" id="tokenTotal">—</div>
-              <small>输入用量 + 输出用量</small>
             </div>
             <div class="stat">
               <div class="stat-label">输入用量（Token）</div>
               <div class="stat-value" id="tokenInput">—</div>
-              <small>已包含缓存读取用量</small>
             </div>
             <div class="stat">
               <div class="stat-label">输出用量（Token）</div>
@@ -210,12 +198,6 @@
               </thead>
               <tbody id="modelUsage"></tbody>
             </table>
-          </div>
-          <div class="table-footer">
-            缓存占比 = 缓存 Token ÷ 对应输入
-            Token，仅按提供缓存数据的请求计算；“—”表示暂无数据或输入用量为
-            0。缓存已包含在输入中，思考用量已包含在输出中，不重复累加。统计最长保留
-            30 天记录，不代表账号剩余额度或账单。
           </div>
         </section>
       </section>
@@ -262,9 +244,7 @@
               </div>
             </div>
             <div class="ua-footer">
-              <div id="uaSelectionStatus">
-                悬停查看当日用量，点击任意日期可筛选下方统计
-              </div>
+              <div id="uaSelectionStatus">点击日期筛选下方明细</div>
               <div class="ua-legend" aria-label="用量颜色图例">
                 <span>少</span>
                 <span class="ua-swatch" style="background: var(--hm-0)"></span>
@@ -304,7 +284,7 @@
           <div class="panel-head">
             <div>
               <h2>模型列表</h2>
-              <p>在客户端中使用调用名称，由所选后端调用对应模型。</p>
+              <p>统一管理对外模型别名与多后端路由策略。</p>
             </div>
             <div class="row">
               <div class="filter-pills" id="routeBackendFilters">
@@ -415,7 +395,7 @@
           <div class="panel-head">
             <div>
               <h2>调用记录</h2>
-              <p>最近 100 条。对话、图片、工具结果和凭据不进入日志。</p>
+              <p>仅记录最近 100 条元数据，不保存对话内容与凭据。</p>
             </div>
             <div class="row">
               <select id="requestBackend" aria-label="按客户端筛选">
@@ -513,9 +493,7 @@
                 保存时间
               </button>
             </div>
-            <p class="muted checkin-settings-note">
-              北京时间 · 下方开关切换即自动保存；设备休眠或关机恢复后自动补查当天状态。
-            </p>
+            <p class="muted checkin-settings-note">北京时间 · 开关即时生效</p>
           </form>
         </section>
         <div id="checkinCards" class="checkin-grid" aria-live="polite"></div>
@@ -523,10 +501,7 @@
           <div class="panel-head">
             <div>
               <h2>领取记录</h2>
-              <p>
-                最近 100 条记录；已在官方客户端领取的不计入 Cortex
-                领取积分，结果待确认时不会重复提交。
-              </p>
+              <p>最近 100 条</p>
             </div>
           </div>
           <div class="table-wrap">
@@ -552,7 +527,7 @@
           <div class="panel-head">
             <div>
               <h2>调用密钥</h2>
-              <p>为不同设备或使用者分配独立密钥，单独管理各自的访问。</p>
+              <p>按设备或客户端分配独立调用密钥。</p>
             </div>
             <button id="createKey" class="primary" type="button">
               + 创建密钥
@@ -598,9 +573,7 @@
           <div class="panel-head">
             <div>
               <h2>客户端</h2>
-              <p>
-                自动定位本机已安装的桌面端与 CLI 客户端，也可手动指定路径覆盖。
-              </p>
+              <p>自动发现本机客户端，支持手动指定路径。</p>
             </div>
             <div class="row">
               <span class="badge" id="clientsPlatformBadge">—</span>
@@ -616,8 +589,7 @@
             <div>
               <h2>服务商</h2>
               <p>
-                接入 DeepSeek、OpenRouter、硅基流动、Ollama、vLLM 等 OpenAI
-                兼容接口；密钥仅写入本机 <code>.env</code>。
+                接入任意 OpenAI 兼容接口，密钥仅存本机 <code>.env</code>。
               </p>
             </div>
             <button id="addProvider" type="button" class="primary">
@@ -646,10 +618,7 @@
           <div class="panel-head">
             <div>
               <h2>连接信息</h2>
-              <p>
-                本机与局域网 API
-                入口地址；所有外部客户端调用均需携带独立的调用密钥。
-              </p>
+              <p>本机与局域网 API 入口地址，外部调用需携带调用密钥。</p>
             </div>
             <a href="#keys">前往密钥管理</a>
           </div>
@@ -677,10 +646,7 @@
             <div class="panel-head">
               <div>
                 <h2>Agent 配置生成</h2>
-                <p>
-                  选择使用的客户端生成接入配置；OpenCode 请将 provider
-                  部分合并到现有配置，不要覆盖其他 provider 或插件。
-                </p>
+                <p>选择客户端生成配置模板。</p>
               </div>
             </div>
             <div class="agent-tabs" id="agentTabs">
@@ -689,22 +655,22 @@
                 class="filter-pill active"
                 data-agent="opencode"
               >
-                OpenCode 1.x
+                OpenCode
               </button>
               <button type="button" class="filter-pill" data-agent="generic">
-                ZCode / 通用 OpenAI 客户端
+                通用 OpenAI 客户端
               </button>
             </div>
             <div id="opencodeGuidePane">
               <div class="guide-controls">
                 <div class="field wide">
-                  <label for="clientURL">Windows 可访问的 API 地址</label
+                  <label for="clientURL">API 地址</label
                   ><input
                     id="clientURL"
                     type="url"
-                    placeholder="http://Mac局域网地址:18870/v1"
+                    placeholder="http://127.0.0.1:18870/v1"
                   /><small id="clientURLHint"
-                    >Mac 的 127.0.0.1 不能用作 Windows 的地址。</small
+                    >同机使用 127.0.0.1，跨设备填写上方局域网地址。</small
                   >
                 </div>
                 <div class="field">
@@ -740,46 +706,24 @@
           </section>
           <section class="panel">
             <div class="panel-head">
-              <div>
-                <h2>思考强度如何生效</h2>
-                <p>思考强度和是否显示摘要可分别设置。</p>
-              </div>
+              <h2>接入要点</h2>
             </div>
             <ol class="help-list">
               <li>
-                <strong>请求优先：</strong>OpenCode 的
-                <code>reasoningEffort</code> 覆盖模型管理中的默认思考强度。
+                <strong>调用密钥：</strong>设置环境变量
+                <code>CORTEX_API_KEY</code>，或直接替换为<a href="#keys"
+                  >密钥管理</a
+                >中的密钥。
               </li>
               <li>
-                <strong>未设置：</strong
-                >先使用模型管理中的默认设置；未设置时，使用对应接入客户端的默认设置。
+                <strong>OpenCode 合并：</strong>将生成的
+                <code>provider.cortex</code> 合并到现有配置，无需安装额外插件。
               </li>
               <li>
-                <strong>切换档位：</strong>配置里的
-                <code>variants</code> 可用于同一模型切换强度。CLI 示例：<code
-                  >opencode run --variant high</code
-                >。
-              </li>
-              <li>
-                <strong>Gemini：</strong>通过选择 High / Low
-                等不同模型切换强度，不支持 Codex 的思考强度选项。
-              </li>
-              <li>
-                <strong>摘要：</strong
-                >只有模型提供摘要时才显示；关闭显示不等于关闭模型思考。
+                <strong>思考强度：</strong>优先使用客户端请求参数（如
+                <code>reasoningEffort</code>），未指定时使用模型管理中的默认配置。
               </li>
             </ol>
-            <div class="info section-gap">
-              已在本机 OpenCode 1.18.31
-              验证“中等”和“高”两种思考强度设置。Windows
-              上的效果以实际版本和插件为准。
-            </div>
-            <div class="info section-gap">
-              配置中的 apiKey 是环境变量引用。请设置
-              <code>CORTEX_API_KEY</code>，或将该值替换为<a href="#keys"
-                >调用密钥</a
-              >。
-            </div>
           </section>
         </div>
       </section>
@@ -1488,7 +1432,8 @@
           else el.removeAttribute("aria-current");
         });
         $("pageTitle").textContent = descriptions[view][0];
-        $("pageDescription").textContent = descriptions[view][1];
+        if ($("pageDescription"))
+          $("pageDescription").textContent = descriptions[view][1];
         if (view !== "keys") hideKey();
         if (view === "mappings" || view === "connect")
           loadCatalog().catch((e) => notice(e.message, true));
@@ -3042,8 +2987,8 @@
         if (!$("clientURL").value)
           $("clientURL").value = connection.lanURLs[0] || connection.localURL;
         $("clientURLHint").textContent = connection.lanURLs.length
-          ? "已填入 Mac 当前局域网地址；跨网段或 VPN 可手动修改。"
-          : "当前只有本机地址；Windows 连接前需要局域网监听。";
+          ? "已填入当前局域网地址；同机可改用 127.0.0.1。"
+          : "当前为本机地址；跨设备访问需开启局域网监听。";
       }
       function renderGuide() {
         if (!snapshot) return;

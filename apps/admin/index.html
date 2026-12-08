@@ -1279,20 +1279,25 @@
           $("checkinClaimAll").disabled = availableList.length === 0;
           $("checkinClaimAll").textContent = availableList.length
             ? `一键全部签到 (${availableList.length})`
-            : "今日已全部签到";
+            : completed === data.platforms.length && data.platforms.length > 0
+              ? "今日已全部签到"
+              : "暂无可签到项";
         }
         $("checkinSummary").textContent =
           `今日已签到 ${completed} / ${data.platforms.length} 个平台 · 每天 ${data.settings.time}（北京时间）自动检查`;
         for (const p of data.platforms) {
+          const needsAuth = p.status === "authorization_required";
           const card = text("article", "", "panel checkin-card");
           const head = text("div", "", "checkin-card-head");
-          head.append(
-            text("h3", p.name),
-            badge(
-              checkinLabels[p.status] || "尚未查询",
-              checkinBadgeKind(p.status),
-            ),
-          );
+          head.append(text("h3", p.name));
+          if (!needsAuth) {
+            head.append(
+              badge(
+                checkinLabels[p.status] || "尚未查询",
+                checkinBadgeKind(p.status),
+              ),
+            );
+          }
           card.append(head);
 
           const kv = document.createElement("dl");
@@ -1319,7 +1324,13 @@
           }
           card.append(kv);
 
-          const msg = text("p", p.message || "", "muted checkin-card-msg");
+          const msg = text(
+            "p",
+            needsAuth
+              ? "点击「一键授权」允许本机读取该平台的签到状态"
+              : p.message || "",
+            "muted checkin-card-msg",
+          );
           card.append(msg);
 
           const foot = text("div", "", "checkin-card-foot");
@@ -1356,17 +1367,41 @@
 
           const button = text(
             "button",
-            p.status === "claimed"
-              ? "今日已签到"
-              : p.status === "pending"
-                ? "待确认"
-                : "立即签到",
-            p.status === "available" ? "primary small" : "small",
+            needsAuth
+              ? "一键授权"
+              : p.status === "claimed"
+                ? "今日已签到"
+                : p.status === "pending"
+                  ? "待确认"
+                  : "立即签到",
+            needsAuth || p.status === "available" ? "primary small" : "small",
           );
           button.type = "button";
-          button.disabled = p.status !== "available";
+          button.disabled = !needsAuth && p.status !== "available";
           button.onclick = () =>
             busy(button, async () => {
+              if (needsAuth) {
+                button.textContent = "授权中…";
+                checkinReport = await api(
+                  "checkins/" + p.backend + "/authorize",
+                  {
+                    method: "POST",
+                    body: JSON.stringify({ confirm: true }),
+                  },
+                );
+                renderCheckins();
+                const result = checkinReport.platforms.find(
+                  (x) => x.backend === p.backend,
+                );
+                notice(
+                  p.name +
+                    " 已完成授权：" +
+                    (checkinLabels[result?.status] || "已刷新"),
+                  result?.status === "unavailable" ||
+                    result?.status === "not_logged_in",
+                );
+                return;
+              }
               button.textContent = "签到中…";
               checkinReport = await api("checkins/" + p.backend + "/claim", {
                 method: "POST",

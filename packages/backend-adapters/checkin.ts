@@ -10,6 +10,7 @@ import type {
   CheckinSnapshot,
 } from "../core/checkin.ts";
 import { miniMaxEnvironment } from "./minimax-client.ts";
+import { workBuddyBootstrapEnabled } from "./workbuddy-bootstrap.ts";
 import { WorkBuddyRuntime } from "./workbuddy-client.ts";
 function helper(
   file: string,
@@ -67,7 +68,13 @@ async function minimax(action: string, ctx: CheckinContext) {
   }
 }
 async function workbuddy(action: string, ctx: CheckinContext) {
-  const runtime = await WorkBuddyRuntime.open(ctx.signal, true);
+  let runtime: WorkBuddyRuntime;
+  try {
+    runtime = await WorkBuddyRuntime.open(ctx.signal, true);
+  } catch (error) {
+    if (!workBuddyBootstrapEnabled()) return unauthorized("workbuddy");
+    throw error;
+  }
   try {
     return await runtime.accountCheckin(
       action as "status" | "claim",

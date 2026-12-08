@@ -114,6 +114,34 @@ export async function handleAdminApi(
       });
     }
   }
+  const checkinAuthMatch = path.match(
+    /^\/admin\/api\/checkins\/([a-z-]+)\/authorize$/,
+  );
+  if (checkinAuthMatch && method === "POST") {
+    const input = await body(req);
+    if (input?.confirm !== true)
+      return json(res, 400, {
+        error: {
+          code: "checkin_confirmation_required",
+          message: "请点击按钮确认授权此平台的签到访问。",
+        },
+      });
+    const envMap: Record<string, string> = {
+      "trae-client": "CORTEX_TRAE_CHECKIN",
+      "workbuddy-client": "CORTEX_WORKBUDDY_BOOTSTRAP_CONSENT",
+    };
+    const envVar = envMap[checkinAuthMatch[1]];
+    if (!envVar)
+      return json(res, 404, {
+        error: {
+          code: "checkin_backend_unknown",
+          message: "该平台无需额外授权或不支持。",
+        },
+      });
+    await upsertEnvVar(envVar, "1");
+    process.env[envVar] = "1";
+    return json(res, 200, await checkins.report(true));
+  }
   const checkinMatch = path.match(/^\/admin\/api\/checkins\/([a-z-]+)\/claim$/);
   if (checkinMatch && method === "POST") {
     const input = await body(req);

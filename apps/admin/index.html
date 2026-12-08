@@ -187,6 +187,7 @@
               <thead>
                 <tr>
                   <th>调用名称 / 调用模型</th>
+                  <th>客户端</th>
                   <th>输入</th>
                   <th>输出</th>
                   <th>累计 Token</th>
@@ -1629,13 +1630,20 @@
         table.replaceChildren();
         for (const usage of stats.usageByModel || []) {
           const row = document.createElement("tr"),
-            model = document.createElement("td");
+            model = document.createElement("td"),
+            client = document.createElement("td");
           model.append(
             text("code", usage.alias),
-            text("small", usage.model || usage.backend),
+            text("small", usage.model || usage.backend || "—"),
+          );
+          client.append(
+            usage.backend
+              ? badge(backendLabel(usage.backend))
+              : text("span", "—", "muted"),
           );
           row.append(
             model,
+            client,
             text("td", tokens(usage.input_tokens)),
             text("td", tokens(usage.output_tokens)),
             text("td", tokens(usage.total_tokens)),
@@ -1647,7 +1655,7 @@
         if (!table.children.length) {
           const row = document.createElement("tr"),
             cell = text("td", "暂无调用记录", "empty");
-          cell.colSpan = 6;
+          cell.colSpan = 7;
           row.append(cell);
           table.append(row);
         }

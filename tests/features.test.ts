@@ -613,7 +613,13 @@ test("plain text framing streams split delimiters and Unicode without leaking co
     content,
     toolCalls: [],
   });
-  assert.throws(() => p.parse(p.textOpen + content));
+  assert.deepEqual(p.parse(p.textOpen + content), {
+    content,
+    toolCalls: [],
+  });
+  assert.throws(() =>
+    p.parse(p.textOpen + content + '<gateway_result_deadbeef>{"calls":[]}'),
+  );
   const other = toolProtocol(compileTools([tool]))!;
   assert.equal(p.prefixInstruction, other.prefixInstruction);
   assert.notEqual(p.instruction, other.instruction);
@@ -706,7 +712,10 @@ test("malformed completion after partial tool-protocol text aborts SSE without D
           .content.match(/<gateway_text_[a-f0-9]+>/)![0];
         options.onDelta(open + "partial");
         await new Promise((r) => setTimeout(r, 20));
-        return { content: open + "partial", usage: null };
+        return {
+          content: open + 'partial<gateway_result_deadbeef>{"calls":[]}',
+          usage: null,
+        };
       },
     },
   );

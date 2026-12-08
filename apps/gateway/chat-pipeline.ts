@@ -760,6 +760,18 @@ export async function handleChatCompletions(
                   if (
                     emitted &&
                     protocol &&
+                    !parsed.toolCalls.length &&
+                    textStream &&
+                    parsed.content.startsWith(textStream.emitted) &&
+                    parsed.content.length > textStream.emitted.length
+                  ) {
+                    textStream.output(
+                      parsed.content.slice(textStream.emitted.length),
+                    );
+                  }
+                  if (
+                    emitted &&
+                    protocol &&
                     (parsed.toolCalls.length ||
                       textStream?.emitted !== parsed.content)
                   )

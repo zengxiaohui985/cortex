@@ -735,16 +735,38 @@ export function toolProtocol(
       new DelimitedTextStream(textOpen, textClose, emit),
     parse(output: string) {
       const value = output.trim();
+      const nativeToolTagPattern =
+        /(?:<\/?tool_call>|<\/?arg_(?:key|value)>|<\/?function_call>|<minimax:tool_call>|<invoke\s+name=|\[TOOL_CALLS\]|<\|(?:tool_calls?_section_begin|tool_call_begin|python_tag)\|>|<｜tool▁calls?▁begin｜>)/i;
       if (value.startsWith(textOpen)) {
         const closeIdx = value.indexOf(textClose, textOpen.length);
-        if (choice !== "auto" || closeIdx === -1)
+        if (choice !== "auto")
           fail(
             "invalid_tool_response",
             "Invalid plain text response framing",
             "text_frame_invalid",
           );
-        const nativeToolTagPattern =
-          /(?:<\/?tool_call>|<\/?arg_(?:key|value)>|<\/?function_call>|<minimax:tool_call>|<invoke\s+name=|\[TOOL_CALLS\]|<\|(?:tool_calls?_section_begin|tool_call_begin|python_tag)\|>|<｜tool▁calls?▁begin｜>)/i;
+        if (closeIdx === -1) {
+          const rawInner = output
+            .trimStart()
+            .slice(textOpen.length)
+            .replace(/<\/gateway_text(?:_[a-f0-9]+)?>\s*$/i, "");
+          if (
+            !rawInner.trim() ||
+            /gateway_(?:text|result)_[a-f0-9]{8,}/i.test(rawInner) ||
+            /<\/?gateway_(?:text|result)_/i.test(rawInner) ||
+            (nativeToolTagPattern.test(rawInner) &&
+              /"(?:calls|tool_calls|name|arguments)"\s*:/.test(rawInner))
+          )
+            fail(
+              "invalid_tool_response",
+              "Invalid plain text response framing",
+              "text_frame_invalid",
+            );
+          return {
+            content: rawInner,
+            toolCalls: [],
+          };
+        }
         const inner = value.slice(textOpen.length, closeIdx);
         const trailing = value.slice(closeIdx + textClose.length).trim();
         if (

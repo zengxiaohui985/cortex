@@ -1302,13 +1302,14 @@ for (const mode of [
           assert.equal((await replay.json()).error.reason, "already_consumed");
           assert.equal(calls, 4);
         } else {
-          assert.equal(restored.state, "interrupted");
+          assert.equal(restored.state, "pending");
+          const modified = structuredClone(history);
+          modified.at(-1).content = "CHANGED_RESULT";
+          const changed = await post({ messages: modified, tools: [tool] });
+          assert.equal((await changed.json()).error.reason, "results_changed");
           const retry = await post({ messages: history, tools: [tool] });
-          assert.equal(
-            (await retry.json()).error.reason,
-            "dispatch_interrupted",
-          );
-          assert.equal(calls, 2);
+          assert.equal(retry.status, 200);
+          assert.equal(calls, 3);
         }
       },
       {

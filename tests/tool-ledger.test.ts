@@ -47,7 +47,7 @@ test("tool rounds survive restart, persist only hashes and IDs, and stay single-
     await rm(root, { recursive: true, force: true });
   }
 });
-test("interrupted backend dispatch is not replayed after restart", async () => {
+test("interrupted backend dispatch recovers to pending after restart for identical results", async () => {
   const root = await mkdtemp(join(tmpdir(), "ledger-interrupt-"));
   const path = join(root, "requests.sqlite");
   try {
@@ -58,10 +58,17 @@ test("interrupted backend dispatch is not replayed after restart", async () => {
     store.close();
     store = new RequestStore(path);
     ledger = new ToolLedger(store.db);
+    // Modified results must still be rejected
+    const modified = structuredClone(history);
+    (modified.at(-1) as any).content = "TAMPERED";
     assert.throws(
-      () => ledger.consume("scope", "defs", history),
-      (e: any) => e.reason === "dispatch_interrupted",
+      () => ledger.consume("scope", "defs", modified),
+      (e: any) => e.reason === "results_changed",
     );
+    // Identical results recover cleanly
+    const round = ledger.consume("scope", "defs", history);
+    assert.ok(round);
+    ledger.finish(round);
     store.close();
   } finally {
     await rm(root, { recursive: true, force: true });

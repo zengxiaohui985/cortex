@@ -22,8 +22,14 @@ export class ToolLedger {
         .prepare("SELECT id,metadata FROM tool_rounds WHERE expires > ?")
         .all(Date.now())) {
         const round = JSON.parse(String(row.metadata));
-        // An interrupted dispatch may have reached the backend. Never resend it automatically.
-        if (round.state === "consuming") round.state = "interrupted";
+        // An interrupted/restarted dispatch never finished for the client; allow
+        // retrying the exact same tool results (round.results still guards tampering).
+        if (round.state === "consuming" || round.state === "interrupted") {
+          round.state = "pending";
+          db.prepare(
+            "INSERT OR REPLACE INTO tool_rounds (id,metadata,expires) VALUES (?,?,?)",
+          ).run(String(row.id), JSON.stringify(round), round.expires);
+        }
         this.rounds.set(String(row.id), round);
         for (const call of round.calls) this.calls.set(call.id, String(row.id));
       }
@@ -164,7 +170,7 @@ export class ToolLedger {
   }
   interrupt(id: string | null) {
     if (id && this.rounds.get(id)?.state === "consuming") {
-      this.rounds.get(id).state = "interrupted";
+      this.rounds.get(id).state = "pending";
       this.persist(id);
     }
   }

@@ -961,10 +961,33 @@ export class CodexAdapter {
       deadline = new GenerationDeadline(undefined, codexGenerationTimeouts);
       const timer = setInterval(() => {
         try {
-          options.onInputStats?.({
-            ...deadline!.diagnostics(),
-            ...native.diagnostics(),
-          });
+          const d = deadline!.diagnostics();
+          const n = native.diagnostics();
+          options.onInputStats?.({ ...d, ...n });
+          if (
+            d.model_progress_events === 0 &&
+            n.codex_native_last_http_status === 429 &&
+            n.codex_native_last_error_age_ms >= 20_000
+          ) {
+            throw new BackendError(
+              "rate_limited",
+              "Codex 上游触发 HTTP 429 限流且持续无进展，已提前中止等待。",
+              "codex_rate_limited",
+              { retryable: true, diagnostics: { ...d, ...n } },
+            );
+          }
+          if (
+            d.model_progress_events === 0 &&
+            n.codex_native_retry_events >= 3 &&
+            n.codex_native_last_event_age_ms >= 45_000
+          ) {
+            throw new BackendError(
+              "upstream_timeout",
+              "Codex 上游流连接反复断开且持续无进展，已提前中止等待。",
+              "codex_repeated_disconnect",
+              { retryable: true, diagnostics: { ...d, ...n } },
+            );
+          }
           deadline!.check("Codex");
         } catch (error) {
           if (error instanceof BackendError)

@@ -1327,7 +1327,7 @@
           const msg = text(
             "p",
             needsAuth
-              ? "点击「一键授权」允许本机读取该平台的签到状态"
+              ? "请前往「渠道管理 → 本地客户端」完成授权"
               : p.message || "",
             "muted checkin-card-msg",
           );
@@ -1368,7 +1368,7 @@
           const button = text(
             "button",
             needsAuth
-              ? "一键授权"
+              ? "前往授权"
               : p.status === "claimed"
                 ? "今日已签到"
                 : p.status === "pending"
@@ -1378,30 +1378,12 @@
           );
           button.type = "button";
           button.disabled = !needsAuth && p.status !== "available";
-          button.onclick = () =>
+          button.onclick = () => {
+            if (needsAuth) {
+              location.hash = "#clients";
+              return;
+            }
             busy(button, async () => {
-              if (needsAuth) {
-                button.textContent = "授权中…";
-                checkinReport = await api(
-                  "checkins/" + p.backend + "/authorize",
-                  {
-                    method: "POST",
-                    body: JSON.stringify({ confirm: true }),
-                  },
-                );
-                renderCheckins();
-                const result = checkinReport.platforms.find(
-                  (x) => x.backend === p.backend,
-                );
-                notice(
-                  p.name +
-                    " 已完成授权：" +
-                    (checkinLabels[result?.status] || "已刷新"),
-                  result?.status === "unavailable" ||
-                    result?.status === "not_logged_in",
-                );
-                return;
-              }
               button.textContent = "签到中…";
               checkinReport = await api("checkins/" + p.backend + "/claim", {
                 method: "POST",
@@ -1417,6 +1399,7 @@
               );
               if (result?.status === "claimed") void loadQuotas(true);
             });
+          };
 
           foot.append(label, button);
           card.append(foot);
@@ -4462,7 +4445,31 @@
         for (const item of list) {
           const card = text("div", "", "client-card");
           const head = text("div", "", "client-card-head");
-          head.append(text("h3", item.name), clientSourceBadge(item.source));
+          const headRight = text("div", "", "actions");
+          headRight.style.gap = "6px";
+          headRight.append(clientSourceBadge(item.source));
+          if (item.authRequired) {
+            if (item.authorized) {
+              headRight.append(badge("已授权", "good"));
+            } else {
+              const authBtn = text("button", "一键授权", "primary small");
+              authBtn.type = "button";
+              authBtn.onclick = () =>
+                busy(authBtn, async () => {
+                  authBtn.textContent = "授权中…";
+                  const res = await api("clients/" + item.id + "/authorize", {
+                    method: "POST",
+                    body: JSON.stringify({ confirm: true }),
+                  });
+                  clientsState = res;
+                  renderClientsPanel();
+                  await refresh();
+                  notice(`已完成 ${item.name} 授权，已立即生效。`);
+                });
+              headRight.append(authBtn);
+            }
+          }
+          head.append(text("h3", item.name), headRight);
           const pathCode = text(
             "code",
             item.path || "未发现可执行文件或桌面端路径",

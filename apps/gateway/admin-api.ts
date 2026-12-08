@@ -114,34 +114,6 @@ export async function handleAdminApi(
       });
     }
   }
-  const checkinAuthMatch = path.match(
-    /^\/admin\/api\/checkins\/([a-z-]+)\/authorize$/,
-  );
-  if (checkinAuthMatch && method === "POST") {
-    const input = await body(req);
-    if (input?.confirm !== true)
-      return json(res, 400, {
-        error: {
-          code: "checkin_confirmation_required",
-          message: "请点击按钮确认授权此平台的签到访问。",
-        },
-      });
-    const envMap: Record<string, string> = {
-      "trae-client": "CORTEX_TRAE_CHECKIN",
-      "workbuddy-client": "CORTEX_WORKBUDDY_BOOTSTRAP_CONSENT",
-    };
-    const envVar = envMap[checkinAuthMatch[1]];
-    if (!envVar)
-      return json(res, 404, {
-        error: {
-          code: "checkin_backend_unknown",
-          message: "该平台无需额外授权或不支持。",
-        },
-      });
-    await upsertEnvVar(envVar, "1");
-    process.env[envVar] = "1";
-    return json(res, 200, await checkins.report(true));
-  }
   const checkinMatch = path.match(/^\/admin\/api\/checkins\/([a-z-]+)\/claim$/);
   if (checkinMatch && method === "POST") {
     const input = await body(req);
@@ -267,12 +239,47 @@ export async function handleAdminApi(
   }
 
   // --- Clients ---
+  const CLIENT_AUTH_ENV: Record<string, string> = {
+    "trae-client": "CORTEX_TRAE_CHECKIN",
+    "workbuddy-client": "CORTEX_WORKBUDDY_BOOTSTRAP_CONSENT",
+  };
+  const clientsPayload = () => ({
+    revision: configs.revision,
+    platform: process.platform,
+    clients: locateClients(configs.value.clients ?? {}, {
+      rootDir: projectRoot,
+    }).map((c) => {
+      const envVar = CLIENT_AUTH_ENV[c.id];
+      return envVar
+        ? { ...c, authRequired: true, authorized: process.env[envVar] === "1" }
+        : c;
+    }),
+  });
+  const clientAuthMatch = path.match(/^\/admin\/api\/clients\/([a-z-]+)\/authorize$/);
+  if (clientAuthMatch && method === "POST") {
+    const input = await body(req);
+    if (input?.confirm !== true)
+      return json(res, 400, {
+        error: {
+          code: "client_authorization_confirmation_required",
+          message: "请点击按钮确认授权此客户端的本机访问。",
+        },
+      });
+    const envVar = CLIENT_AUTH_ENV[clientAuthMatch[1]];
+    if (!envVar)
+      return json(res, 404, {
+        error: {
+          code: "client_authorization_unsupported",
+          message: "该客户端无需额外授权或不支持。",
+        },
+      });
+    await upsertEnvVar(envVar, "1");
+    process.env[envVar] = "1";
+    readiness?.invalidate(clientAuthMatch[1]);
+    return json(res, 200, clientsPayload());
+  }
   if (path === "/admin/api/clients" && method === "GET") {
-    return json(res, 200, {
-      revision: configs.revision,
-      platform: process.platform,
-      clients: locateClients(configs.value.clients ?? {}, { rootDir: projectRoot }),
-    });
+    return json(res, 200, clientsPayload());
   }
   if (path === "/admin/api/clients" && method === "PUT") {
     const payload = await body(req);
@@ -298,11 +305,7 @@ export async function handleAdminApi(
       miniMaxClient.invalidate();
       readiness?.invalidate("minimax-client");
     }
-    return json(res, 200, {
-      revision: configs.revision,
-      platform: process.platform,
-      clients: locateClients(configs.value.clients ?? {}, { rootDir: projectRoot }),
-    });
+    return json(res, 200, clientsPayload());
   }
 
   // --- Providers ---

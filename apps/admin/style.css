@@ -1984,17 +1984,40 @@ button {
 .field-inline-link:hover {
   text-decoration: underline;
 }
-.route-limits-strip {
+.route-limits-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.limit-presets {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 4px;
   flex-wrap: wrap;
-  font-size: 12px;
-  color: var(--muted);
-  margin-top: 6px;
 }
-.route-limits-strip[hidden] {
-  display: none;
+.limit-preset-btn {
+  min-height: 20px;
+  height: 20px;
+  padding: 0 7px;
+  font-size: 11px;
+  font-weight: 500;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.limit-preset-btn:hover,
+.limit-preset-btn.active {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+@media (max-width: 560px) {
+  .route-limits-grid {
+    grid-template-columns: 1fr;
+  }
 }
 .route-checks-grid {
   display: flex;

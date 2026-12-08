@@ -76,6 +76,7 @@ import { phanthyModels } from "../../packages/backend-adapters/phanthy-client.ts
 import { ToolLedger, Scheduler } from "../../packages/core/runtime.ts";
 import {
   ConfigStore,
+  DEFAULT_MODEL_LIMITS,
   type ProviderConfig,
 } from "../../packages/core/config.ts";
 import { RequestStore } from "../../packages/core/store.ts";
@@ -282,11 +283,40 @@ export function createGateway(
         },
       ),
     );
+    const customLimits = Object.fromEntries(
+      Object.entries(snapshot.config.aliases).flatMap(
+        ([alias, route]: [string, any]) => {
+          if (
+            route?.limits &&
+            Number.isSafeInteger(route.limits.context) &&
+            Number.isSafeInteger(route.limits.output)
+          ) {
+            return [
+              [
+                alias,
+                {
+                  limit: {
+                    context: route.limits.context,
+                    output: route.limits.output,
+                  },
+                  publishedContext: route.limits.context,
+                  publishedSource: "",
+                  runtimeSource: "Configured in Cortex model settings",
+                  verifiedAt: "",
+                },
+              ],
+            ];
+          }
+          return [];
+        },
+      ),
+    );
     return {
       ...snapshot,
       modelLimits: {
         ...aliasModelLimits(snapshot.config.aliases),
         ...dynamicLimits,
+        ...customLimits,
       },
       resourcePolicy,
       executionPolicies,
@@ -443,26 +473,31 @@ export function createGateway(
           object: "list",
           data: Object.entries(config.aliases)
             .filter(([, r]: any) => r.enabled)
-            .map(([name, r]: any) => ({
-              id: name,
-              object: "model",
-              owned_by: "cortex",
-              capabilities: {
-                text: true,
-                image_input:
-                  !!r.capabilities?.images &&
-                  adapters[r.adapter]?.supportsImages !== false,
-                reasoning_summary:
-                  r.capabilities?.reasoning !== false &&
-                  adapters[r.adapter]?.supportsReasoningSummary !== false,
-                client_tools: !!r.capabilities?.tools,
-                tool_call_mode: r.capabilities?.tools
-                  ? adapters[r.adapter]?.toolCallMode === "native"
-                    ? "native"
-                    : "text_protocol"
-                  : "none",
-              },
-            })),
+            .map(([name, r]: any) => {
+              const lim = r.limits ?? DEFAULT_MODEL_LIMITS;
+              return {
+                id: name,
+                object: "model",
+                owned_by: "cortex",
+                context_length: lim.context,
+                max_output_tokens: lim.output,
+                capabilities: {
+                  text: true,
+                  image_input:
+                    !!r.capabilities?.images &&
+                    adapters[r.adapter]?.supportsImages !== false,
+                  reasoning_summary:
+                    r.capabilities?.reasoning !== false &&
+                    adapters[r.adapter]?.supportsReasoningSummary !== false,
+                  client_tools: !!r.capabilities?.tools,
+                  tool_call_mode: r.capabilities?.tools
+                    ? adapters[r.adapter]?.toolCallMode === "native"
+                      ? "native"
+                      : "text_protocol"
+                    : "none",
+                },
+              };
+            }),
         });
       if (req.method !== "POST" || url.pathname !== "/v1/chat/completions")
         return json(res, 404, { error: { code: "not_found" } });

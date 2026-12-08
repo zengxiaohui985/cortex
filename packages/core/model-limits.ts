@@ -38,6 +38,27 @@ export function modelLimits(
 export function aliasModelLimits(aliases: Record<string, any>) {
   return Object.fromEntries(
     Object.entries(aliases).flatMap(([alias, route]) => {
+      if (
+        route?.limits &&
+        Number.isSafeInteger(route.limits.context) &&
+        Number.isSafeInteger(route.limits.output)
+      ) {
+        return [
+          [
+            alias,
+            {
+              limit: {
+                context: route.limits.context,
+                output: route.limits.output,
+              },
+              publishedContext: route.limits.context,
+              publishedSource: "",
+              runtimeSource: "Configured in Cortex model settings",
+              verifiedAt: "",
+            },
+          ],
+        ];
+      }
       const limits = modelLimits(route.adapter, route.model);
       return limits ? [[alias, limits]] : [];
     }),

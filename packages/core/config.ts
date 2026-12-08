@@ -46,6 +46,14 @@ export type RouteStage = {
   budgetType?: BudgetType;
   budgetValue?: number;
 };
+export type AliasLimits = {
+  context: number;
+  output: number;
+};
+export const DEFAULT_MODEL_LIMITS: AliasLimits = {
+  context: 524288,
+  output: 65536,
+};
 export function isOpenAIProviderAdapter(adapter: string): boolean {
   return typeof adapter === "string" && adapter.startsWith("openai:");
 }
@@ -248,6 +256,24 @@ export function validateConfig(config: any) {
         if (r.stages[0].effort !== undefined) r.effort = r.stages[0].effort;
         else delete r.effort;
       }
+    }
+    if (r.limits !== undefined) {
+      if (
+        !r.limits ||
+        typeof r.limits !== "object" ||
+        Array.isArray(r.limits) ||
+        Object.keys(r.limits).some((k) => k !== "context" && k !== "output") ||
+        !Number.isSafeInteger(r.limits.context) ||
+        r.limits.context < 1024 ||
+        r.limits.context > 10_000_000 ||
+        !Number.isSafeInteger(r.limits.output) ||
+        r.limits.output < 0 ||
+        r.limits.output > 1_000_000
+      )
+        fail(
+          "invalid_config",
+          "Model limits require integer context (1024..10000000) and output (0..1000000)",
+        );
     }
   }
   if (

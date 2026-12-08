@@ -802,7 +802,6 @@
             />
             <datalist id="providerModelDatalist"></datalist>
           </div>
-          <div id="modelLimitsStrip" class="route-limits-strip full" hidden></div>
         </div>
         <div id="routingPoolBox" class="field full" hidden>
           <div class="field-label-row">
@@ -817,6 +816,48 @@
             </button>
           </div>
           <div id="routeStageList" class="rp-list"></div>
+        </div>
+        <div class="route-limits-grid full">
+          <div class="field">
+            <div class="field-label-row">
+              <label for="contextLimit">上下文窗口</label>
+              <div class="limit-presets">
+                <button type="button" class="limit-preset-btn" data-limit-target="contextLimit" data-limit-val="131072">128K</button>
+                <button type="button" class="limit-preset-btn" data-limit-target="contextLimit" data-limit-val="262144">256K</button>
+                <button type="button" class="limit-preset-btn" data-limit-target="contextLimit" data-limit-val="524288">512K</button>
+                <button type="button" class="limit-preset-btn" data-limit-target="contextLimit" data-limit-val="1048576">1M</button>
+              </div>
+            </div>
+            <input
+              id="contextLimit"
+              type="number"
+              min="1024"
+              max="10000000"
+              step="1024"
+              value="524288"
+              required
+            />
+          </div>
+          <div class="field">
+            <div class="field-label-row">
+              <label for="outputLimit">最大输出</label>
+              <div class="limit-presets">
+                <button type="button" class="limit-preset-btn" data-limit-target="outputLimit" data-limit-val="16384">16K</button>
+                <button type="button" class="limit-preset-btn" data-limit-target="outputLimit" data-limit-val="32768">32K</button>
+                <button type="button" class="limit-preset-btn" data-limit-target="outputLimit" data-limit-val="65536">64K</button>
+                <button type="button" class="limit-preset-btn" data-limit-target="outputLimit" data-limit-val="131072">128K</button>
+              </div>
+            </div>
+            <input
+              id="outputLimit"
+              type="number"
+              min="0"
+              max="1000000"
+              step="1024"
+              value="65536"
+              required
+            />
+          </div>
         </div>
         <div class="field full" id="effortField">
           <label for="effort">思考强度</label>
@@ -2090,17 +2131,17 @@
           const caps = text("td", "", "center-col");
           const limits = limitsForRoute(r);
           const capacity = text("td", "", "capacity-cell");
-          if (limits)
-            capacity.append(
-              text("strong", limits.limit.context.toLocaleString() + " Token"),
-              text(
-                "small",
-                limits.limit.output > 0
-                  ? "输出 " + limits.limit.output.toLocaleString()
-                  : "输出 官方未提供",
-              ),
-            );
-          else capacity.append(text("span", "待核实", "muted"));
+          const ctxEl = text("strong", formatTokenLimit(limits.limit.context));
+          ctxEl.title = limits.limit.context.toLocaleString() + " Token";
+          const outEl = text(
+            "small",
+            limits.limit.output > 0
+              ? "输出 " + formatTokenLimit(limits.limit.output)
+              : "输出 不限",
+          );
+          if (limits.limit.output > 0)
+            outEl.title = limits.limit.output.toLocaleString() + " Token";
+          capacity.append(ctxEl, outEl);
           const tags = text("div", "", "tags");
           tags.append(
             badge(r.enabled ? "已启用" : "已停用", r.enabled ? "good" : ""),
@@ -2181,15 +2222,20 @@
           tbody.append(row);
         }
       }
+      const DEFAULT_MODEL_LIMITS = { context: 524288, output: 65536 };
+      function formatTokenLimit(value) {
+        if (!Number.isFinite(value) || value <= 0) return "0";
+        if (value % 1048576 === 0) return value / 1048576 + "M";
+        if (value % 1024 === 0) return value / 1024 + "K";
+        return value.toLocaleString();
+      }
       function limitsForRoute(route) {
-        const fromCatalog = (catalog[route.adapter]?.models || []).find(
-          (m) => m.id === route.model,
-        )?.limits;
-        if (fromCatalog) return fromCatalog;
-        const matching = Object.entries(snapshot?.config.aliases || {}).find(
-          ([, r]) => r.adapter === route.adapter && r.model === route.model,
-        );
-        return matching ? snapshot.modelLimits?.[matching[0]] : null;
+        const ctx = route?.limits?.context;
+        const out = route?.limits?.output;
+        if (Number.isSafeInteger(ctx) && Number.isSafeInteger(out)) {
+          return { limit: { context: ctx, output: out } };
+        }
+        return { limit: { ...DEFAULT_MODEL_LIMITS } };
       }
       function isProviderBackend(adapter) {
         return typeof adapter === "string" && adapter.startsWith("openai:");
@@ -2200,32 +2246,13 @@
           : $("model").value;
       }
       function renderModelLimits() {
-        const strip = $("modelLimitsStrip");
-        if (!strip) return;
-        const selected = currentModelValue();
-        const limits = limitsForRoute({
-          adapter: $("backend").value,
-          model: selected,
+        const ctxVal = String($("contextLimit")?.value ?? "").trim();
+        const outVal = String($("outputLimit")?.value ?? "").trim();
+        document.querySelectorAll("[data-limit-target]").forEach((btn) => {
+          const cur =
+            btn.dataset.limitTarget === "contextLimit" ? ctxVal : outVal;
+          btn.classList.toggle("active", cur === btn.dataset.limitVal);
         });
-        if (!limits) {
-          strip.hidden = true;
-          strip.replaceChildren();
-          return;
-        }
-        strip.hidden = false;
-        const ctx = limits.limit.context.toLocaleString() + " Token";
-        const out =
-          limits.limit.output > 0
-            ? " · 输出 " + limits.limit.output.toLocaleString()
-            : "";
-        strip.replaceChildren(text("span", "上下文 " + ctx + out));
-        if (limits.publishedSource) {
-          const link = text("a", "官方规格", "field-inline-link");
-          link.href = limits.publishedSource;
-          link.target = "_blank";
-          link.rel = "noopener noreferrer";
-          strip.append(link);
-        }
       }
       function selectedModel() {
         const val = currentModelValue();
@@ -2724,6 +2751,9 @@
         $("images").checked = !!r.capabilities?.images;
         $("tools").checked = !!r.capabilities?.tools;
         $("reasoning").checked = r.capabilities?.reasoning !== false;
+        const routeLim = limitsForRoute(r).limit;
+        $("contextLimit").value = String(routeLim.context);
+        $("outputLimit").value = String(routeLim.output);
         fillModels(r.model);
         updateModelControls(r.effort || "");
         $("fallbackEnabled").checked = !!r.fallbackEnabled;
@@ -2766,6 +2796,8 @@
         $("alias").readOnly = false;
         $("editorTitle").textContent = "添加模型";
         $("resetForm").textContent = "取消";
+        $("contextLimit").value = String(DEFAULT_MODEL_LIMITS.context);
+        $("outputLimit").value = String(DEFAULT_MODEL_LIMITS.output);
         fillModels("");
         updateModelControls("");
       }
@@ -4009,6 +4041,20 @@
                 ? { budgetValue: Math.max(0, Number(st.budgetValue) || 0) }
                 : {}),
             }));
+          const contextLimit = Number($("contextLimit").value);
+          const outputLimit = Number($("outputLimit").value);
+          if (
+            !Number.isSafeInteger(contextLimit) ||
+            contextLimit < 1024 ||
+            contextLimit > 10_000_000
+          )
+            throw new Error("上下文窗口需为 1,024 ~ 10,000,000 之间的整数。");
+          if (
+            !Number.isSafeInteger(outputLimit) ||
+            outputLimit < 0 ||
+            outputLimit > 1_000_000
+          )
+            throw new Error("最大输出需为 0 ~ 1,000,000 之间的整数。");
           const route = {
             ...(editingAlias ? snapshot.config.aliases[editingAlias] : {}),
             enabled: $("enabled").checked,
@@ -4021,6 +4067,10 @@
                 ? cleanStages[0].model
                 : currentModelValue(),
             fallbackEnabled,
+            limits: {
+              context: contextLimit,
+              output: outputLimit,
+            },
             capabilities: {
               images: $("images").checked,
               tools: $("tools").checked,
@@ -4072,7 +4122,17 @@
       };
       $("routeEditorDialog").addEventListener("click", (e) => {
         if (e.target === $("routeEditorDialog")) $("routeEditorDialog").close();
+        const preset = e.target.closest("[data-limit-target]");
+        if (preset) {
+          const input = $(preset.dataset.limitTarget);
+          if (input) {
+            input.value = preset.dataset.limitVal;
+            renderModelLimits();
+          }
+        }
       });
+      $("contextLimit")?.addEventListener("input", renderModelLimits);
+      $("outputLimit")?.addEventListener("input", renderModelLimits);
       $("usageRangePills")?.addEventListener("click", async (e) => {
         const btn = e.target.closest("button[data-range]");
         if (!btn) return;

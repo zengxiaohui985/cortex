@@ -78,6 +78,7 @@ const PER_REQUEST_FAILOVER_CODES = new Set([
   "workbuddy_incomplete_response",
   "workbuddy_native_tool_blocked",
   "workbuddy_turn_failed",
+  "trae_turn_failed",
   "minimax_turn_failed",
   "minimax_native_tool_blocked",
 ]);

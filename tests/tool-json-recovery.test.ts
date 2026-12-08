@@ -214,3 +214,31 @@ for (const mode of ["recover", "fails_twice", "no_budget"] as const)
       store.close();
     }
   });
+test("mangled model-native tool_call tags with gateway_result nonce are rejected instead of leaking as plain text", () => {
+  const protocol = toolProtocol(compileTools([tool]))!;
+  const nonce = protocol.resultOpen.match(/gateway_result_([a-f0-9]+)/)![1];
+  const mangled = `好的，先看代码。<tool_call>gateway_result_${nonce}>{"text":"继续","calls":[{"name":"save","arguments":{"content":"x"}}]}</arg_value>gateway_result_${nonce}>`;
+  assert.throws(
+    () => protocol.parse(mangled),
+    (e: any) =>
+      e instanceof BackendError &&
+      e.code === "invalid_tool_response" &&
+      e.reason === "frame_mismatch",
+  );
+  const insideText = `${protocol.textOpen}${mangled}${protocol.textClose}`;
+  assert.throws(
+    () => protocol.parse(insideText),
+    (e: any) =>
+      e instanceof BackendError &&
+      e.code === "invalid_tool_response" &&
+      e.reason === "text_frame_invalid",
+  );
+  const bareNative = `先调用工具：<tool_call>{"name":"save","arguments":{"content":"x"}}</tool_call>`;
+  assert.throws(
+    () => protocol.parse(bareNative),
+    (e: any) =>
+      e instanceof BackendError &&
+      e.code === "invalid_tool_response" &&
+      e.reason === "frame_mismatch",
+  );
+});

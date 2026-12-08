@@ -877,12 +877,14 @@ export async function handleChatCompletions(
             candIdx + 1 < candidates.length &&
             fo.eligible
           ) {
-            routingPool.markCooldown(
-              cand.adapter,
-              cand.model,
-              fo.reason,
-              fo.cooldownMs,
-            );
+            if (fo.cooldownMs > 0) {
+              routingPool.markCooldown(
+                cand.adapter,
+                cand.model,
+                fo.reason,
+                fo.cooldownMs,
+              );
+            }
             routingPool.clearSession(poolSessionKey);
             requestShape.fallback_attempts =
               (requestShape.fallback_attempts ?? 0) + 1;

@@ -45,6 +45,7 @@ const FAILOVER_CODES = new Set([
   "trae_catalog_unavailable",
   "model_unavailable",
   "upstream_unavailable",
+  "upstream_timeout",
   "openai_auth_error",
   "unsupported_media",
   "unsupported_image",
@@ -66,6 +67,13 @@ export function isFailoverEligibleError(error: unknown): {
     return {
       eligible: true,
       cooldownMs: isQuota ? 30 * 60_000 : 60_000,
+      reason: error.reason || error.code,
+    };
+  }
+  if (error.code === "invalid_tool_response") {
+    return {
+      eligible: true,
+      cooldownMs: 0,
       reason: error.reason || error.code,
     };
   }

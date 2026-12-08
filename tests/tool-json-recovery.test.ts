@@ -255,3 +255,17 @@ test("mangled model-native tool_call tags with gateway_result nonce are rejected
     );
   }
 });
+test("uniquely matched nonce-authenticated envelope with leading prose or markdown fence parses cleanly", () => {
+  const protocol = toolProtocol(compileTools([tool]))!;
+  const open = protocol.resultOpen;
+  const close = open.replace("<", "</");
+  const withProse = `好的，我先保存文件。\n${open}{"text":"","calls":[{"name":"save","arguments":{"content":"ok"}}]}${close}`;
+  const parsed = protocol.parse(withProse);
+  assert.equal(parsed.content, "好的，我先保存文件。");
+  assert.equal(parsed.toolCalls.length, 1);
+  assert.equal(parsed.toolCalls[0].function.name, "save");
+  const withFence = "```xml\n" + open + '{"text":"done","calls":[{"name":"save","arguments":{"content":"ok"}}]}' + close + "\n```";
+  const parsedFence = protocol.parse(withFence);
+  assert.equal(parsedFence.content, "done");
+  assert.equal(parsedFence.toolCalls.length, 1);
+});

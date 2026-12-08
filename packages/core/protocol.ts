@@ -768,7 +768,44 @@ export function toolProtocol(
       }
       const open = `<${tag}>`,
         close = `</${tag}>`;
-      if (!value.startsWith(open) || !value.endsWith(close)) {
+      let payloadStr: string | null = null;
+      let leadingText = "";
+      if (value.startsWith(open) && value.endsWith(close)) {
+        payloadStr = value.slice(open.length, -close.length);
+      } else {
+        // If the model wrote short preamble text or markdown fence around a
+        // uniquely matched, cryptographic-nonce-authenticated envelope, unwrap
+        // the exact nonce envelope rather than discarding a valid tool call.
+        const firstOpen = value.indexOf(open);
+        const lastOpen = value.lastIndexOf(open);
+        const firstClose = firstOpen >= 0 ? value.indexOf(close, firstOpen + open.length) : -1;
+        const lastClose = value.lastIndexOf(close);
+        if (
+          firstOpen >= 0 &&
+          firstOpen === lastOpen &&
+          firstClose > firstOpen &&
+          firstClose === lastClose
+        ) {
+          const before = value
+            .slice(0, firstOpen)
+            .replace(/```(?:json|xml)?\s*$/i, "")
+            .trim();
+          const after = value
+            .slice(firstClose + close.length)
+            .trim()
+            .replace(/^```+\s*/, "")
+            .trim();
+          if (
+            !after &&
+            !/gateway_(?:text|result)_[a-f0-9]{8,}/i.test(before) &&
+            !/<\/?gateway_(?:text|result)_/i.test(before)
+          ) {
+            payloadStr = value.slice(firstOpen + open.length, firstClose);
+            leadingText = before;
+          }
+        }
+      }
+      if (payloadStr === null) {
         // Ordinary text has no execution semantics. A model may omit the optional
         // text envelope; buffer it until completion and return it as text only.
         // Never infer function calls from bare JSON, Markdown, or stale envelopes.
@@ -804,7 +841,7 @@ export function toolProtocol(
               : "frame_mismatch",
         );
       }
-      const obj = parseToolJson(value.slice(open.length, -close.length));
+      const obj = parseToolJson(payloadStr!);
       if (
         obj &&
         obj.text === undefined &&
@@ -812,6 +849,8 @@ export function toolProtocol(
         obj.calls.length
       )
         obj.text = "";
+      if (obj && typeof obj.text === "string" && !obj.text.trim() && leadingText)
+        obj.text = leadingText;
       if (
         !obj ||
         typeof obj.text !== "string" ||

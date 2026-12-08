@@ -537,6 +537,7 @@ export async function handleChatCompletions(
           model: cand.model,
           effort: cand.effort,
         };
+        correctionHint = "";
         nativeTools = adapters[selected.adapter]?.toolCallMode === "native";
         effort = supportsReasoningEffort(selected.adapter)
           ? (value.reasoning_effort ?? selected.effort)
@@ -639,7 +640,7 @@ export async function handleChatCompletions(
                             contextOpen: `<gateway_context_${digest(protocol.prefixInstruction).slice(0, 12)}>`,
                             prefixInstruction: protocol.prefixInstruction,
                             instruction: protocol.instruction,
-                            repair: requestShape.format_repairs === 1,
+                            repair: attempt > 0,
                           }
                         : undefined,
                       onUsage: (value: any) => {
@@ -812,7 +813,12 @@ export async function handleChatCompletions(
                     throw error;
                   correctionHint =
                     formatFailure && error instanceof BackendError
-                      ? toolJsonCorrectionHint(error.diagnostics)
+                      ? toolJsonCorrectionHint(error.diagnostics) ||
+                        (error.reason === "frame_mismatch" ||
+                        error.reason === "text_frame_invalid" ||
+                        error.reason === "unframed_tool_call"
+                          ? "Your previous output did not use the exact required envelope (or mixed in <tool_call>, </arg_value>, or Markdown fences). Return ONLY the exact <gateway_result_...>JSON</gateway_result_...> envelope with valid JSON and no extra XML tags or prose outside it."
+                          : "Return ONLY the exact required envelope with valid JSON structure.")
                       : "";
                   if (formatFailure) {
                     requestShape.format_repair_started_ms = elapsedMs;

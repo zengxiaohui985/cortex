@@ -1144,7 +1144,7 @@
         ],
         connect: [
           "接入说明",
-          "查看本机/局域网连接地址，生成 OpenCode、ZCode 等 Agent 接入配置。",
+          "查看本机/局域网连接地址，获取通用 OpenAI API 与主流客户端接入配置。",
         ],
       };
       let noticeTimer = null;
@@ -2873,7 +2873,7 @@
         if ($("defaultKeyHint"))
           $("defaultKeyHint").textContent =
             defaultKey?.status === "active"
-              ? "原有默认密钥继续有效，已有 OpenCode 无需修改。调用密钥用于模型 API；管理页面仍仅限本机访问。"
+              ? "原有默认密钥继续有效，已有客户端无需修改。调用密钥用于模型 API；管理页面仍仅限本机访问。"
               : "默认密钥已停用或作废，请为对应客户端分配已启用的密钥。管理页面仍仅限本机访问。";
         const query = ($("keySearch")?.value || "").trim().toLowerCase(),
           filter = $("keyStatus")?.value || "usable";
@@ -4086,7 +4086,13 @@
             delete route.stages;
           }
           if (
-            ["codex-client", "phanthy-client"].includes(route.adapter) &&
+            ([
+              "codex-client",
+              "phanthy-client",
+              "trae-client",
+              "minimax-client",
+            ].includes(route.adapter) ||
+              isProviderBackend(route.adapter)) &&
             $("effort").value
           )
             route.effort = $("effort").value;

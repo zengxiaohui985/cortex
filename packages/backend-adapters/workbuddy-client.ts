@@ -701,7 +701,7 @@ export class WorkBuddyRuntime {
           if (message.method && message.id !== undefined)
             throw new BackendError(
               "workbuddy_native_tool_blocked",
-              "WorkBuddy 请求了本机工具或权限，已中止本轮。工具应由 OpenCode 执行。",
+              "WorkBuddy 请求了本机工具或权限，已中止本轮。工具应由调用方客户端执行。",
               "workbuddy_native_tool_blocked",
             );
           if (message.id === id && !message.method) {

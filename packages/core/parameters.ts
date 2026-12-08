@@ -10,6 +10,12 @@ export const compatibilityFields = [
   "seed",
   "stop",
   "n",
+  "user",
+  "store",
+  "metadata",
+  "service_tier",
+  "prompt_cache_key",
+  "safety_identifier",
 ];
 /** Known controls can be accepted as advisory in explicit compatibility mode.
  * No tokenizer or sampling capability is fabricated: callers receive warnings.
@@ -43,6 +49,15 @@ export function negotiateParameters(
           v.length <= 4 &&
           v.every((x) => typeof x === "string"));
     else if (field === "n") valid = Number.isSafeInteger(v) && v === 1;
+    else if (
+      ["user", "service_tier", "prompt_cache_key", "safety_identifier"].includes(
+        field,
+      )
+    )
+      valid = typeof v === "string" && v.length <= 512;
+    else if (field === "store") valid = typeof v === "boolean";
+    else if (field === "metadata")
+      valid = !!v && typeof v === "object" && !Array.isArray(v);
     if (!valid)
       fail("invalid_request", `Invalid value for parameter: ${field}`);
     if (field === "n" || applied.has(field)) continue;

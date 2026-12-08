@@ -186,7 +186,7 @@ export class MiniMaxAdapter {
           if (item.type === "tool_call" || item.type === "tool_result")
             throw new BackendError(
               "unsupported_tools",
-              "MiniMax 尝试执行本地工具，已中止；工具应由 OpenCode 执行。",
+              "MiniMax 尝试执行本地工具，已中止；工具应由调用方客户端执行。",
               "minimax_native_tool_blocked",
             );
           if (!["reasoning", "agent_message"].includes(item.type))

@@ -743,10 +743,14 @@ export function toolProtocol(
             "Invalid plain text response framing",
             "text_frame_invalid",
           );
+        const nativeToolTagPattern =
+          /(?:<\/?tool_call>|<\/?arg_(?:key|value)>|<\/?function_call>|<minimax:tool_call>|<invoke\s+name=|\[TOOL_CALLS\]|<\|(?:tool_calls?_section_begin|tool_call_begin|python_tag)\|>|<｜tool▁calls?▁begin｜>)/i;
         const inner = value.slice(textOpen.length, closeIdx);
         const trailing = value.slice(closeIdx + textClose.length).trim();
         if (
           /gateway_result_[a-f0-9]{8,}/i.test(inner) ||
+          (nativeToolTagPattern.test(inner) &&
+            /"(?:calls|tool_calls|name|arguments)"\s*:/.test(inner)) ||
           (trailing &&
             (trailing.includes(`<${tag}>`) ||
               /gateway_result_[a-f0-9]{8,}/i.test(trailing) ||
@@ -784,8 +788,10 @@ export function toolProtocol(
         const hasLeakedTag =
           /gateway_(?:text|result)_[a-f0-9]{8,}/i.test(value) ||
           /<\/?gateway_(?:text|result)_/i.test(value) ||
-          (/(?:<\/?tool_call>|<\/arg_value>)/i.test(value) &&
-            /"(?:calls|tool_calls|name)"\s*:/.test(value));
+          (/(?:<\/?tool_call>|<\/?arg_(?:key|value)>|<\/?function_call>|<minimax:tool_call>|<invoke\s+name=|\[TOOL_CALLS\]|<\|(?:tool_calls?_section_begin|tool_call_begin|python_tag)\|>|<｜tool▁calls?▁begin｜>)/i.test(
+            value,
+          ) &&
+            /"(?:calls|tool_calls|name|arguments)"\s*:/.test(value));
         if (choice === "auto" && value && !looksLikeCall && !hasLeakedTag)
           return { content: value, toolCalls: [] };
         fail(

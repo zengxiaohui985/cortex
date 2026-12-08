@@ -33,13 +33,28 @@ const FAILOVER_CODES = new Set([
   "local_rpc_unavailable",
   "local_auth_unavailable",
   "workbuddy_unavailable",
+  "workbuddy_runtime_dormant",
+  "workbuddy_runtime_unavailable",
+  "workbuddy_runtime_failed",
+  "workbuddy_connection_failed",
+  "workbuddy_rpc_timeout",
+  "workbuddy_sidecar_timeout",
+  "workbuddy_model_unavailable",
   "phanthy_unavailable",
+  "phanthy_connection_failed",
+  "phanthy_catalog_unavailable",
   "codex_unavailable",
+  "codex_disconnected",
+  "codex_process_exit",
+  "codex_transport_closed",
   "antigravity_unavailable",
   "minimax_unavailable",
   "minimax_login_required",
+  "minimax_process_failed",
   "qoder_unavailable",
   "qoder_login_required",
+  "qoder_catalog_unavailable",
+  "qoder_session_closed",
   "trae_unavailable",
   "trae_disconnected",
   "trae_catalog_unavailable",
@@ -47,8 +62,24 @@ const FAILOVER_CODES = new Set([
   "upstream_unavailable",
   "upstream_timeout",
   "openai_auth_error",
+  "openai_connection_failed",
   "unsupported_media",
   "unsupported_image",
+]);
+
+/** Single-turn backend glitches: fail over this request & session without globally cooling down the backend. */
+const PER_REQUEST_FAILOVER_CODES = new Set([
+  "invalid_tool_response",
+  "qoder_empty_response",
+  "qoder_incomplete_response",
+  "qoder_native_tool_blocked",
+  "workbuddy_empty_response",
+  "workbuddy_incomplete",
+  "workbuddy_incomplete_response",
+  "workbuddy_native_tool_blocked",
+  "workbuddy_turn_failed",
+  "minimax_turn_failed",
+  "minimax_native_tool_blocked",
 ]);
 
 export function isFailoverEligibleError(error: unknown): {
@@ -70,7 +101,7 @@ export function isFailoverEligibleError(error: unknown): {
       reason: error.reason || error.code,
     };
   }
-  if (error.code === "invalid_tool_response") {
+  if (PER_REQUEST_FAILOVER_CODES.has(error.code)) {
     return {
       eligible: true,
       cooldownMs: 0,

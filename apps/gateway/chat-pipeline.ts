@@ -355,14 +355,22 @@ export async function handleChatCompletions(
         selected.capabilities?.reasoning !== false &&
         value.reasoning_summary !== "none";
       reasoningEnabled = includeReasoning;
+      const supportsReasoningEffort = (adapter: string) =>
+        [
+          "codex-client",
+          "phanthy-client",
+          "trae-client",
+          "minimax-client",
+        ].includes(adapter) || adapter.startsWith("openai:");
       let effort = value.reasoning_effort ?? selected.effort;
       if (
         effort !== undefined &&
-        !["codex-client", "phanthy-client"].includes(selected.adapter)
+        !routeBase.fallbackEnabled &&
+        !supportsReasoningEffort(selected.adapter)
       )
         fail(
           "unsupported_parameter",
-          "This route selects reasoning intensity by model tier; disable OpenCode reasoning-effort variants",
+          "This route selects reasoning intensity by model tier; omit reasoning_effort for this model",
           "reasoning_effort_fixed_by_model",
         );
       if (
@@ -530,11 +538,9 @@ export async function handleChatCompletions(
           effort: cand.effort,
         };
         nativeTools = adapters[selected.adapter]?.toolCallMode === "native";
-        effort =
-          value.reasoning_effort ??
-          (["codex-client", "phanthy-client"].includes(selected.adapter)
-            ? selected.effort
-            : undefined);
+        effort = supportsReasoningEffort(selected.adapter)
+          ? (value.reasoning_effort ?? selected.effort)
+          : undefined;
         try {
           if (readiness) {
             const checking = Date.now();

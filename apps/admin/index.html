@@ -616,7 +616,12 @@
                 <small>局域网 API 地址</small>
                 <code id="lanApi">—</code>
               </div>
-              <button id="copyLanApi" type="button" class="small">复制</button>
+              <div class="actions" style="gap: 6px">
+                <button id="toggleLanListen" type="button" class="small">
+                  开启局域网
+                </button>
+                <button id="copyLanApi" type="button" class="small">复制</button>
+              </div>
             </div>
           </div>
         </section>
@@ -3018,8 +3023,22 @@
       function renderConnection() {
         if (!connection) return;
         $("localApi").textContent = connection.localURL;
-        $("lanApi").textContent = connection.lanURLs[0] || "未启用局域网监听";
+        if (connection.lanURLs[0]) {
+          $("lanApi").textContent = connection.lanConfigured === false
+            ? connection.lanURLs[0] + "（已关闭，重启生效）"
+            : connection.lanURLs[0];
+        } else {
+          $("lanApi").textContent = connection.lanConfigured
+            ? "已开启局域网监听（重启 Cortex 后生效）"
+            : "未启用局域网监听";
+        }
         if ($("copyLanApi")) $("copyLanApi").disabled = !connection.lanURLs[0];
+        const lanBtn = $("toggleLanListen");
+        if (lanBtn) {
+          const enabled = !!connection.lanConfigured;
+          lanBtn.textContent = enabled ? "关闭局域网" : "开启局域网";
+          lanBtn.className = enabled ? "small" : "primary small";
+        }
         const sel = $("connectAddrSelect");
         if (sel) {
           const prev = sel.value;
@@ -4257,10 +4276,37 @@
       );
       $("copyLanApi")?.addEventListener("click", () =>
         busy($("copyLanApi"), async () => {
-          await copy($("lanApi").textContent);
+          await copy(connection?.lanURLs?.[0] || $("lanApi").textContent);
           notice("已复制局域网 API 地址。");
         }),
       );
+      $("toggleLanListen")?.addEventListener("click", () => {
+        if (!connection) return;
+        const nextEnabled = !connection.lanConfigured;
+        askConfirm({
+          title: nextEnabled ? "开启局域网监听？" : "关闭局域网监听？",
+          body: nextEnabled
+            ? "开启后 Cortex 将写入 host: 0.0.0.0，重启服务后同一局域网设备可使用调用密钥访问 /v1 API（管理台仍仅限本机访问）。"
+            : "关闭后 Cortex 将恢复 host: 127.0.0.1，重启服务后仅允许本机访问。",
+          confirmText: nextEnabled ? "确认开启" : "确认关闭",
+          danger: false,
+          onConfirm: async () => {
+            connection = await api("connection/lan", {
+              method: "PUT",
+              body: JSON.stringify({
+                enabled: nextEnabled,
+                revision: connection.revision,
+              }),
+            });
+            renderConnection();
+            notice(
+              nextEnabled
+                ? "已开启局域网监听配置，重启 Cortex 服务后生效。"
+                : "已关闭局域网监听配置，重启 Cortex 服务后生效。",
+            );
+          },
+        });
+      });
       $("copyGenericUrl")?.addEventListener("click", () =>
         busy($("copyGenericUrl"), async () => {
           await copy($("genericBaseUrl").textContent);

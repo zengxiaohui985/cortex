@@ -138,26 +138,52 @@ export async function handleAdminApi(
   }
 
   // --- Connection ---
-  if (path === "/admin/api/connection" && method === "GET") {
+  const connectionPayload = () => {
     const address = server.address();
     const port =
       address && typeof address === "object" ? address.port : configuration.port;
     const host =
       address && typeof address === "object" ? address.address : "127.0.0.1";
     const localURL = `http://${host === "::1" ? "[::1]" : "127.0.0.1"}:${port}/v1`;
-    const lanURLs =
-      host === "0.0.0.0" || host === "::"
-        ? [
-            ...new Set(
-              Object.values(networkInterfaces()).flatMap((entries) =>
-                (entries ?? [])
-                  .filter((e) => e.family === "IPv4" && !e.internal)
-                  .map((e) => `http://${e.address}:${port}/v1`),
-              ),
+    const lanActive = host === "0.0.0.0" || host === "::";
+    const configuredHost = configs.value.host ?? "127.0.0.1";
+    const lanConfigured = configuredHost === "0.0.0.0";
+    const lanURLs = lanActive
+      ? [
+          ...new Set(
+            Object.values(networkInterfaces()).flatMap((entries) =>
+              (entries ?? [])
+                .filter((e) => e.family === "IPv4" && !e.internal)
+                .map((e) => `http://${e.address}:${port}/v1`),
             ),
-          ]
-        : [];
-    return json(res, 200, { localURL, lanURLs, listenAddress: `${host}:${port}` });
+          ),
+        ]
+      : [];
+    return {
+      localURL,
+      lanURLs,
+      listenAddress: `${host}:${port}`,
+      lanActive,
+      lanConfigured,
+      restartRequired: lanActive !== lanConfigured,
+      revision: configs.revision,
+    };
+  };
+  if (path === "/admin/api/connection" && method === "GET") {
+    return json(res, 200, connectionPayload());
+  }
+  if (path === "/admin/api/connection/lan" && method === "PUT") {
+    const payload = await body(req);
+    if (typeof payload?.enabled !== "boolean")
+      fail("invalid_request", "enabled boolean is required");
+    const expectedRevision = Number.isInteger(payload.revision)
+      ? payload.revision
+      : configs.revision;
+    await configs.updateHost(
+      payload.enabled ? "0.0.0.0" : "127.0.0.1",
+      expectedRevision,
+    );
+    return json(res, 200, connectionPayload());
   }
 
   // --- Keys ---

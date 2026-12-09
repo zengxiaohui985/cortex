@@ -338,4 +338,7 @@ export class ConfigStore {
   async updateProviders(providers: any, expectedRevision: number) {
     return this.commit({ ...this.value, providers }, expectedRevision);
   }
+  async updateHost(host: "127.0.0.1" | "0.0.0.0" | "::1", expectedRevision: number) {
+    return this.commit({ ...this.value, host }, expectedRevision);
+  }
 }

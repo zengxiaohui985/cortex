@@ -61,6 +61,7 @@ export async function rpc(
   signal?: AbortSignal,
   timeoutMs = 5000,
   onResponseStats?: (stats: Record<string, number>) => void,
+  clearCacheOnError = true,
 ): Promise<any> {
   if (
     ![
@@ -97,7 +98,7 @@ export async function rpc(
         upstream_response_limit: limit,
       });
       if (error) {
-        clearAntigravityCache();
+        if (clearCacheOnError) clearAntigravityCache();
         reject(error);
       } else resolve(result);
     };
@@ -264,21 +265,35 @@ async function discoverAntigravityFresh(
     "-Fn",
   ]);
   // Read-only probes may run together. Slow auxiliary listeners must not delay
-  // checking the model RPC listener; inference itself is never retried here.
-  const probes = await Promise.allSettled(
-    parsePorts(ports.stdout).map(async (port) => {
+  // checking the model RPC listener or wipe caches; inference itself is never retried here.
+  const portList = parsePorts(ports.stdout);
+  const probeController = new AbortController();
+  const healthy: Endpoint[] = [];
+  let graceTimer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.allSettled(
+    portList.map(async (port) => {
       const endpoint: Endpoint = {
         pid: candidate.pid,
         csrf: candidate.csrf!,
         port,
       };
-      await rpc(endpoint, "GetAvailableCascadePlugins", {}, undefined, 4000);
-      return endpoint;
+      await rpc(
+        endpoint,
+        "GetAvailableCascadePlugins",
+        {},
+        probeController.signal,
+        8000,
+        undefined,
+        false,
+      );
+      healthy.push(endpoint);
+      if (!graceTimer && portList.length > 1) {
+        graceTimer = setTimeout(() => probeController.abort(), 250);
+        graceTimer.unref?.();
+      }
     }),
   );
-  const healthy = probes.flatMap((p) =>
-    p.status === "fulfilled" ? [p.value] : [],
-  );
+  if (graceTimer) clearTimeout(graceTimer);
   if (healthy.length !== 1)
     throw new BackendError(
       healthy.length ? "ambiguous_endpoint" : "local_rpc_unavailable",
@@ -302,7 +317,7 @@ export async function discoverAntigravity(
     return discoveryCache.endpoint;
   if (discoveryPending) return discoveryPending;
   discoveryPending = discoverAntigravityFresh().then((endpoint) => {
-    discoveryCache = { endpoint, expires: Date.now() + 60_000 };
+    discoveryCache = { endpoint, expires: Date.now() + 300_000 };
     return endpoint;
   });
   try {

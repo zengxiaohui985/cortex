@@ -49,10 +49,25 @@ export class WorkBuddyBootstrapHost {
       "NODE_EXTRA_CA_CERTS",
       "SSL_CERT_FILE",
       "SSL_CERT_DIR",
+      ...(process.platform === "win32"
+        ? [
+            "USERPROFILE",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "SystemRoot",
+            "WINDIR",
+            "COMSPEC",
+            "TEMP",
+            "TMP",
+            "PATHEXT",
+            "ProgramFiles",
+          ]
+        : []),
     ])
       if (process.env[key]) inherited[key] = process.env[key]!;
+    const isWin = process.platform === "win32";
     this.child = (dependencies.spawnProcess ?? spawn)(
-      join(endpoint.app, "MacOS/Electron"),
+      join(endpoint.app, isWin ? "WorkBuddy-app.exe" : "MacOS/Electron"),
       [
         fileURLToPath(
           new URL("./workbuddy-bootstrap-helper.cjs", import.meta.url),
@@ -60,7 +75,8 @@ export class WorkBuddyBootstrapHost {
       ],
       {
         cwd,
-        detached: true,
+        detached: !isWin,
+        windowsHide: true,
         stdio: ["pipe", "pipe", "pipe"],
         env: {
           ...inherited,
@@ -135,7 +151,10 @@ export class WorkBuddyBootstrapHost {
   private gone() {
     if (!this.child.pid) return this.closed;
     try {
-      this.kill(-this.child.pid, 0);
+      this.kill(
+        process.platform === "win32" ? this.child.pid : -this.child.pid,
+        0,
+      );
       return false;
     } catch (e: any) {
       return e.code === "ESRCH";
@@ -144,7 +163,10 @@ export class WorkBuddyBootstrapHost {
   private signalGroup(signal: NodeJS.Signals) {
     if (this.child.pid)
       try {
-        this.kill(-this.child.pid, signal);
+        this.kill(
+          process.platform === "win32" ? this.child.pid : -this.child.pid,
+          signal,
+        );
       } catch {}
   }
   stop() {

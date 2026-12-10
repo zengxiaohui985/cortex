@@ -1,14 +1,15 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createConnection, type Socket } from "node:net";
-import { readFile, stat, mkdtemp, rm, realpath } from "node:fs/promises";
+import { readFile, readdir, stat, mkdtemp, rm, realpath } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash, randomUUID, randomBytes } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { BackendError } from "./error.ts";
 import { resourceLimits } from "../core/resource-limits.ts";
+import { locateClients } from "../core/locator.ts";
 import {
   WorkBuddyBootstrapHost,
   workBuddyBootstrapEnabled,
@@ -17,7 +18,7 @@ const exec = promisify(execFile);
 const unavailable = () =>
   new BackendError(
     "workbuddy_unavailable",
-    "请启动并登录 Mac 上的 WorkBuddy 官方客户端。",
+    "请启动并登录 WorkBuddy 官方客户端。",
     "workbuddy_runtime_unavailable",
   );
 export const workBuddyDormantMessage =
@@ -46,8 +47,118 @@ export function workBuddyDesktopProcess(output: string, owner: number) {
   const roots = workBuddyDesktopCandidates(output, owner);
   return roots.length === 1 ? roots[0] : null;
 }
+async function resolveWorkBuddyProductPath(
+  config: string,
+  version: string,
+): Promise<string> {
+  const direct = join(config, "cache", "acc-product-config-v3.json");
+  try {
+    const info = await stat(direct);
+    if (info.isFile()) return direct;
+  } catch {}
+  // WorkBuddy 5.12+ (including Windows) may store product snapshots under
+  // product-snapshots/ or cache/conversation-product-spill/.
+  const dirs = [
+    join(config, "product-snapshots"),
+    join(config, "cache", "conversation-product-spill"),
+  ];
+  const candidates: { file: string; mtimeMs: number }[] = [];
+  for (const dir of dirs) {
+    try {
+      for (const name of await readdir(dir)) {
+        if (!/^acc-product-config-v3.*\.json$/i.test(name)) continue;
+        const file = join(dir, name);
+        try {
+          const info = await stat(file);
+          if (info.isFile() && info.size <= resourceLimits.upstreamBytes) {
+            candidates.push({ file, mtimeMs: info.mtimeMs });
+          }
+        } catch {}
+      }
+    } catch {}
+  }
+  candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  for (const cand of candidates.slice(0, 20)) {
+    try {
+      const parsed = JSON.parse(await readFile(cand.file, "utf8"));
+      validateWorkBuddyProduct(parsed, version);
+      return cand.file;
+    } catch {}
+  }
+  return direct;
+}
+async function discoverWorkBuddyDesktopWin32() {
+  let probe: any = null;
+  let port = "";
+  for (const p of ["18488", "18489", "18490"]) {
+    try {
+      const response = await fetch(`http://127.0.0.1:${p}/workbuddy/probe`, {
+        redirect: "error",
+        credentials: "omit",
+        signal: AbortSignal.timeout(2000),
+      });
+      const data = await response.json();
+      if (
+        response.ok &&
+        data?.ok === true &&
+        data.app === "workbuddy-desktop" &&
+        typeof data.version === "string" &&
+        data.version.trim()
+      ) {
+        probe = data;
+        port = p;
+        break;
+      }
+    } catch {}
+  }
+  if (!probe) throw unavailable();
+  const version = probe.version.trim();
+  const located = locateClients().find((c) => c.id === "workbuddy-client");
+  const rawCandidates = [
+    located?.path,
+    process.env.CORTEX_WORKBUDDY_APP,
+    join(
+      process.env.ProgramFiles || "C:\\Program Files",
+      "WorkBuddy",
+      "versions",
+      version,
+    ),
+    join(
+      process.env.LOCALAPPDATA || "",
+      "Programs",
+      "WorkBuddy",
+      "versions",
+      version,
+    ),
+    join(process.env.LOCALAPPDATA || "", "WorkBuddy", "versions", version),
+  ].filter((x): x is string => Boolean(x && x.trim()));
+  let app = "";
+  for (const raw of rawCandidates) {
+    const base = /\.exe$/i.test(raw) ? dirname(raw) : raw;
+    try {
+      const exe = join(base, "WorkBuddy-app.exe");
+      const cli = join(
+        base,
+        "resources",
+        "app.asar.unpacked",
+        "cli",
+        "bin",
+        "codebuddy",
+      );
+      if ((await stat(exe)).isFile() && (await stat(cli)).isFile()) {
+        app = base;
+        break;
+      }
+    } catch {}
+  }
+  if (!app) throw unavailable();
+  const config = join(homedir(), ".workbuddy");
+  const product = await resolveWorkBuddyProductPath(config, version);
+  return { pid: 0, parent: 0, app, port, version, config, product };
+}
 export async function discoverWorkBuddyDesktop() {
   try {
+    if (process.platform === "win32") return await discoverWorkBuddyDesktopWin32();
     if (process.platform !== "darwin") throw unavailable();
     const { stdout } = await exec(
       "/bin/ps",
@@ -144,7 +255,7 @@ async function readWorkBuddyProduct(endpoint: {
   const info = await stat(endpoint.product);
   if (
     !info.isFile() ||
-    info.uid !== process.getuid!() ||
+    (process.platform !== "win32" && info.uid !== process.getuid!()) ||
     info.size > resourceLimits.upstreamBytes
   )
     throw unavailable();
@@ -164,6 +275,11 @@ export type WorkBuddyEndpoint = {
 /** Metadata only: no environment inspection, Token files or decryption material. */
 export async function discoverWorkBuddy(): Promise<WorkBuddyEndpoint> {
   try {
+    if (process.platform === "win32") {
+      if (workBuddyBootstrapEnabled()) return await discoverWorkBuddyForExecution();
+      await discoverWorkBuddyDesktopWin32();
+      throw dormant();
+    }
     if (process.platform !== "darwin") throw unavailable();
     const config = join(homedir(), ".workbuddy");
     const hash = (s: string, n: number) =>
@@ -269,7 +385,12 @@ export async function discoverWorkBuddyForExecution(): Promise<WorkBuddyEndpoint
     version: desktop.version,
     config: desktop.config,
     product: desktop.product,
-    cli: join(desktop.app, "Resources/app.asar.unpacked/cli/bin/codebuddy"),
+    cli: join(
+      desktop.app,
+      process.platform === "win32"
+        ? "resources/app.asar.unpacked/cli/bin/codebuddy"
+        : "Resources/app.asar.unpacked/cli/bin/codebuddy",
+    ),
   };
 }
 export function validateWorkBuddyProduct(value: any, version: string) {
@@ -389,7 +510,10 @@ export function workBuddyLaunch(
 ) {
   return {
     sessionId,
-    command: join(endpoint.app, "MacOS/Electron"),
+    command: join(
+      endpoint.app,
+      process.platform === "win32" ? "WorkBuddy-app.exe" : "MacOS/Electron",
+    ),
     cwd,
     port: 0,
     args: [
@@ -562,7 +686,7 @@ export class WorkBuddyRuntime {
             fs: { readTextFile: false, writeTextFile: false },
             terminal: false,
           },
-          clientInfo: { name: "cortex", version: "0.5.5" },
+          clientInfo: { name: "cortex", version: "0.5.6" },
         },
         signal,
       );

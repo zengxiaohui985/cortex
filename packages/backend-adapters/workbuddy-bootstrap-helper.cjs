@@ -12,6 +12,30 @@ const cp = require("node:child_process");
 const timers = require("node:timers/promises");
 // Verify Tencent's installed application signature, without release-specific hashes.
 function verifyWorkBuddyApplication(contents, run = cp.execFileSync) {
+  if (process.platform === "win32") {
+    const exe = path.join(contents, "WorkBuddy-app.exe");
+    const out = run(
+      "powershell.exe",
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "$s = Get-AuthenticodeSignature -LiteralPath $env:CORTEX_WB_VERIFY_EXE; if ($s.Status -ne 'Valid') { exit 2 }; $s.SignerCertificate.Subject",
+      ],
+      {
+        timeout: 10000,
+        encoding: "utf8",
+        windowsHide: true,
+        env: { ...process.env, CORTEX_WB_VERIFY_EXE: exe },
+      },
+    );
+    if (
+      !String(out).includes("Tencent Technology (Shenzhen) Company Limited") ||
+      !String(out).includes("9144030071526726XG")
+    )
+      throw Error("invalid_signature");
+    return;
+  }
   run(
     "/usr/bin/codesign",
     [
@@ -44,8 +68,8 @@ function prepareBootstrap({ authorized, native, material, config, owner }) {
       const info = fs.lstatSync(keyblob);
       if (
         !info.isFile() ||
-        info.uid !== owner ||
-        (info.mode & 0o077) !== 0 ||
+        (process.platform !== "win32" &&
+          (info.uid !== owner || (info.mode & 0o077) !== 0)) ||
         info.size > 65536
       )
         throw Error("unsafe_keyblob");
@@ -98,16 +122,18 @@ async function deliverBootstrap({
   while (Date.now() < until) {
     if (!isAlive()) throw Error("child_exited");
     try {
-      const info = fs.lstatSync(socketPath);
-      if (!info.isSocket() || info.uid !== owner || (info.mode & 0o077) !== 0)
-        throw Error("unsafe_bootstrap_receiver");
-      const owned = cp.execFileSync(
-        "/usr/sbin/lsof",
-        ["-nP", "-a", "-p", String(pid), "-U", "-Fn"],
-        { timeout: 2000, maxBuffer: 65536, encoding: "utf8" },
-      );
-      if (!owned.split("\n").includes("n" + socketPath))
-        throw Error("unverified_bootstrap_receiver");
+      if (process.platform !== "win32") {
+        const info = fs.lstatSync(socketPath);
+        if (!info.isSocket() || info.uid !== owner || (info.mode & 0o077) !== 0)
+          throw Error("unsafe_bootstrap_receiver");
+        const owned = cp.execFileSync(
+          "/usr/sbin/lsof",
+          ["-nP", "-a", "-p", String(pid), "-U", "-Fn"],
+          { timeout: 2000, maxBuffer: 65536, encoding: "utf8" },
+        );
+        if (!owned.split("\n").includes("n" + socketPath))
+          throw Error("unverified_bootstrap_receiver");
+      }
       return await new Promise((resolve, reject) => {
         const socket = net.createConnection(socketPath);
         let buffer = "";
@@ -187,30 +213,38 @@ function readOnlyLoginProfile(home, config) {
 async function main() {
   if (process.env.CORTEX_WORKBUDDY_BOOTSTRAP_CONSENT !== "1")
     throw Error("consent_required");
-  process.umask(0o077);
+  const isWin = process.platform === "win32";
+  if (!isWin) process.umask(0o077);
   const output = process.stdout.write.bind(process.stdout);
   process.stdout.write = () => true;
   process.stderr.write = () => true;
   const send = (value) => output(JSON.stringify(value) + "\n");
-  const contents = path.dirname(path.dirname(process.execPath));
-  if (
-    !/^\/Applications\/(?:WorkBuddy\.app|\.WorkBuddy\.app\.installing\.[A-Za-z0-9.]+)\/Contents$/.test(
-      contents,
-    )
-  )
-    throw Error("unverified_official_runtime");
-  const plist = path.join(contents, "Info.plist");
-  const field = (name) =>
-    cp
-      .execFileSync(
-        "/usr/bin/plutil",
-        ["-extract", name, "raw", "-o", "-", plist],
-        { timeout: 3000, encoding: "utf8" },
+  const contents = isWin
+    ? path.dirname(process.execPath)
+    : path.dirname(path.dirname(process.execPath));
+  if (!isWin) {
+    if (
+      !/^\/Applications\/(?:WorkBuddy\.app|\.WorkBuddy\.app\.installing\.[A-Za-z0-9.]+)\/Contents$/.test(
+        contents,
       )
-      .trim();
-  if (field("CFBundleIdentifier") !== "com.tencent.workbuddy.mac")
-    throw Error("unsupported_runtime");
-  const asar = path.join(contents, "Resources/app.asar");
+    )
+      throw Error("unverified_official_runtime");
+    const plist = path.join(contents, "Info.plist");
+    const field = (name) =>
+      cp
+        .execFileSync(
+          "/usr/bin/plutil",
+          ["-extract", name, "raw", "-o", "-", plist],
+          { timeout: 3000, encoding: "utf8" },
+        )
+        .trim();
+    if (field("CFBundleIdentifier") !== "com.tencent.workbuddy.mac")
+      throw Error("unsupported_runtime");
+  }
+  const asar = path.join(
+    contents,
+    isWin ? "resources/app.asar" : "Resources/app.asar",
+  );
   verifyWorkBuddyApplication(contents);
   const config = path.join(os.homedir(), ".workbuddy");
   if (
@@ -220,16 +254,21 @@ async function main() {
     throw Error("invalid_config");
   const cwd = process.cwd(),
     cwdStat = fs.lstatSync(cwd);
+  const tmpPrefix = fs.realpathSync(os.tmpdir()) + path.sep;
   if (
     !path.basename(cwd).startsWith("cortex-wb-init-") ||
-    !cwd.startsWith(fs.realpathSync(os.tmpdir()) + "/") ||
-    cwdStat.uid !== process.getuid() ||
-    (cwdStat.mode & 0o077) !== 0
+    (isWin
+      ? !cwd.toLowerCase().startsWith(tmpPrefix.toLowerCase())
+      : !cwd.startsWith(tmpPrefix) ||
+        cwdStat.uid !== process.getuid() ||
+        (cwdStat.mode & 0o077) !== 0)
   )
     throw Error("invalid_workspace");
   const cli = path.join(
     contents,
-    "Resources/app.asar.unpacked/cli/bin/codebuddy",
+    isWin
+      ? "resources/app.asar.unpacked/cli/bin/codebuddy"
+      : "Resources/app.asar.unpacked/cli/bin/codebuddy",
   );
   const material = require(path.join(asar, "main/app-lifetime-job.js"));
   if (
@@ -244,8 +283,12 @@ async function main() {
     throw Error("bootstrap_interface_unavailable");
   const sessionId = "cortex-" + crypto.randomUUID(),
     token = crypto.randomBytes(32).toString("base64url");
-  const readySocket = path.join(cwd, "ready.sock"),
-    bootstrapSocket = path.join(cwd, "bootstrap.sock");
+  const readySocket = isWin
+      ? "\\\\.\\pipe\\cortex-wb-ready-" + crypto.randomUUID()
+      : path.join(cwd, "ready.sock"),
+    bootstrapSocket = isWin
+      ? "\\\\.\\pipe\\cortex-wb-boot-" + crypto.randomUUID()
+      : path.join(cwd, "bootstrap.sock");
   let child,
     bootstrap,
     server,
@@ -273,12 +316,13 @@ async function main() {
   process.once("SIGTERM", () => void stop().finally(() => process.exit(0)));
   process.once("SIGINT", () => void stop().finally(() => process.exit(0)));
   try {
+    const owner = isWin ? 0 : process.getuid();
     bootstrap = prepareBootstrap({
       authorized: true,
       native,
       material,
       config,
-      owner: process.getuid(),
+      owner,
     });
     let resolveReady, rejectReady;
     const ready = new Promise((r, j) => {
@@ -353,16 +397,23 @@ async function main() {
     };
     delete env.CORTEX_WORKBUDDY_BOOTSTRAP_CONSENT;
     delete env.CORTEX_WORKBUDDY_RUNTIME_MODE;
-    child = cp.spawn(
-      "/usr/bin/sandbox-exec",
-      [
-        "-p",
-        readOnlyLoginProfile(os.homedir(), config),
-        process.execPath,
-        ...args,
-      ],
-      { cwd, env, stdio: "ignore" },
-    );
+    child = isWin
+      ? cp.spawn(process.execPath, args, {
+          cwd,
+          env,
+          stdio: "ignore",
+          windowsHide: true,
+        })
+      : cp.spawn(
+          "/usr/bin/sandbox-exec",
+          [
+            "-p",
+            readOnlyLoginProfile(os.homedir(), config),
+            process.execPath,
+            ...args,
+          ],
+          { cwd, env, stdio: "ignore" },
+        );
     child.once("error", () => rejectReady(Error("child_spawn_failed")));
     child.once("exit", () => {
       rejectReady(Error("child_exited"));
@@ -375,7 +426,7 @@ async function main() {
       sessionId,
       token,
       bootstrap: material.T(bootstrap),
-      owner: process.getuid(),
+      owner,
       isAlive: () => child.exitCode === null,
     });
     material.w(bootstrap);

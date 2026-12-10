@@ -92,8 +92,6 @@ test("conflicts identify changed route, tool schema, context, missing or duplica
       () => ledger.consume(scope, defs, msgs as any[]),
       (e: any) => e.reason === reason,
     );
-  assert.throws(
-    () => new ToolLedger().consume("scope", "defs", history),
-    (e: any) => e.reason === "round_missing",
-  );
+  // Unknown/external/expired tool rounds pass through statelessly instead of 409 deadlocking
+  assert.equal(new ToolLedger().consume("scope", "defs", history), null);
 });

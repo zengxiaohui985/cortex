@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import { randomUUID } from "node:crypto";
 import { BackendError } from "../backend-adapters/antigravity.ts";
 import { digest, fail } from "./protocol.ts";
 // Display summaries may be echoed, omitted, or merged by clients. They are not
@@ -77,10 +78,15 @@ export class ToolLedger {
       for (const c of retired![1].calls) this.calls.delete(c.id);
       this.db?.prepare("DELETE FROM tool_rounds WHERE id = ?").run(retired![0]);
     }
-    const roundId = calls[0].id;
+    let roundId = calls[0].id;
     const prev = this.rounds.get(roundId);
     if (prev) {
-      for (const c of prev.calls) this.calls.delete(c.id);
+      if (prev.state === "pending" || prev.state === "consuming") {
+        // Avoid clobbering an active round when an upstream model reuses short IDs like call_0.
+        roundId = `${roundId}#${randomUUID().slice(0, 8)}`;
+      } else {
+        for (const c of prev.calls) this.calls.delete(c.id);
+      }
     }
     const prefix = [
       ...messages,
@@ -116,11 +122,7 @@ export class ToolLedger {
       conflict("duplicate_results", "Duplicate results for one tool call");
     const roundId = this.calls.get(ids[0]);
     const round = roundId ? this.rounds.get(roundId) : null;
-    if (!round)
-      conflict(
-        "round_missing",
-        "Tool round is unknown or expired. Start a new message or conversation; pre-upgrade rounds cannot be restored.",
-      );
+    if (!round) return null;
     if (round.scope !== scope && !displayEquivalentScopes.includes(round.scope))
       conflict(
         "route_changed",

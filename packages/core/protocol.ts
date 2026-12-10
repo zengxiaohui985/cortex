@@ -737,6 +737,14 @@ export function toolProtocol(
       const value = output.trim();
       const nativeToolTagPattern =
         /(?:<\/?tool_call>|<\/?arg_(?:key|value)>|<\/?function_call>|<minimax:tool_call>|<invoke\s+name=|\[TOOL_CALLS\]|<\|(?:tool_calls?_section_begin|tool_call_begin|python_tag)\|>|<｜tool▁calls?▁begin｜>)/i;
+      const hasEmbeddedBareCall = (text: string) => {
+        const outsideFences = text.replace(/```[\s\S]*?```/g, "");
+        return (
+          /\{\s*"(?:calls|tool_calls|function_call)"\s*:\s*[\[{]/.test(
+            outsideFences,
+          ) && /"arguments"\s*:\s*\{/.test(outsideFences)
+        );
+      };
       if (value.startsWith(textOpen)) {
         const closeIdx = value.indexOf(textClose, textOpen.length);
         if (choice !== "auto")
@@ -755,7 +763,8 @@ export function toolProtocol(
             /gateway_(?:text|result)_[a-f0-9]{8,}/i.test(rawInner) ||
             /<\/?gateway_(?:text|result)_/i.test(rawInner) ||
             (nativeToolTagPattern.test(rawInner) &&
-              /"(?:calls|tool_calls|name|arguments)"\s*:/.test(rawInner))
+              /"(?:calls|tool_calls|name|arguments)"\s*:/.test(rawInner)) ||
+            hasEmbeddedBareCall(rawInner)
           )
             fail(
               "invalid_tool_response",
@@ -773,6 +782,7 @@ export function toolProtocol(
           /gateway_result_[a-f0-9]{8,}/i.test(inner) ||
           (nativeToolTagPattern.test(inner) &&
             /"(?:calls|tool_calls|name|arguments)"\s*:/.test(inner)) ||
+          hasEmbeddedBareCall(inner) ||
           (trailing &&
             (trailing.includes(`<${tag}>`) ||
               /gateway_result_[a-f0-9]{8,}/i.test(trailing) ||
@@ -835,8 +845,9 @@ export function toolProtocol(
           .replace(/^```(?:json)?\s*/i, "")
           .replace(/\s*```$/, "");
         let looksLikeCall =
-          /^[\[{]/.test(candidate.trim()) &&
-          /"(?:calls|tool_calls|function_call)"\s*:/.test(candidate);
+          (/^[\[{]/.test(candidate.trim()) &&
+            /"(?:calls|tool_calls|function_call)"\s*:/.test(candidate)) ||
+          hasEmbeddedBareCall(value);
         try {
           const json = JSON.parse(candidate);
           looksLikeCall ||=

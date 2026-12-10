@@ -269,3 +269,22 @@ test("uniquely matched nonce-authenticated envelope with leading prose or markdo
   assert.equal(parsedFence.content, "done");
   assert.equal(parsedFence.toolCalls.length, 1);
 });
+test("prose followed by unframed bare calls JSON is rejected as unframed_tool_call instead of leaking", () => {
+  const protocol = toolProtocol(compileTools([tool]))!;
+  const leaked =
+    '好，我来修。先把剩余目录搬到 D 盘。{"calls":{"arguments":{"content":"x"},"name":"save"}}';
+  assert.throws(
+    () => protocol.parse(leaked),
+    (e: any) =>
+      e instanceof BackendError &&
+      e.code === "invalid_tool_response" &&
+      e.reason === "unframed_tool_call",
+  );
+  // A fenced code block example inside normal prose must still be allowed as plain text
+  const docsExample =
+    '示例格式如下：\n```json\n{"calls":[{"name":"save","arguments":{"content":"x"}}]}\n```\n以上仅供参考。';
+  assert.deepEqual(protocol.parse(docsExample), {
+    content: docsExample,
+    toolCalls: [],
+  });
+});

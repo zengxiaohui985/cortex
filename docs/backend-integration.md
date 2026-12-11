@@ -15,7 +15,8 @@ WorkBuddy 5.8.3 另有已获用户明确授权的官方本地加密初始化：�
 请求经过 OpenAI 兼容入口、参数协商、就绪检查、RoutingPool 和 Scheduler，交给选定适配器；结果经工具协议校验、SSE 输出与用量记录后返回。OpenCode 执行自己的工具；后端客户端仅负责模型调用。
 
 - 内置客户端使用 `<name>-client`；外部 OpenAI 兼容渠道使用 `openai:<providerId>`。两者共享路由池，不把官方 CLI 登录转换成直连 API Key。
-- 客户端路径通过 `core/locator.ts` 统一发现：配置覆盖 → 环境变量 → 系统 PATH / 常见用户安装位置。路径覆盖必须同时注册 `applyClientOverrides`，不能只增加下拉框。
+- 客户端路径通过 `core/locator.ts` 统一发现：配置覆盖 → 环境变量 → 系统 PATH / 常见用户安装位置。`applyClientOverrides` 已从 `CLIENT_SPECS` 动态派生，新增客户端只需注册 spec。
+- 平台差异统一走 `core/platform.ts`（目录、桌面候选、Electron 布局、`.cmd` 启动、隔离子进程环境）与 `backend-adapters/os-process.ts`（进程 / 端口 / 环境变量，darwin 与 win32 对称驱动）；适配器内不直接调用 `ps`、`lsof`、PowerShell 或硬编码 `Library/Application Support`。详见 [Windows 适配与跨平台层](windows-platform-adaptation-2026-12-10.md)。
 - 系统服务使用 `scripts/service.ts` 管理；运行目录、环境文件和服务日志沿用现有机制。新增后端不另起一个 Cortex 服务。
 - 模型、会员额度和请求用量是三个独立数据源：模型目录不能证明账号有调用资格；会员积分不能代替 Token；一次请求用量不能用累计会话用量重复相加。
 
@@ -25,7 +26,8 @@ WorkBuddy 5.8.3 另有已获用户明确授权的官方本地加密初始化：�
 | --- | --- |
 | `packages/backend-adapters/<name>-client.ts` | 官方运行时定位、协议传输、登录状态及目录检查、取消和清理 |
 | `packages/backend-adapters/<name>.ts` | `complete(model, messages, signal, options)`；正文、公开思考摘要、单轮用量和增量会话 |
-| `packages/core/locator.ts` | 客户端发现、覆盖环境变量、支持平台及中文操作提示 |
+| `packages/core/locator.ts` | 客户端发现（桌面端用 `desktopAppCandidates()`）、覆盖环境变量、支持平台及中文操作提示 |
+| `packages/core/platform.ts` / `packages/backend-adapters/os-process.ts` | 跨平台目录、CLI 启动（`resolveCliSpawn()` + `windowsHide`）、Electron 布局、进程与端口探测；新平台通过 `registerProcessDriver()` 扩展 |
 | `packages/core/config.ts` | 内置 adapter 与 clients 配置校验；保留动态 `openai:*` |
 | `packages/core/readiness.ts` | 只读预检、实际协议与目录兼容性；不以推理探测就绪 |
 | `packages/core/execution-policy.ts` | 执行隔离说明；不私加固定并发限制 |

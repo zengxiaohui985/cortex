@@ -41,7 +41,7 @@
         <a href="#overview" data-view="overview" aria-current="page"
           ><svg aria-hidden="true" viewBox="0 0 24 24">
             <path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z" /></svg
-          >概览<span class="nav-count" id="navCountOverview" hidden></span></a
+          >概览</a
         >
         <a href="#analytics" data-view="analytics"
           ><svg aria-hidden="true" viewBox="0 0 24 24">
@@ -51,14 +51,14 @@
         <a href="#mappings" data-view="mappings"
           ><svg aria-hidden="true" viewBox="0 0 24 24">
             <path d="M4 7h16M4 17h16M8 4v6M16 14v6" /></svg
-          >模型管理<span class="nav-count" id="navCountMappings" hidden></span></a
+          >模型管理</a
         >
         <a href="#clients" data-view="clients"
           ><svg aria-hidden="true" viewBox="0 0 24 24">
             <rect x="3" y="4" width="18" height="7" rx="2" />
             <rect x="3" y="13" width="18" height="7" rx="2" />
             <path d="M7 7.5h.01M7 16.5h.01" /></svg
-          >渠道管理<span class="nav-count" id="navCountClients" hidden></span></a
+          >渠道管理</a
         >
         <a href="#requests" data-view="requests"
           ><svg aria-hidden="true" viewBox="0 0 24 24">
@@ -80,7 +80,7 @@
           ><svg aria-hidden="true" viewBox="0 0 24 24">
             <circle cx="8" cy="9" r="5" />
             <path d="m12 13 8 8m-3-3 3-3m-6 0 3-3" /></svg
-          >密钥管理<span class="nav-count" id="navCountKeys" hidden></span></a
+          >密钥管理</a
         >
         <a href="#connect" data-view="connect"
           ><svg aria-hidden="true" viewBox="0 0 24 24">
@@ -450,18 +450,16 @@
       </section>
       <section data-panel="checkins" hidden aria-labelledby="pageTitle">
         <section class="panel" style="margin-top: 0">
-          <div class="panel-head">
-            <div>
-              <h2>每日签到</h2>
-              <p
-                class="muted"
-                id="checkinSummary"
-                role="status"
-                aria-live="polite"
-              >
-                正在读取签到状态…
-              </p>
-            </div>
+          <div class="panel-head" style="margin-bottom: 12px">
+            <p
+              class="muted"
+              id="checkinSummary"
+              role="status"
+              aria-live="polite"
+              style="margin: 0; font-size: 13px"
+            >
+              正在读取签到状态…
+            </p>
             <div class="row">
               <button id="checkinRefresh" type="button" class="small">
                 刷新
@@ -544,10 +542,7 @@
       <section data-panel="keys" hidden aria-labelledby="pageTitle">
         <section class="panel">
           <div class="panel-head">
-            <div>
-              <h2>调用密钥</h2>
-              <p>按设备或客户端分配独立调用密钥。</p>
-            </div>
+            <span class="badge" id="keyCount">—</span>
             <button id="createKey" class="primary" type="button">
               + 创建密钥
             </button>
@@ -556,10 +551,11 @@
             <table class="keys-table">
               <thead>
                 <tr>
-                  <th>名称 / 备注</th>
-                  <th>密钥</th>
+                  <th>名称与用途</th>
+                  <th>密钥预览</th>
+                  <th>累计调用</th>
+                  <th>最近调用</th>
                   <th>状态</th>
-                  <th>调用与用量</th>
                   <th class="center-col">操作</th>
                 </tr>
               </thead>
@@ -631,45 +627,44 @@
         </section>
       </section>
       <section data-panel="connect" hidden aria-labelledby="pageTitle">
-        <section class="panel section-gap" style="margin-top: 0">
-          <div class="panel-head">
-            <h2>连接信息</h2>
-          </div>
-          <div class="connect-endpoints">
-            <div class="endpoint-box">
-              <div>
-                <small>本机 API 地址</small>
-                <code id="localApi">—</code>
-              </div>
+        <div class="connect-endpoints">
+          <div class="endpoint-box">
+            <div class="endpoint-box-info">
+              <small>本机 API 地址</small>
+              <code id="localApi">—</code>
+            </div>
+            <div class="endpoint-box-actions">
               <button id="copyLocalApi" type="button" class="small">
+                复制地址
+              </button>
+            </div>
+          </div>
+          <div class="endpoint-box">
+            <div class="endpoint-box-info">
+              <small>局域网 API 地址</small>
+              <code id="lanApi">—</code>
+            </div>
+            <div class="endpoint-box-actions">
+              <button id="toggleLanListen" type="button" class="small">
+                开启局域网
+              </button>
+              <button id="copyLanApi" type="button" class="small">
                 复制
               </button>
             </div>
-            <div class="endpoint-box">
-              <div>
-                <small>局域网 API 地址</small>
-                <code id="lanApi">—</code>
-              </div>
-              <div class="actions" style="gap: 6px">
-                <button id="toggleLanListen" type="button" class="small">
-                  开启局域网
-                </button>
-                <button id="copyLanApi" type="button" class="small">
-                  复制
-                </button>
-              </div>
+          </div>
+          <div class="endpoint-box">
+            <div class="endpoint-box-info">
+              <small>本地隐私脱敏（默认关闭）</small>
+              <code id="privacyMaskStatus" style="font-size: 12.5px">未开启 · 请求原文直发上游</code>
             </div>
-            <div class="endpoint-box">
-              <div>
-                <small>本地隐私脱敏（默认关闭）</small>
-                <code id="privacyMaskStatus" style="font-size: 12px">未开启 · 请求原文直发上游</code>
-              </div>
-              <button id="togglePrivacyMasking" type="button" class="small">
+            <div class="endpoint-box-actions">
+              <button id="togglePrivacyMasking" type="button" class="small primary">
                 开启脱敏
               </button>
             </div>
           </div>
-        </section>
+        </div>
         <section class="panel section-gap">
           <div class="connect-bar">
             <div class="connect-tabs" id="agentTabs" role="tablist">
@@ -720,7 +715,7 @@
               <button
                 id="copyConfig"
                 type="button"
-                class="small"
+                class="small primary"
                 style="margin-left: auto"
               >
                 复制配置
@@ -737,7 +732,7 @@
               <button
                 id="copyClaudeConfig"
                 type="button"
-                class="small"
+                class="small primary"
                 style="margin-left: auto"
               >
                 复制环境变量
@@ -754,7 +749,7 @@
               <button
                 id="copyCodexConfig"
                 type="button"
-                class="small"
+                class="small primary"
                 style="margin-left: auto"
               >
                 复制配置
@@ -771,7 +766,7 @@
               <button
                 id="copyCurlConfig"
                 type="button"
-                class="small"
+                class="small primary"
                 style="margin-left: auto"
               >
                 复制命令
@@ -1111,15 +1106,20 @@
         </button>
       </div>
       <div class="modal-body">
-        <p id="keySecretHint"></p>
-        <div class="key-display"><code id="createdKey"></code></div>
+        <div class="group-card stack">
+          <p id="keySecretHint" class="muted" style="margin: 0; font-size: 12.5px"></p>
+          <div class="key-display"><code id="createdKey"></code></div>
+        </div>
         <p id="keySecretError" class="error" role="alert"></p>
       </div>
       <div class="dialog-actions modal-foot">
-        <button id="closeKeySecret" type="button">关闭</button>
-        <button id="copyCreatedKey" type="button" class="primary">
-          复制密钥
-        </button>
+        <span class="modal-foot-hint">请勿泄露至公开仓库</span>
+        <div class="row" style="gap: 8px">
+          <button id="closeKeySecret" type="button">关闭</button>
+          <button id="copyCreatedKey" type="button" class="primary">
+            复制密钥
+          </button>
+        </div>
       </div>
     </dialog>
     <dialog id="keyConfirm" aria-labelledby="keyConfirmTitle">
@@ -1135,12 +1135,17 @@
         </button>
       </div>
       <div class="modal-body">
-        <p id="keyConfirmText"></p>
+        <div id="keyConfirmCard" class="group-card danger-card">
+          <p id="keyConfirmText" style="margin: 0; font-size: 13px; line-height: 1.6"></p>
+        </div>
         <p id="keyConfirmError" class="error" role="alert"></p>
       </div>
       <div class="dialog-actions modal-foot">
-        <button id="cancelKeyAction" type="button" autofocus>取消</button>
-        <button id="confirmKeyAction" type="button" class="danger">确认</button>
+        <span class="modal-foot-hint">此操作立即生效</span>
+        <div class="row" style="gap: 8px">
+          <button id="cancelKeyAction" type="button" autofocus>取消</button>
+          <button id="confirmKeyAction" type="button" class="danger">确认</button>
+        </div>
       </div>
     </dialog>
     <dialog
@@ -1474,7 +1479,25 @@
           const needsAuth = p.status === "authorization_required";
           const card = text("article", "", "panel checkin-card");
           const head = text("div", "", "checkin-card-head");
-          head.append(text("h3", p.name));
+          const ckId = String(p.backend || p.name || "").toLowerCase();
+          const ckAvatarMap = {
+            workbuddy: ["W", "#0284c7"],
+            qoder: ["Q", "#6366f1"],
+            trae: ["T", "#059669"],
+            codex: ["C", "#0f172a"],
+            phanthy: ["P", "#9333ea"],
+            antigravity: ["A", "#ea580c"],
+            minimax: ["M", "#db2777"],
+          };
+          const ckAvKey = Object.keys(ckAvatarMap).find((k) => ckId.includes(k));
+          const [ckAvChar, ckAvBg] = ckAvKey
+            ? ckAvatarMap[ckAvKey]
+            : [(p.name || "?").slice(0, 1).toUpperCase(), "#0284c7"];
+          const ckNameWrap = text("div", "", "q-name-wrap");
+          const ckAv = text("span", ckAvChar, "q-avatar");
+          ckAv.style.background = ckAvBg;
+          ckNameWrap.append(ckAv, text("h3", p.name));
+          head.append(ckNameWrap);
           if (!needsAuth) {
             head.append(
               badge(
@@ -3292,6 +3315,9 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
         pendingKeyAction = null;
         pendingConfirmAction = onConfirm;
         $("keyConfirmTitle").textContent = title;
+        $("keyConfirmTitle").classList.toggle("danger-title", Boolean(danger));
+        if ($("keyConfirmCard"))
+          $("keyConfirmCard").classList.toggle("danger-card", Boolean(danger));
         $("keyConfirmText").textContent = body;
         $("keyConfirmError").textContent = "";
         const btn = $("confirmKeyAction");
@@ -3351,16 +3377,22 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
             actions = document.createElement("td"),
             controls = document.createElement("div");
           name.append(text("strong", key.name));
-          if (key.isDefault) name.append(text("small", "原有默认密钥"));
-          if (key.clientId)
-            name.append(text("small", "适用客户端：" + keyClientLabel(key.clientId)));
-          if (key.note) name.append(text("small", key.note));
+          if (key.isDefault || key.clientId || key.note) {
+            const metaLine = text("div", "", "key-meta-line");
+            if (key.clientId) {
+              metaLine.append(
+                badge("适用客户端：" + keyClientLabel(key.clientId), "info"),
+              );
+            }
+            if (key.isDefault) metaLine.append(badge("默认密钥", ""));
+            if (key.note) metaLine.append(text("span", key.note, "muted"));
+            name.append(metaLine);
+          }
           controls.className = "row wrap key-actions";
           const add = (label, work, danger = false) => {
-            const b = text("button", label);
+            const b = text("button", label, danger ? "small danger" : "small");
             b.type = "button";
             b.setAttribute("aria-label", label + " · " + key.name);
-            if (danger) b.className = "danger";
             b.onclick = () => work(b);
             controls.append(b);
           };
@@ -3397,42 +3429,34 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
           actions.className = "center-col";
           actions.append(controls);
           const code = document.createElement("td");
+          code.className = "mono";
           code.append(text("code", key.preview));
+          const usageCol = document.createElement("td");
+          usageCol.className = "mono nowrap";
+          usageCol.textContent =
+            (key.requestCount || 0) +
+            " 次 · " +
+            (key.tokens?.total == null ? "0" : tokens(key.tokens.total));
+          if (key.tokens?.cached != null) {
+            usageCol.title = "缓存 Token：" + tokens(key.tokens.cached);
+          }
+          const lastCol = text("td", keyTime(key.lastUsedAt), "muted nowrap");
           const status = document.createElement("td");
           status.append(
             badge(
-              { active: "已启用", disabled: "已停用", revoked: "已作废" }[
+              { active: "启用中", disabled: "已停用", revoked: "已作废" }[
                 key.status
               ],
               key.status === "active" ? "good" : "",
             ),
           );
-          const usageCol = document.createElement("td");
-          usageCol.append(
-            text(
-              "strong",
-              (key.requestCount || 0) +
-                " 次 · " +
-                (key.tokens?.total == null
-                  ? "暂无用量"
-                  : tokens(key.tokens.total) + " Token"),
-            ),
-            text(
-              "small",
-              "最近调用：" +
-                keyTime(key.lastUsedAt) +
-                (key.tokens?.cached != null
-                  ? " · 缓存 " + tokens(key.tokens.cached)
-                  : ""),
-            ),
-          );
-          row.append(name, code, status, usageCol, actions);
+          row.append(name, code, usageCol, lastCol, status, actions);
           tbody.append(row);
         }
         if (!filtered.length) {
           const row = document.createElement("tr"),
             cell = text("td", "没有匹配的密钥", "empty");
-          cell.colSpan = 5;
+          cell.colSpan = 6;
           row.append(cell);
           tbody.append(row);
         }
@@ -4798,28 +4822,7 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
         });
       };
       function syncNavCounts() {
-        const setBadge = (id, val) => {
-          const el = $(id);
-          if (!el) return;
-          if (val) {
-            el.textContent = String(val);
-            el.hidden = false;
-          } else {
-            el.hidden = true;
-          }
-        };
-        const availBackends = (quotaReport?.backends || []).filter(
-          (b) => b.status === "available",
-        ).length;
-        if (availBackends > 0) setBadge("navCountOverview", availBackends + " 渠道");
-        const routesCount = Object.keys(snapshot?.config?.aliases || snapshot?.config?.routes || {}).length;
-        if (routesCount > 0) setBadge("navCountMappings", routesCount);
-        const cCount = (clientsState?.clients || []).length;
-        const pCount = (providersList || []).length;
-        if (cCount + pCount > 0)
-          setBadge("navCountClients", pCount > 0 ? cCount + "+" + pCount : cCount);
-        const kCount = (snapshot?.keys || []).filter((k) => !k.revoked_at).length;
-        if (kCount > 0) setBadge("navCountKeys", kCount);
+        // Sidebar menu intentionally kept clean without numeric badges.
       }
       $("newMapping").onclick = () => {
         resetEditor();

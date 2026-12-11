@@ -1395,7 +1395,24 @@ td code {
 }
 
 .keys-table {
-  min-width: 1040px;
+  min-width: 860px;
+}
+
+.keys-table td {
+  vertical-align: middle;
+}
+
+.key-meta-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+  font-size: 12px;
+}
+
+.nowrap {
+  white-space: nowrap;
 }
 
 .key-actions {
@@ -1760,19 +1777,41 @@ dialog.route-dialog .panel-head {
 
 .connect-endpoints {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+  margin-bottom: 18px;
 }
 
 .endpoint-box {
-  background: var(--surface-subtle);
+  background: var(--panel);
+  backdrop-filter: blur(18px) saturate(150%);
+  -webkit-backdrop-filter: blur(18px) saturate(150%);
   border: 1px solid var(--line);
-  border-radius: 12px;
-  padding: 12px 14px;
+  border-radius: 16px;
+  padding: 16px 18px;
+  box-shadow: var(--card-shadow), var(--glass-highlight);
   display: flex;
-  align-items: center;
+  flex-direction: column;
   justify-content: space-between;
   gap: 12px;
+  min-width: 0;
+}
+
+.endpoint-box-info {
+  min-width: 0;
+}
+
+.endpoint-box-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+@media (max-width: 960px) {
+  .connect-endpoints {
+    grid-template-columns: 1fr;
+  }
 }
 
 .endpoint-box small {
@@ -3432,4 +3471,20 @@ footer {
 
 .req-panel-head {
   margin-bottom: 12px;
+}
+
+/* Danger confirm card & title (Proposal 3 macOS Glass) */
+.dialog-head h2.danger-title {
+  color: var(--bad);
+}
+
+.group-card.danger-card {
+  border-color: rgba(220, 38, 38, 0.24);
+  background: var(--bad-bg);
+}
+
+.checkin-card-head .q-name-wrap h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
 }

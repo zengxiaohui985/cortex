@@ -226,7 +226,7 @@ test("RoutingPool live decision ring buffer records and updates traces", () => {
   assert.ok((recent[0].candidates[1].cooldownLeftMs ?? 0) > 0);
 });
 
-test("PrivacyMaskSession masks secrets and unmasks split SSE chunks cleanly", () => {
+test("PrivacyMaskSession uses realistic synthetic tokens and unmasks split content + reasoning SSE chunks cleanly", () => {
   const ctx: GatewayMiddlewareContext = {
     alias: "test",
     stream: true,
@@ -234,38 +234,95 @@ test("PrivacyMaskSession masks secrets and unmasks split SSE chunks cleanly", ()
     state: {},
   };
   const secretKey = "sk-proj-1234567890abcdefghijklmnop";
-  const email = "alice.dev@example.com";
+  const email = "zhangsanlisi@tongbaninfo.com";
+  const phone = "13812345678";
   const maskedMsgs = runBeforeRoute(
     [privacyMaskingMiddleware],
-    [{ role: "user", content: `Use key ${secretKey} and email ${email}` }],
+    [
+      {
+        role: "user",
+        content: `Use key ${secretKey}, email ${email}, phone ${phone}`,
+      },
+      {
+        role: "assistant",
+        content: `Got ${email}`,
+        tool_calls: [
+          {
+            id: "call_1",
+            type: "function",
+            function: {
+              name: "send_mail",
+              arguments: JSON.stringify({ to: email }),
+            },
+          },
+        ],
+      },
+    ],
     ctx,
   );
   assert.ok(!maskedMsgs[0].content.includes(secretKey));
   assert.ok(!maskedMsgs[0].content.includes(email));
-  assert.match(maskedMsgs[0].content, /\[\[CORTEX_MASK_KEY_1\]\]/);
-  assert.match(maskedMsgs[0].content, /\[\[CORTEX_MASK_EMAIL_2\]\]/);
+  assert.ok(!maskedMsgs[0].content.includes(phone));
+  assert.match(maskedMsgs[0].content, /sk-cortex-masked-key-0001/);
+  assert.match(maskedMsgs[0].content, /user1@example\.invalid/);
+  assert.match(maskedMsgs[0].content, /19900000001/);
+  // Deterministic mapping across turns and tool_calls
+  assert.equal(maskedMsgs[1].content, "Got user1@example.invalid");
+  assert.equal(
+    maskedMsgs[1].tool_calls[0].function.arguments,
+    JSON.stringify({ to: "user1@example.invalid" }),
+  );
 
-  // Simulate SSE chunks splitting a placeholder right down the middle
-  const parts = [
-    "Sure, key is [[CORTEX_",
-    "MASK_KEY_1]] and mail ",
-    "[[CORTEX_MASK_EM",
-    "AIL_2]]!",
+  // Interleaved split SSE chunks on separate "reasoning" and "content" channels
+  const reasoningParts = ["Thinking about user", "1@example.", "invalid and 1990000", "0001..."];
+  const contentParts = [
+    "Sure, key is sk-cortex-",
+    "masked-key-0001 and mail ",
+    "user1@ex",
+    "ample.invalid!",
   ];
-  let streamed = "";
-  for (const p of parts) {
-    streamed += runOnStreamChunk([privacyMaskingMiddleware], p, ctx, false);
+  let streamedReasoning = "";
+  let streamedContent = "";
+  for (let i = 0; i < reasoningParts.length; i++) {
+    streamedReasoning += runOnStreamChunk(
+      [privacyMaskingMiddleware],
+      reasoningParts[i],
+      ctx,
+      false,
+      "reasoning",
+    );
+    streamedContent += runOnStreamChunk(
+      [privacyMaskingMiddleware],
+      contentParts[i],
+      ctx,
+      false,
+      "content",
+    );
   }
-  streamed += runOnStreamChunk([privacyMaskingMiddleware], "", ctx, true);
-  assert.equal(streamed, `Sure, key is ${secretKey} and mail ${email}!`);
+  streamedReasoning += runOnStreamChunk(
+    [privacyMaskingMiddleware],
+    "",
+    ctx,
+    true,
+    "reasoning",
+  );
+  streamedContent += runOnStreamChunk(
+    [privacyMaskingMiddleware],
+    "",
+    ctx,
+    true,
+    "content",
+  );
+  assert.equal(streamedReasoning, `Thinking about ${email} and ${phone}...`);
+  assert.equal(streamedContent, `Sure, key is ${secretKey} and mail ${email}!`);
 
   // Non-streaming afterResponse unmask
   const full = runAfterResponse(
     [privacyMaskingMiddleware],
-    "Reply: [[CORTEX_MASK_KEY_1]]",
+    "Reply: sk-cortex-masked-key-0001 / user1@example.invalid",
     ctx,
   );
-  assert.equal(full, `Reply: ${secretKey}`);
+  assert.equal(full, `Reply: ${secretKey} / ${email}`);
 
   // Disabled by default: passes through untouched
   const offCtx: GatewayMiddlewareContext = {

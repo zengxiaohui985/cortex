@@ -611,12 +611,19 @@ export async function handleChatCompletions(
       let textStream: DelimitedTextStream | undefined;
       let reasoningSent = 0;
       let receivedBodyBytes = 0;
-      const flushReasoning = () => {
-        if (!value.stream || reasoningSent === reasoningText.length) return;
-        firstReasoningMs ??= Date.now() - started;
-        const text = reasoningText.slice(reasoningSent);
-        reasoningSent = reasoningText.length;
-        event({ role: "assistant", reasoning_content: text });
+      const flushReasoning = (final = false) => {
+        if (!value.stream) return;
+        const hasNew = reasoningSent < reasoningText.length;
+        if (!hasNew && !final) return;
+        const raw = hasNew ? reasoningText.slice(reasoningSent) : "";
+        if (hasNew) {
+          firstReasoningMs ??= Date.now() - started;
+          reasoningSent = reasoningText.length;
+        }
+        const outText = mwCtx.privacyMasking
+          ? runOnStreamChunk(activeMiddlewares, raw, mwCtx, final, "reasoning")
+          : raw;
+        if (outText) event({ role: "assistant", reasoning_content: outText });
       };
       const receiveReasoning = (text: string) => {
         if (cancel.signal.aborted) return;
@@ -701,10 +708,16 @@ export async function handleChatCompletions(
                 receivedBodyBytes = 0;
                 firstReasoningMs = null;
                 emitted = false;
+                if (mwCtx.privacyMasking) {
+                  (mwCtx.state.privacyMaskSession as { resetStreamState?: () => void } | undefined)?.resetStreamState?.();
+                }
                 textStream = protocol?.textStream((text: string) => {
                   emitted = true;
-                  flushReasoning();
-                  event({ role: "assistant", content: text });
+                  flushReasoning(true);
+                  const outText = mwCtx.privacyMasking
+                    ? runOnStreamChunk(activeMiddlewares, text, mwCtx, false, "content")
+                    : text;
+                  if (outText) event({ role: "assistant", content: outText });
                 });
                 const messages = protocol
                   ? [
@@ -848,9 +861,9 @@ export async function handleChatCompletions(
                             if (protocol) textStream?.push(text);
                             else {
                               emitted = true;
-                              flushReasoning();
+                              flushReasoning(true);
                               const outText = mwCtx.privacyMasking
-                                ? runOnStreamChunk(activeMiddlewares, text, mwCtx, false)
+                                ? runOnStreamChunk(activeMiddlewares, text, mwCtx, false, "content")
                                 : text;
                               if (outText) event({ role: "assistant", content: outText });
                             }
@@ -1159,11 +1172,23 @@ export async function handleChatCompletions(
             mwCtx,
           );
         }
+        if (Array.isArray(parsed.toolCalls) && parsed.toolCalls.length) {
+          for (const tc of parsed.toolCalls) {
+            if (tc?.function && typeof tc.function.arguments === "string") {
+              tc.function.arguments = runAfterResponse(
+                activeMiddlewares,
+                tc.function.arguments,
+                mwCtx,
+              );
+            }
+          }
+        }
       }
       const finish = parsed.toolCalls.length ? "tool_calls" : "stop";
       if (value.stream) {
+        flushReasoning(true);
         if (mwCtx.privacyMasking && emitted) {
-          const tail = runOnStreamChunk(activeMiddlewares, "", mwCtx, true);
+          const tail = runOnStreamChunk(activeMiddlewares, "", mwCtx, true, "content");
           if (tail) event({ role: "assistant", content: tail });
         }
         if (parsed.toolCalls.length)

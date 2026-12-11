@@ -4042,7 +4042,21 @@
             }
             if (group?.credits)
               card.append(renderCredits(group.credits, stale));
-            for (const item of group?.windows || []) {
+            const sortedWindows = [...(group?.windows || [])].sort((a, b) => {
+              const rank = (w) => {
+                if (typeof w?.windowMinutes === "number" && Number.isFinite(w.windowMinutes) && w.windowMinutes > 0)
+                  return w.windowMinutes;
+                const lbl = String(w?.label || "").toLowerCase();
+                if (lbl.includes("5 小时") || lbl.includes("5小时") || lbl.includes("5h")) return 300;
+                if (lbl.includes("每小时") || lbl.includes("1h")) return 60;
+                if (lbl.includes("每日") || lbl.includes("天") || lbl.includes("24h")) return 1440;
+                if (lbl.includes("周") || lbl.includes("7 天") || lbl.includes("week")) return 10080;
+                if (lbl.includes("月") || lbl.includes("month")) return 43200;
+                return Number.MAX_SAFE_INTEGER;
+              };
+              return rank(a) - rank(b);
+            });
+            for (const item of sortedWindows) {
               const row = text("div", "", "quota-window");
               const head = text("div", "", "quota-window-head");
               const pastReset =

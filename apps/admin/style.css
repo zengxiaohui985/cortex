@@ -3607,3 +3607,23 @@ footer {
   gap: 10px;
   padding-top: 2px;
 }
+
+/* Check-in 2x3 Carousel */
+.checkin-carousel-wrap {
+  margin: 16px 0;
+}
+
+.checkin-carousel-wrap .checkin-grid {
+  margin: 0;
+}
+
+.checkin-carousel-head {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 10px;
+}
+
+.checkin-grid.is-paged {
+  min-height: 288px;
+  align-content: start;
+}

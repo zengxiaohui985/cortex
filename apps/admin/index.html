@@ -10,7 +10,7 @@
       type="image/png"
       href="/admin/logo-light.png"
     />
-    <link rel="stylesheet" href="/admin/style.css?v=macos-glass-6" />
+    <link rel="stylesheet" href="/admin/style.css?v=macos-glass-7" />
   </head>
   <body>
     <a class="skip" href="#main">跳至主要内容</a>
@@ -491,7 +491,17 @@
             <p class="muted checkin-settings-note">北京时间 · 开关即时生效</p>
           </form>
         </section>
-        <div id="checkinCards" class="checkin-grid" aria-live="polite"></div>
+        <div class="checkin-carousel-wrap">
+          <div class="checkin-carousel-head" id="checkinCarouselHead" hidden>
+            <div class="quota-pager" id="checkinCardPager">
+              <button id="checkinCardPrev" type="button" class="quota-nav-btn" aria-label="上一页">‹</button>
+              <span class="quota-page-label mono" id="checkinCardPageLabel">1 / 1</span>
+              <button id="checkinCardNext" type="button" class="quota-nav-btn" aria-label="下一页">›</button>
+            </div>
+          </div>
+          <div id="checkinCards" class="checkin-grid" aria-live="polite"></div>
+          <div class="quota-dots" id="checkinCardDots" hidden aria-label="签到卡片页码"></div>
+        </div>
         <section class="panel">
           <div class="panel-head">
             <div>
@@ -1450,6 +1460,8 @@
         await loadCheckins();
         if (toastText) notice(toastText);
       }
+      let checkinCarouselPage = 0;
+      const CHECKIN_PAGE_SIZE = 6;
       function renderCheckins() {
         if (!checkinReport) return;
         const data = checkinReport,
@@ -1476,7 +1488,49 @@
         }
         $("checkinSummary").textContent =
           `今日已签到 ${completed} / ${data.platforms.length} 个平台 · 每天 ${data.settings.time}（北京时间）自动检查`;
-        for (const p of data.platforms) {
+        const totalCardPages = Math.max(
+          1,
+          Math.ceil(data.platforms.length / CHECKIN_PAGE_SIZE),
+        );
+        if (checkinCarouselPage >= totalCardPages)
+          checkinCarouselPage = totalCardPages - 1;
+        if (checkinCarouselPage < 0) checkinCarouselPage = 0;
+        cards.classList.toggle("is-paged", totalCardPages > 1);
+        const ckHead = $("checkinCarouselHead");
+        const ckDots = $("checkinCardDots");
+        if (ckHead) ckHead.hidden = totalCardPages <= 1;
+        if ($("checkinCardPageLabel")) {
+          $("checkinCardPageLabel").textContent =
+            `${checkinCarouselPage + 1} / ${totalCardPages}`;
+        }
+        if ($("checkinCardPrev"))
+          $("checkinCardPrev").disabled = checkinCarouselPage <= 0;
+        if ($("checkinCardNext"))
+          $("checkinCardNext").disabled =
+            checkinCarouselPage >= totalCardPages - 1;
+        if (ckDots) {
+          ckDots.replaceChildren();
+          ckDots.hidden = totalCardPages <= 1;
+          if (totalCardPages > 1) {
+            for (let i = 0; i < totalCardPages; i++) {
+              const dot = document.createElement("button");
+              dot.type = "button";
+              dot.className =
+                "quota-dot" + (i === checkinCarouselPage ? " active" : "");
+              dot.setAttribute("aria-label", `第 ${i + 1} 页`);
+              dot.onclick = () => {
+                checkinCarouselPage = i;
+                renderCheckins();
+              };
+              ckDots.append(dot);
+            }
+          }
+        }
+        const pagePlatforms = data.platforms.slice(
+          checkinCarouselPage * CHECKIN_PAGE_SIZE,
+          (checkinCarouselPage + 1) * CHECKIN_PAGE_SIZE,
+        );
+        for (const p of pagePlatforms) {
           const needsAuth = p.status === "authorization_required";
           const confirmed = data.todayPoints.find(
             (x) => x.backend === p.backend,
@@ -5577,6 +5631,20 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
       $("checkinNext").onclick = () => void changeCheckinPage(checkinPage + 1);
       $("checkinPageSize").onchange = () =>
         void changeCheckinPage(1, Number($("checkinPageSize").value));
+      if ($("checkinCardPrev")) {
+        $("checkinCardPrev").onclick = () => {
+          if (checkinCarouselPage > 0) {
+            checkinCarouselPage -= 1;
+            renderCheckins();
+          }
+        };
+      }
+      if ($("checkinCardNext")) {
+        $("checkinCardNext").onclick = () => {
+          checkinCarouselPage += 1;
+          renderCheckins();
+        };
+      }
       $("checkinRefresh").onclick = () =>
         busy($("checkinRefresh"), () => loadCheckins(true));
       if ($("checkinClaimAll")) {

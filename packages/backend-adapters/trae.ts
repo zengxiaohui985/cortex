@@ -3,6 +3,7 @@ import { CodexAdapter, CodexSharedServer } from "./codex.ts";
 import { sharedTraeServer, traeClient } from "./trae-client.ts";
 import { normalizeUsage } from "../core/usage.ts";
 import { BackendError } from "./error.ts";
+import { resolveEffortForModel } from "../core/routing-pool.ts";
 /** Trae exposes the same versioned app-server wire contract; its runtime/login/catalog stay separate. */
 export class TraeAdapter {
   readonly id = "trae-client";
@@ -45,15 +46,19 @@ export class TraeAdapter {
         "model_unavailable",
         "所选模型不在 Trae 当前官方账号目录中。",
       );
-    if (options.effort !== undefined) {
+    let effectiveEffort = options.effort;
+    if (effectiveEffort !== undefined) {
       const supported = (selected.reasoningEfforts ?? []).map(
         (e: any) => e?.reasoningEffort ?? e,
       );
-      if (!supported.length || !supported.includes(options.effort))
+      if (options.adaptEffort) {
+        effectiveEffort = resolveEffortForModel(effectiveEffort, supported);
+      } else if (!supported.length || !supported.includes(effectiveEffort)) {
         throw new BackendError(
           "unsupported_parameter",
           "当前 Trae 模型不支持所选思考强度。",
         );
+      }
     }
     if (options.images?.length && !selected.inputModalities.includes("image"))
       throw new BackendError(
@@ -64,6 +69,7 @@ export class TraeAdapter {
     try {
       const r = await this.delegate.complete(model, messages, signal, {
         ...options,
+        effort: effectiveEffort,
         execution: {
           ...options.execution,
           taskId: options.execution?.sessionId

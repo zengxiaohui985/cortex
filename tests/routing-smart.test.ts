@@ -1,6 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { RoutingPool } from "../packages/core/routing-pool.ts";
+import {
+  RoutingPool,
+  resolveEffortForModel,
+  sanitizePublicErrorMessage,
+} from "../packages/core/routing-pool.ts";
 import { validateConfig } from "../packages/core/config.ts";
 
 test("smart routing ranks candidates by health, TTFT latency, quota, and treats quota-less OpenAI providers fairly", () => {
@@ -254,4 +258,68 @@ test("validateConfig accepts smart/ordered routingStrategy and rejects invalid v
       }),
     /routingStrategy must be smart or ordered/,
   );
+});
+
+test("resolveEffortForModel maps unsupported effort to nearest supported tier or omits when none supported", () => {
+  assert.equal(resolveEffortForModel(undefined, ["low", "high"]), undefined);
+  assert.equal(resolveEffortForModel("high", []), undefined);
+  assert.equal(resolveEffortForModel("high", undefined), undefined);
+  assert.equal(resolveEffortForModel("medium", ["low", "medium", "high"]), "medium");
+  assert.equal(resolveEffortForModel("xhigh", ["low", "medium", "high"]), "high");
+  assert.equal(resolveEffortForModel("ultra", ["low", "medium", "high"]), "high");
+  assert.equal(resolveEffortForModel("minimal", ["low", "medium", "high"]), "low");
+});
+
+test("sanitizePublicErrorMessage removes internal local client names from public API errors", () => {
+  assert.equal(
+    sanitizePublicErrorMessage("当前 Trae 模型不支持所选思考强度。"),
+    "当前模型不支持所选思考强度。",
+  );
+  assert.equal(
+    sanitizePublicErrorMessage("WorkBuddy 未返回正文。"),
+    "上游后端 未返回正文。",
+  );
+  assert.ok(
+    !sanitizePublicErrorMessage("Codex / MiniMax CLI / Qoder / Antigravity unavailable").match(
+      /Trae|WorkBuddy|Codex|MiniMax|Qoder|Antigravity/i,
+    ),
+  );
+});
+
+test("smart routing prefers candidates observed to emit reasoning when preferReasoning is enabled", () => {
+  const pool = new RoutingPool();
+  const route = {
+    enabled: true,
+    adapter: "workbuddy-client",
+    model: "m-wb",
+    fallbackEnabled: true,
+    routingStrategy: "smart" as const,
+    stages: [
+      { adapter: "workbuddy-client", model: "m-wb" },
+      { adapter: "trae-client", model: "m-trae" },
+    ],
+  };
+
+  // Both healthy and similar latency, but workbuddy didn't emit reasoning while trae did
+  pool.recordOutcome("workbuddy-client", "m-wb", {
+    ok: true,
+    ttftMs: 1000,
+    emittedReasoning: false,
+  });
+  pool.recordOutcome("workbuddy-client", "m-wb", {
+    ok: true,
+    ttftMs: 1000,
+    emittedReasoning: false,
+  });
+  pool.recordOutcome("trae-client", "m-trae", {
+    ok: true,
+    ttftMs: 1000,
+    emittedReasoning: true,
+  });
+
+  const cands = pool.selectCandidates("alias-reason", route, {
+    sessionKey: "owner:alias-reason:s-new",
+    preferReasoning: true,
+  });
+  assert.equal(cands[0].adapter, "trae-client");
 });

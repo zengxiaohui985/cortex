@@ -9,7 +9,7 @@ import {
 } from "../../packages/core/tool-json.ts";
 import { schedulingIdentity } from "../../packages/core/workloads.ts";
 import { SseWriter } from "../../packages/core/sse-writer.ts";
-import { isFailoverEligibleError } from "../../packages/core/routing-pool.ts";
+import { isFailoverEligibleError, sanitizePublicErrorMessage } from "../../packages/core/routing-pool.ts";
 import type { ConversationTracker } from "../../packages/core/conversation-tracker.ts";
 import { failureAdvice } from "../../packages/core/failure-advice.ts";
 import {
@@ -291,6 +291,9 @@ export async function handleChatCompletions(
         hasImages: normalized.images.length > 0,
         hasMedia: normalized.media.length > 0,
         hasTools: Array.isArray(value.tools) && value.tools.length > 0,
+        preferReasoning:
+          routeBase.capabilities?.reasoning !== false &&
+          value.reasoning_summary !== "none",
         estimatedTokens: Math.ceil(totalTextChars / 3),
         quotaByBackend:
           typeof quotas.cachedSnapshot === "function"
@@ -588,10 +591,14 @@ export async function handleChatCompletions(
         try {
           if (readiness) {
             const checking = Date.now();
-            await readiness.assertRoute(selected, {
+            const checked = await readiness.assertRoute(selected, {
               images: normalized.images.length > 0,
               effort,
+              adaptEffort: !!routeBase.fallbackEnabled,
             });
+            if (routeBase.fallbackEnabled && checked && "effort" in checked) {
+              effort = checked.effort;
+            }
             backendTimings.preflight_ms = Date.now() - checking;
             requestShape.preflight_passed = 1;
           }
@@ -742,6 +749,7 @@ export async function handleChatCompletions(
                                 : stats[key];
                       },
                       effort,
+                      ...(routeBase.fallbackEnabled ? { adaptEffort: true } : {}),
                       reasoningSummary: includeReasoning ? "auto" : "none",
                       onReasoning: includeReasoning
                         ? receiveReasoning
@@ -928,6 +936,7 @@ export async function handleChatCompletions(
               routingPool.recordOutcome(cand.adapter, cand.model, {
                 ok: true,
                 ttftMs: firstContentMs ?? Math.max(1, Date.now() - candStarted),
+                emittedReasoning: Boolean(reasoningText || output.reasoning),
               });
             }
             routingPool.recordSessionStage(
@@ -1165,7 +1174,7 @@ export async function handleChatCompletions(
                       ? "Model returned an invalid client-tool envelope. No new client tool was dispatched. Retry the same turn manually."
                       : completedTerminalBeforeContent
                         ? "Upstream model turn failed. No new client tool was dispatched. Retry the same turn manually."
-                        : error.message,
+                        : sanitizePublicErrorMessage(error.message),
                   },
                   request_id: id,
                 }) +

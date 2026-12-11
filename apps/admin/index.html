@@ -2260,9 +2260,14 @@
         for (const [alias, r] of pageEntries) {
           const row = document.createElement("tr"),
             target = document.createElement("td");
+          const uniqueBackends = Array.isArray(r.stages)
+            ? [...new Set(r.stages.map((st) => backendLabel(st.adapter)))]
+            : [];
           const chainSummary =
             r.fallbackEnabled && Array.isArray(r.stages) && r.stages.length > 1
-              ? r.stages.map((st) => backendLabel(st.adapter)).join(" → ")
+              ? r.routingStrategy === "ordered"
+                ? r.stages.map((st) => backendLabel(st.adapter)).join(" → ")
+                : "智能池 · " + uniqueBackends.join(" / ")
               : backendLabel(r.adapter) +
                 " · " +
                 (modelDisplayName(r.adapter, r.model) || "未配置");

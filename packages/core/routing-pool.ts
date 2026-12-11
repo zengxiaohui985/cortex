@@ -3,6 +3,60 @@ import type { BackendQuota } from "./quota.ts";
 import { modelLimits } from "./model-limits.ts";
 import { BackendError } from "../backend-adapters/error.ts";
 
+const EFFORT_LADDER = [
+  "none",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+  "ultra",
+] as const;
+
+/**
+ * Automatically adapt a requested reasoning effort to the nearest tier supported
+ * by the target model. Returns undefined when the model declares no effort levels.
+ */
+export function resolveEffortForModel(
+  requested: string | undefined,
+  supported: readonly string[] | undefined,
+): string | undefined {
+  if (requested === undefined) return undefined;
+  if (!supported || supported.length === 0) return undefined;
+  if (supported.includes(requested)) return requested;
+  const reqIdx = EFFORT_LADDER.indexOf(requested as any);
+  if (reqIdx < 0) return supported[0];
+  let best: string | undefined;
+  let bestDist = Infinity;
+  let bestIdx = -1;
+  for (const cand of supported) {
+    const idx = EFFORT_LADDER.indexOf(cand as any);
+    if (idx < 0) continue;
+    const dist = Math.abs(idx - reqIdx);
+    if (dist < bestDist || (dist === bestDist && idx < bestIdx)) {
+      best = cand;
+      bestDist = dist;
+      bestIdx = idx;
+    }
+  }
+  return best ?? supported[0];
+}
+
+const INTERNAL_CLIENT_NAME_RE =
+  /\b(?:Trae|WorkBuddy|Codex|MiniMax\s*CLI|MiniMax|Qoder|PhanthyWork|Phanthy|Antigravity)\b/gi;
+
+/** Neutralize internal local client names before returning error messages to OpenAI API callers. */
+export function sanitizePublicErrorMessage(message: string): string {
+  if (!message) return message;
+  return message
+    .replace(/当前\s*(?:Trae|WorkBuddy|Codex|MiniMax\s*CLI|MiniMax|Qoder|PhanthyWork|Phanthy|Antigravity)\s*模型/gi, "当前模型")
+    .replace(/不在\s*(?:Trae|WorkBuddy|Codex|MiniMax\s*CLI|MiniMax|Qoder|PhanthyWork|Phanthy|Antigravity)\s*当前/gi, "不在当前")
+    .replace(INTERNAL_CLIENT_NAME_RE, "上游后端")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
 export type SelectedCandidate = {
   stageIndex: number;
   adapter: string;
@@ -26,6 +80,8 @@ type OutcomeSample = {
 type TargetTelemetry = {
   outcomes: OutcomeSample[];
   ewmaTtftMs: number | null;
+  reasoningObserved: number;
+  reasoningChecked: number;
   lastUpdated: number;
 };
 
@@ -34,6 +90,7 @@ export type RoutingContext = {
   hasImages?: boolean;
   hasMedia?: boolean;
   hasTools?: boolean;
+  preferReasoning?: boolean;
   estimatedTokens?: number;
   quotaByBackend?: Map<string, BackendQuota>;
   inFlightByBackend?: Map<string, number>;
@@ -272,13 +329,19 @@ export class RoutingPool {
   recordOutcome(
     adapter: string,
     model: string,
-    result: { ok: boolean; ttftMs?: number | null },
+    result: {
+      ok: boolean;
+      ttftMs?: number | null;
+      emittedReasoning?: boolean;
+    },
   ) {
     const now = this.now();
     const key = this.targetKey(adapter, model);
     const entry: TargetTelemetry = this.telemetry.get(key) ?? {
       outcomes: [],
       ewmaTtftMs: null,
+      reasoningObserved: 0,
+      reasoningChecked: 0,
       lastUpdated: now,
     };
     const cutoff = now - TELEMETRY_WINDOW_MS;
@@ -298,6 +361,15 @@ export class RoutingPool {
           ? result.ttftMs
           : EWMA_ALPHA * result.ttftMs + (1 - EWMA_ALPHA) * entry.ewmaTtftMs;
     }
+    if (result.ok && typeof result.emittedReasoning === "boolean") {
+      entry.reasoningChecked = Math.min(20, entry.reasoningChecked + 1);
+      if (result.emittedReasoning) {
+        entry.reasoningObserved = Math.min(
+          entry.reasoningChecked,
+          entry.reasoningObserved + 1,
+        );
+      }
+    }
     entry.lastUpdated = now;
     this.telemetry.set(key, entry);
   }
@@ -305,7 +377,13 @@ export class RoutingPool {
   private healthStats(adapter: string, model: string, now = this.now()) {
     const entry = this.telemetry.get(this.targetKey(adapter, model));
     if (!entry) {
-      return { successRate: 0.9, samples: 0, ewmaTtftMs: null as number | null };
+      return {
+        successRate: 0.9,
+        samples: 0,
+        ewmaTtftMs: null as number | null,
+        reasoningChecked: 0,
+        reasoningObserved: 0,
+      };
     }
     const cutoff = now - TELEMETRY_WINDOW_MS;
     const recent = entry.outcomes.filter((o) => o.ts >= cutoff);
@@ -315,7 +393,13 @@ export class RoutingPool {
       samples > 0
         ? recent.filter((o) => o.ok).length / samples
         : 0.9;
-    return { successRate, samples, ewmaTtftMs: entry.ewmaTtftMs };
+    return {
+      successRate,
+      samples,
+      ewmaTtftMs: entry.ewmaTtftMs,
+      reasoningChecked: entry.reasoningChecked,
+      reasoningObserved: entry.reasoningObserved,
+    };
   }
 
   private activeStickyCount(adapter: string, model: string): number {
@@ -403,8 +487,20 @@ export class RoutingPool {
       }
     }
 
+    let reasoningAdjust = 0;
+    if (ctx.preferReasoning && stats.reasoningChecked >= 1) {
+      if (stats.reasoningObserved > 0) {
+        reasoningAdjust = 6;
+      } else if (stats.reasoningChecked >= 2) {
+        reasoningAdjust = -6;
+      }
+    }
     const baseScore =
-      35 * healthScore + 25 * latencyScore + 20 * quotaScore + 20 * fitScore;
+      35 * healthScore +
+      25 * latencyScore +
+      20 * quotaScore +
+      20 * fitScore +
+      reasoningAdjust;
 
     const inFlight = Math.max(
       ctx.inFlightByBackend?.get(stage.adapter) ?? 0,

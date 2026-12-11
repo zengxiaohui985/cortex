@@ -9,7 +9,18 @@ import {
 } from "../../packages/core/tool-json.ts";
 import { schedulingIdentity } from "../../packages/core/workloads.ts";
 import { SseWriter } from "../../packages/core/sse-writer.ts";
-import { isFailoverEligibleError, sanitizePublicErrorMessage } from "../../packages/core/routing-pool.ts";
+import {
+  isFailoverEligibleError,
+  sanitizePublicErrorMessage,
+  type DecisionCandidateTrace,
+} from "../../packages/core/routing-pool.ts";
+import {
+  privacyMaskingMiddleware,
+  runAfterResponse,
+  runBeforeRoute,
+  runOnStreamChunk,
+  type GatewayMiddlewareContext,
+} from "../../packages/core/middleware.ts";
 import type { ConversationTracker } from "../../packages/core/conversation-tracker.ts";
 import { failureAdvice } from "../../packages/core/failure-advice.ts";
 import {
@@ -279,6 +290,41 @@ export async function handleChatCompletions(
         normalized.messages,
       );
       const poolSessionKey = `${authenticatedOwner}:${alias}:${conversationId}`;
+      const activeMiddlewares = [privacyMaskingMiddleware];
+      const mwCtx: GatewayMiddlewareContext = {
+        alias: alias!,
+        sessionKey: poolSessionKey,
+        stream: Boolean(value.stream),
+        privacyMasking: Boolean(config?.privacyMasking),
+        state: {},
+      };
+      if (mwCtx.privacyMasking) {
+        normalized.messages = runBeforeRoute(
+          activeMiddlewares,
+          normalized.messages,
+          mwCtx,
+        );
+        const maskSession = mwCtx.state.privacyMaskSession as any;
+        if (maskSession && Array.isArray(value.messages)) {
+          value.messages = value.messages.map((m: any) => {
+            if (!m || typeof m !== "object") return m;
+            if (typeof m.content === "string") {
+              return { ...m, content: maskSession.maskText(m.content) };
+            }
+            if (Array.isArray(m.content)) {
+              return {
+                ...m,
+                content: m.content.map((p: any) =>
+                  p && typeof p === "object" && p.type === "text" && typeof p.text === "string"
+                    ? { ...p, text: maskSession.maskText(p.text) }
+                    : p,
+                ),
+              };
+            }
+            return m;
+          });
+        }
+      }
       if (routeBase.fallbackEnabled) {
         void quotas.report(false).catch(() => {});
       }
@@ -286,22 +332,58 @@ export async function handleChatCompletions(
         (n, m) => n + m.content.length,
         0,
       );
-      const candidates = routingPool.selectCandidates(alias!, routeBase, {
-        sessionKey: poolSessionKey,
-        hasImages: normalized.images.length > 0,
-        hasMedia: normalized.media.length > 0,
-        hasTools: Array.isArray(value.tools) && value.tools.length > 0,
-        preferReasoning:
-          routeBase.capabilities?.reasoning !== false &&
-          value.reasoning_summary !== "none",
-        estimatedTokens: Math.ceil(totalTextChars / 3),
-        quotaByBackend:
-          typeof quotas.cachedSnapshot === "function"
-            ? quotas.cachedSnapshot()
-            : undefined,
-        inFlightByBackend: scheduler.perBackend,
-        adapters,
-      });
+      const quotaSnap =
+        typeof quotas.cachedSnapshot === "function"
+          ? quotas.cachedSnapshot()
+          : undefined;
+      const decisionTrace: {
+        candidates: DecisionCandidateTrace[];
+        stickyHit: boolean;
+      } = { candidates: [], stickyHit: false };
+      const candidates = routingPool.selectCandidates(
+        alias!,
+        routeBase,
+        {
+          sessionKey: poolSessionKey,
+          hasImages: normalized.images.length > 0,
+          hasMedia: normalized.media.length > 0,
+          hasTools: Array.isArray(value.tools) && value.tools.length > 0,
+          preferReasoning:
+            routeBase.capabilities?.reasoning !== false &&
+            value.reasoning_summary !== "none",
+          estimatedTokens: Math.ceil(totalTextChars / 3),
+          quotaByBackend: quotaSnap,
+          inFlightByBackend: scheduler.perBackend,
+          adapters,
+        },
+        decisionTrace,
+      );
+      const failoverTrail: string[] = [];
+      const decisionId =
+        typeof routingPool.recordDecision === "function"
+          ? routingPool.recordDecision({
+              alias: alias!,
+              sessionKey: conversationId,
+              strategy:
+                routeBase.routingStrategy === "ordered" ? "ordered" : "smart",
+              stickyMode: routeBase.stickyMode ?? "auto",
+              stickyHit: decisionTrace.stickyHit,
+              chosen: candidates[0]
+                ? {
+                    adapter: candidates[0].adapter,
+                    model: candidates[0].model,
+                    effort: candidates[0].effort,
+                  }
+                : null,
+              candidates: decisionTrace.candidates,
+              effortRequested: value.reasoning_effort ?? routeBase.effort,
+              failoverTrail,
+              ttftMs: null,
+              emittedReasoning: null,
+              cachedInputTokens: null,
+              outcome: "pending",
+            }).id
+          : undefined;
       let reservedTarget: { adapter: string; model: string } | null = null;
       const acquireReservation = (adapter: string, model: string) => {
         if (
@@ -767,7 +849,10 @@ export async function handleChatCompletions(
                             else {
                               emitted = true;
                               flushReasoning();
-                              event({ role: "assistant", content: text });
+                              const outText = mwCtx.privacyMasking
+                                ? runOnStreamChunk(activeMiddlewares, text, mwCtx, false)
+                                : text;
+                              if (outText) event({ role: "assistant", content: outText });
                             }
                           }
                         : undefined,
@@ -931,12 +1016,15 @@ export async function handleChatCompletions(
             { content: parsed.content, toolCalls: parsed.toolCalls },
             conversationId,
           );
+          const observedTtft =
+            firstContentMs ?? Math.max(1, Date.now() - candStarted);
+          const observedReasoning = Boolean(reasoningText || output.reasoning);
           if (routeBase.fallbackEnabled) {
             if (typeof routingPool.recordOutcome === "function") {
               routingPool.recordOutcome(cand.adapter, cand.model, {
                 ok: true,
-                ttftMs: firstContentMs ?? Math.max(1, Date.now() - candStarted),
-                emittedReasoning: Boolean(reasoningText || output.reasoning),
+                ttftMs: observedTtft,
+                emittedReasoning: observedReasoning,
               });
             }
             routingPool.recordSessionStage(
@@ -945,13 +1033,46 @@ export async function handleChatCompletions(
               { adapter: cand.adapter, model: cand.model },
               alias,
             );
+            if (typeof routingPool.recordCacheUsage === "function") {
+              routingPool.recordCacheUsage(
+                poolSessionKey,
+                (usage as TokenUsage | null)?.cachedInputTokens ?? null,
+                alias,
+              );
+            }
             if (candIdx > 0 || cand.switchedFrom) {
               requestShape.fallback_switched = 1;
             }
           }
+          if (typeof routingPool.updateDecision === "function") {
+            routingPool.updateDecision(decisionId, {
+              chosen: {
+                adapter: cand.adapter,
+                model: cand.model,
+                effort: cand.effort,
+              },
+              effortResolved: effort,
+              failoverTrail: [...failoverTrail],
+              ttftMs: observedTtft,
+              emittedReasoning: observedReasoning,
+              cachedInputTokens: (usage as TokenUsage | null)?.cachedInputTokens ?? null,
+              outcome: "ok",
+            });
+          }
           break;
         } catch (candError) {
-          const fo = isFailoverEligibleError(candError);
+          const fo =
+            typeof routingPool.classifyFailure === "function"
+              ? routingPool.classifyFailure(
+                  candError,
+                  cand.adapter,
+                  cand.model,
+                  quotaSnap?.get(cand.adapter),
+                )
+              : isFailoverEligibleError(candError);
+          failoverTrail.push(
+            `${cand.adapter}:${fo.reason || (candError as any)?.code || "error"}`,
+          );
           if (
             routeBase.fallbackEnabled &&
             fo.eligible &&
@@ -972,12 +1093,20 @@ export async function handleChatCompletions(
                 cand.model,
                 fo.reason,
                 fo.cooldownMs,
+                fo.tier,
               );
             }
-            routingPool.clearSession(poolSessionKey);
+            routingPool.clearSession(poolSessionKey, alias);
             requestShape.fallback_attempts =
               (requestShape.fallback_attempts ?? 0) + 1;
             continue;
+          }
+          if (typeof routingPool.updateDecision === "function") {
+            routingPool.updateDecision(decisionId, {
+              failoverTrail: [...failoverTrail],
+              outcome: "error",
+              errorReason: fo.reason || (candError as any)?.code || "error",
+            });
           }
           throw candError;
         }
@@ -1015,8 +1144,28 @@ export async function handleChatCompletions(
             },
           }
         : {};
+      if (mwCtx.privacyMasking) {
+        if (parsed.content) {
+          parsed.content = runAfterResponse(
+            activeMiddlewares,
+            parsed.content,
+            mwCtx,
+          );
+        }
+        if (reasoningText) {
+          reasoningText = runAfterResponse(
+            activeMiddlewares,
+            reasoningText,
+            mwCtx,
+          );
+        }
+      }
       const finish = parsed.toolCalls.length ? "tool_calls" : "stop";
       if (value.stream) {
+        if (mwCtx.privacyMasking && emitted) {
+          const tail = runOnStreamChunk(activeMiddlewares, "", mwCtx, true);
+          if (tail) event({ role: "assistant", content: tail });
+        }
         if (parsed.toolCalls.length)
           event({
             role: "assistant",

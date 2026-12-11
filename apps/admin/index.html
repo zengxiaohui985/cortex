@@ -331,6 +331,20 @@
             </div>
           </div>
         </div>
+        <div class="panel section-gap" id="routingDecisionsPanel">
+          <div class="row between" style="margin-bottom: 10px; gap: 10px; flex-wrap: wrap">
+            <div>
+              <h3 style="margin: 0; font-size: 15px">实时路由决策流水</h3>
+              <p class="muted" style="margin: 2px 0 0; font-size: 12px">
+                记录最近 50 次请求的候选打分、冷却跳过、缓存粘性与思考强度适配过程
+              </p>
+            </div>
+            <button id="refreshDecisions" type="button" class="small">刷新决策</button>
+          </div>
+          <div id="routingDecisionsList" style="display: flex; flex-direction: column; gap: 8px">
+            <div class="muted" style="font-size: 12.5px">暂无路由决策记录，发起对话后将自动显示。</div>
+          </div>
+        </div>
       </section>
       <section data-panel="requests" hidden aria-labelledby="pageTitle">
         <section class="panel">
@@ -599,6 +613,22 @@
                 </button>
               </div>
             </div>
+            <div class="endpoint-box">
+              <div>
+                <small>多协议网关入口（原生兼容）</small>
+                <code style="font-size: 12px">/v1/chat/completions · /v1/responses · /v1/messages</code>
+              </div>
+              <span class="tag neutral">OpenAI / Anthropic</span>
+            </div>
+            <div class="endpoint-box">
+              <div>
+                <small>本地隐私脱敏（默认关闭）</small>
+                <code id="privacyMaskStatus" style="font-size: 12px">未开启 · 请求原文直发上游</code>
+              </div>
+              <button id="togglePrivacyMasking" type="button" class="small">
+                开启脱敏
+              </button>
+            </div>
           </div>
         </section>
         <section class="panel section-gap">
@@ -778,10 +808,18 @@
         <div id="routingPoolBox" class="field full" hidden>
           <div class="field-label-row" style="margin-bottom: 8px">
             <span class="field-label">调度模式</span>
-            <select id="routingStrategy" style="width: auto; min-width: 170px; padding: 4px 10px; font-size: 12.5px">
-              <option value="smart">智能择优（推荐）</option>
-              <option value="ordered">固定顺序</option>
-            </select>
+            <div class="row" style="gap: 8px; flex-wrap: wrap">
+              <select id="routingStrategy" style="width: auto; min-width: 155px; padding: 4px 10px; font-size: 12.5px">
+                <option value="smart">智能择优（推荐）</option>
+                <option value="ordered">固定顺序</option>
+              </select>
+              <select id="stickyMode" aria-label="会话粘性模式" style="width: auto; min-width: 165px; padding: 4px 10px; font-size: 12.5px">
+                <option value="auto">粘性：自适应缓存（推荐）</option>
+                <option value="session">粘性：会话固定</option>
+                <option value="turn">粘性：按轮重评</option>
+                <option value="off">粘性：关闭</option>
+              </select>
+            </div>
           </div>
           <div class="field-label-row">
             <span class="field-label"
@@ -1555,6 +1593,7 @@
           loadCatalog().catch((e) => notice(e.message, true));
         if (view === "clients" || view === "mappings")
           void loadClientsAndProviders();
+        if (view === "mappings") void loadRoutingDecisions();
         if (view === "checkins")
           void loadCheckins(false).catch((e) => notice(e.message, true));
         if (view === "analytics") void loadUsageAnalytics();
@@ -2980,6 +3019,12 @@
           $("routingStrategy").value =
             r.routingStrategy === "ordered" ? "ordered" : "smart";
         }
+        if ($("stickyMode")) {
+          $("stickyMode").value =
+            ["auto", "session", "turn", "off"].includes(r.stickyMode)
+              ? r.stickyMode
+              : "auto";
+        }
         editingStages =
           Array.isArray(r.stages) && r.stages.length
             ? r.stages.map((st) => ({
@@ -3209,7 +3254,92 @@
           tbody.append(row);
         }
       }
+      function renderPrivacyMaskStatus() {
+        const enabled = Boolean(snapshot?.config?.privacyMasking);
+        const statusEl = $("privacyMaskStatus");
+        const btn = $("togglePrivacyMasking");
+        if (statusEl) {
+          statusEl.textContent = enabled
+            ? "已开启 · API Key/私钥/邮箱/手机号在本地脱敏后发往上游，返回时自动还原"
+            : "未开启 · 请求原文直发上游";
+        }
+        if (btn) btn.textContent = enabled ? "关闭脱敏" : "开启脱敏";
+      }
+
+      async function loadRoutingDecisions() {
+        const box = $("routingDecisionsList");
+        if (!box) return;
+        try {
+          const data = await api("routing/decisions?limit=25");
+          const list = Array.isArray(data?.decisions) ? data.decisions : [];
+          if (!list.length) {
+            box.innerHTML =
+              '<div class="muted" style="font-size: 12.5px">暂无路由决策记录，发起对话后将自动显示。</div>';
+            return;
+          }
+          const stickyLabel = (m) =>
+            ({ auto: "自适应粘性", session: "会话固定", turn: "按轮重评", off: "无粘性" })[m] || m;
+          box.innerHTML = list
+            .map((d) => {
+              const t = d.timestamp ? new Date(d.timestamp).toLocaleTimeString() : "";
+              const chosenText = d.chosen
+                ? `${shortBackendLabel(d.chosen.adapter)} / ${d.chosen.model}`
+                : "—";
+              const outcomeTag =
+                d.outcome === "ok"
+                  ? '<span class="tag ok">成功</span>'
+                  : d.outcome === "error"
+                    ? '<span class="tag bad">失败</span>'
+                    : '<span class="tag neutral">进行中</span>';
+              const metaParts = [
+                d.strategy === "ordered" ? "顺序" : "智能择优",
+                d.stickyHit ? "命中粘性" : stickyLabel(d.stickyMode),
+                d.ttftMs != null ? `TTFT ${d.ttftMs}ms` : "",
+                d.cachedInputTokens > 0 ? `缓存 ${d.cachedInputTokens} tok` : "",
+                d.effortRequested && d.effortResolved && d.effortRequested !== d.effortResolved
+                  ? `思考强度 ${d.effortRequested}→${d.effortResolved}`
+                  : "",
+                d.failoverTrail?.length ? `切换: ${d.failoverTrail.join(" → ")}` : "",
+              ].filter(Boolean);
+              const candRows = (d.candidates || [])
+                .map((c) => {
+                  const st =
+                    c.status === "selected"
+                      ? "✓ 选中"
+                      : c.status === "skipped"
+                        ? `✕ 跳过 (${c.reason || ""}${c.cooldownLeftMs ? " · 剩余 " + Math.ceil(c.cooldownLeftMs / 1000) + "s" : ""})`
+                        : "候选";
+                  const sc = c.score !== null && c.score !== undefined ? `${c.score} 分` : "—";
+                  return `<div class="row between" style="font-size:12px; padding:3px 0; border-bottom:1px dashed var(--line)">
+                    <span>${esc(shortBackendLabel(c.adapter))} / <code>${esc(c.model)}</code></span>
+                    <span class="muted">${esc(sc)} · ${esc(st)}</span>
+                  </div>`;
+                })
+                .join("");
+              return `<details style="border:1px solid var(--line); border-radius:8px; padding:8px 12px; background:var(--panel-2, transparent)">
+                <summary class="row between" style="cursor:pointer; gap:8px; flex-wrap:wrap; list-style:none">
+                  <span class="row" style="gap:8px; flex-wrap:wrap">
+                    ${outcomeTag}
+                    <strong>${esc(d.alias)}</strong>
+                    <span class="muted">→</span>
+                    <span>${esc(chosenText)}</span>
+                  </span>
+                  <span class="muted" style="font-size:11.5px">${esc(metaParts.join(" · "))} · ${esc(t)}</span>
+                </summary>
+                <div style="margin-top:8px; padding-top:6px; border-top:1px solid var(--line)">
+                  ${candRows || '<div class="muted" style="font-size:12px">单线路直连</div>'}
+                </div>
+              </details>`;
+            })
+            .join("");
+        } catch {
+          box.innerHTML =
+            '<div class="muted" style="font-size: 12.5px">加载路由决策失败，请点击刷新重试。</div>';
+        }
+      }
+
       function renderConnection() {
+        renderPrivacyMaskStatus();
         if (!connection) return;
         $("localApi").textContent = connection.localURL;
         if (connection.lanURLs[0]) {
@@ -4304,6 +4434,12 @@
                     $("routingStrategy")?.value === "ordered"
                       ? "ordered"
                       : "smart",
+                  stickyMode:
+                    ["auto", "session", "turn", "off"].includes(
+                      $("stickyMode")?.value,
+                    )
+                      ? $("stickyMode").value
+                      : "auto",
                 }
               : {}),
             limits: {
@@ -4504,6 +4640,31 @@
           },
         });
       });
+      $("refreshDecisions")?.addEventListener("click", () =>
+        busy($("refreshDecisions"), loadRoutingDecisions),
+      );
+      $("togglePrivacyMasking")?.addEventListener("click", () =>
+        busy($("togglePrivacyMasking"), async () => {
+          const next = !Boolean(snapshot?.config?.privacyMasking);
+          const res = await api("privacy-masking", {
+            method: "PUT",
+            body: JSON.stringify({
+              enabled: next,
+              revision: snapshot?.revision,
+            }),
+          });
+          if (snapshot?.config) {
+            snapshot.config.privacyMasking = Boolean(res?.privacyMasking);
+            if (typeof res?.revision === "number") snapshot.revision = res.revision;
+          }
+          renderPrivacyMaskStatus();
+          notice(
+            next
+              ? "已开启本地隐私脱敏：敏感密钥与联系方式将在本地打码后发送。"
+              : "已关闭本地隐私脱敏。",
+          );
+        }),
+      );
       $("copyGenericUrl")?.addEventListener("click", () =>
         busy($("copyGenericUrl"), async () => {
           await copy($("genericBaseUrl").textContent);

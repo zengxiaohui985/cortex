@@ -1,7 +1,11 @@
-import type { RouteStage, RoutingStrategy } from "./config.ts";
+import type { RouteStage, RoutingStrategy, StickyMode } from "./config.ts";
 import type { BackendQuota } from "./quota.ts";
 import { modelLimits } from "./model-limits.ts";
-import { BackendError } from "../backend-adapters/error.ts";
+import {
+  BackendError,
+  MAX_RETRY_AFTER_MS,
+  MIN_RETRY_AFTER_MS,
+} from "../backend-adapters/error.ts";
 
 const EFFORT_LADDER = [
   "none",
@@ -50,8 +54,14 @@ const INTERNAL_CLIENT_NAME_RE =
 export function sanitizePublicErrorMessage(message: string): string {
   if (!message) return message;
   return message
-    .replace(/当前\s*(?:Trae|WorkBuddy|Codex|MiniMax\s*CLI|MiniMax|Qoder|PhanthyWork|Phanthy|Antigravity)\s*模型/gi, "当前模型")
-    .replace(/不在\s*(?:Trae|WorkBuddy|Codex|MiniMax\s*CLI|MiniMax|Qoder|PhanthyWork|Phanthy|Antigravity)\s*当前/gi, "不在当前")
+    .replace(
+      /当前\s*(?:Trae|WorkBuddy|Codex|MiniMax\s*CLI|MiniMax|Qoder|PhanthyWork|Phanthy|Antigravity)\s*模型/gi,
+      "当前模型",
+    )
+    .replace(
+      /不在\s*(?:Trae|WorkBuddy|Codex|MiniMax\s*CLI|MiniMax|Qoder|PhanthyWork|Phanthy|Antigravity)\s*当前/gi,
+      "不在当前",
+    )
     .replace(INTERNAL_CLIENT_NAME_RE, "上游后端")
     .replace(/\s{2,}/g, " ")
     .trim();
@@ -67,9 +77,47 @@ export type SelectedCandidate = {
   score?: number;
 };
 
+export type CooldownTier =
+  | "credit_exhausted"
+  | "quota_exhausted"
+  | "rate_limited"
+  | "transient"
+  | "per_request";
+
+export type DecisionCandidateTrace = {
+  stageIndex: number;
+  adapter: string;
+  model: string;
+  score: number | null;
+  status: "selected" | "candidate" | "skipped";
+  reason?: string;
+  cooldownLeftMs?: number;
+};
+
+export type RoutingDecisionRecord = {
+  id: string;
+  timestamp: string;
+  alias: string;
+  sessionKey?: string;
+  strategy: RoutingStrategy;
+  stickyMode: StickyMode;
+  stickyHit: boolean;
+  chosen: { adapter: string; model: string; effort?: string } | null;
+  candidates: DecisionCandidateTrace[];
+  effortRequested?: string;
+  effortResolved?: string;
+  failoverTrail: string[];
+  ttftMs: number | null;
+  emittedReasoning: boolean | null;
+  cachedInputTokens: number | null;
+  outcome: "pending" | "ok" | "error";
+  errorReason?: string;
+};
+
 type CooldownEntry = {
   until: number;
   reason: string;
+  tier?: CooldownTier;
 };
 
 type OutcomeSample = {
@@ -82,6 +130,7 @@ type TargetTelemetry = {
   ewmaTtftMs: number | null;
   reasoningObserved: number;
   reasoningChecked: number;
+  consecutiveFailures: number;
   lastUpdated: number;
 };
 
@@ -161,33 +210,114 @@ const EWMA_ALPHA = 0.35;
 const DEFAULT_STICKY_TTL_MS = 30 * 60_000;
 const IN_FLIGHT_PENALTY = 8;
 const ACTIVE_STICKY_PENALTY = 1.5;
+const CACHE_MISS_SWITCH_THRESHOLD = 15;
+const MAX_RECENT_DECISIONS = 50;
 
-export function isFailoverEligibleError(error: unknown): {
+const TRANSIENT_BACKOFF_MS = [30_000, 60_000, 120_000, 300_000, 600_000];
+const CREDIT_EXHAUSTED_COOLDOWN_MS = 30 * 60_000;
+const QUOTA_EXHAUSTED_COOLDOWN_MS = 15 * 60_000;
+const DEFAULT_RATE_LIMIT_COOLDOWN_MS = 2 * 60_000;
+
+function boundByReset(
+  defaultMs: number,
+  resetsAtMs: number | null | undefined,
+  now: number,
+): number {
+  if (typeof resetsAtMs !== "number" || !Number.isFinite(resetsAtMs)) {
+    return defaultMs;
+  }
+  const untilReset = resetsAtMs - now;
+  if (untilReset <= MIN_RETRY_AFTER_MS) return defaultMs;
+  return Math.min(defaultMs, Math.max(MIN_RETRY_AFTER_MS, untilReset));
+}
+
+export function isFailoverEligibleError(
+  error: unknown,
+  options: {
+    consecutiveFailures?: number;
+    resetsAtMs?: number | null;
+    now?: number;
+  } = {},
+): {
   eligible: boolean;
   cooldownMs: number;
   reason: string;
+  tier?: CooldownTier;
 } {
   if (!(error instanceof BackendError)) {
     return { eligible: false, cooldownMs: 0, reason: "" };
   }
+  const now = options.now ?? Date.now();
+
   if (FAILOVER_CODES.has(error.code)) {
-    const isQuota =
-      error.code === "quota_exceeded" ||
-      error.code === "rate_limited" ||
-      error.code === "usage_limit";
+    // 1. Out of credit / billing exhausted (HTTP 402 / quota_exceeded) -> 30m (or until reset if sooner)
+    if (error.code === "quota_exceeded") {
+      return {
+        eligible: true,
+        cooldownMs: boundByReset(
+          CREDIT_EXHAUSTED_COOLDOWN_MS,
+          options.resetsAtMs,
+          now,
+        ),
+        reason: error.reason || error.code,
+        tier: "credit_exhausted",
+      };
+    }
+    // 2. Period usage limit -> 15m (or until reset if sooner)
+    if (error.code === "usage_limit") {
+      return {
+        eligible: true,
+        cooldownMs: boundByReset(
+          QUOTA_EXHAUSTED_COOLDOWN_MS,
+          options.resetsAtMs,
+          now,
+        ),
+        reason: error.reason || error.code,
+        tier: "quota_exhausted",
+      };
+    }
+    // 3. Rate limited (HTTP 429) -> trust Retry-After (5s..60m) else 2m
+    if (error.code === "rate_limited") {
+      const ms =
+        typeof error.retryAfterMs === "number" &&
+        Number.isFinite(error.retryAfterMs)
+          ? clamp(error.retryAfterMs, MIN_RETRY_AFTER_MS, MAX_RETRY_AFTER_MS)
+          : DEFAULT_RATE_LIMIT_COOLDOWN_MS;
+      return {
+        eligible: true,
+        cooldownMs: ms,
+        reason: error.reason || error.code,
+        tier: "rate_limited",
+      };
+    }
+    // 4. Transient disconnect / 5xx / timeout -> exponential backoff 30s..10m
+    const streak = Math.max(0, options.consecutiveFailures ?? 0);
+    const backoff =
+      TRANSIENT_BACKOFF_MS[
+        Math.min(streak, TRANSIENT_BACKOFF_MS.length - 1)
+      ];
+    const ms =
+      typeof error.retryAfterMs === "number" &&
+      Number.isFinite(error.retryAfterMs)
+        ? clamp(error.retryAfterMs, MIN_RETRY_AFTER_MS, MAX_RETRY_AFTER_MS)
+        : backoff;
     return {
       eligible: true,
-      cooldownMs: isQuota ? 30 * 60_000 : 60_000,
+      cooldownMs: ms,
       reason: error.reason || error.code,
+      tier: "transient",
     };
   }
+
   if (PER_REQUEST_FAILOVER_CODES.has(error.code)) {
     return {
       eligible: true,
       cooldownMs: 0,
       reason: error.reason || error.code,
+      tier: "per_request",
     };
   }
+
   const msg = String(error.message || "").toLowerCase();
   if (
     error.code === "codex_turn_failed" &&
@@ -197,10 +327,14 @@ export function isFailoverEligibleError(error: unknown): {
       msg.includes("429") ||
       error.reason === "usage_limit")
   ) {
+    const isRate = msg.includes("rate limit") || msg.includes("429");
     return {
       eligible: true,
-      cooldownMs: 30 * 60_000,
-      reason: error.reason || "quota_exhausted",
+      cooldownMs: isRate
+        ? error.retryAfterMs ?? DEFAULT_RATE_LIMIT_COOLDOWN_MS
+        : boundByReset(QUOTA_EXHAUSTED_COOLDOWN_MS, options.resetsAtMs, now),
+      reason: error.reason || (isRate ? "rate_limited" : "quota_exhausted"),
+      tier: isRate ? "rate_limited" : "quota_exhausted",
     };
   }
   return { eligible: false, cooldownMs: 0, reason: "" };
@@ -230,6 +364,59 @@ function readMinRemainingPct(quota?: BackendQuota): number | null {
   return minRemainingPct;
 }
 
+/** Find the earliest upcoming reset/expiration timestamp (ms) among active quota windows/packs. */
+export function readEarliestResetMs(
+  quota?: BackendQuota,
+  now = Date.now(),
+): number | null {
+  if (!quota || quota.status !== "available" || !quota.groups?.length) {
+    return null;
+  }
+  let earliest: number | null = null;
+  const consider = (raw: string | null | undefined) => {
+    if (!raw) return;
+    const ts = Date.parse(raw);
+    if (!Number.isFinite(ts) || ts <= now) return;
+    if (earliest === null || ts < earliest) earliest = ts;
+  };
+  for (const g of quota.groups) {
+    for (const w of g.windows ?? []) {
+      if (!w.disabled) consider(w.resetsAt);
+    }
+    if (g.credits) {
+      consider(g.credits.refreshesAt);
+      consider(g.credits.planExpiresAt);
+      for (const b of g.credits.breakdown ?? []) {
+        if (b.availablePoints === null || b.availablePoints > 0) {
+          consider(b.expiresAt);
+        }
+      }
+    }
+  }
+  return earliest;
+}
+
+/**
+ * Bonus (+0..+8 pts) for quotas with >10% remaining that reset soon, so
+ * daily/weekly expiring buckets are consumed before monthly ones.
+ */
+export function computeResetUrgencyBonus(
+  remPct: number | null,
+  earliestResetMs: number | null,
+  now: number,
+): number {
+  if (remPct === null || remPct <= 10) return 0;
+  if (earliestResetMs === null || earliestResetMs <= now) return 0;
+  const hoursLeft = (earliestResetMs - now) / 3_600_000;
+  if (hoursLeft <= 24) {
+    return Math.round(8 * (1 - hoursLeft / 24) * 10) / 10;
+  }
+  if (hoursLeft <= 168) {
+    return Math.round(3 * (1 - (hoursLeft - 24) / 144) * 10) / 10;
+  }
+  return 0;
+}
+
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
 }
@@ -238,6 +425,8 @@ type StickyEntry = {
   stageIndex: number;
   adapter?: string;
   model?: string;
+  consecutiveCacheMisses: number;
+  lastCachedInputTokens: number | null;
   updatedAt: number;
 };
 
@@ -247,6 +436,8 @@ export class RoutingPool {
   private telemetry = new Map<string, TargetTelemetry>();
   private reservedByTarget = new Map<string, number>();
   private reservedByBackend = new Map<string, number>();
+  private recentDecisions: RoutingDecisionRecord[] = [];
+  private decisionSeq = 0;
   private maxStickySessions: number;
   private stickyTtlMs: number;
   private now: () => number;
@@ -284,11 +475,13 @@ export class RoutingPool {
     model: string,
     reason: string,
     cooldownMs = 60_000,
+    tier?: CooldownTier,
   ) {
     if (cooldownMs <= 0) return;
     this.cooldowns.set(this.targetKey(adapter, model), {
       until: this.now() + cooldownMs,
       reason,
+      tier,
     });
   }
 
@@ -301,6 +494,28 @@ export class RoutingPool {
       return undefined;
     }
     return entry;
+  }
+
+  getConsecutiveFailures(adapter: string, model: string): number {
+    return (
+      this.telemetry.get(this.targetKey(adapter, model))?.consecutiveFailures ??
+      0
+    );
+  }
+
+  /** Classify a failure with current target failure streak and quota reset window. */
+  classifyFailure(
+    error: unknown,
+    adapter: string,
+    model: string,
+    quota?: BackendQuota,
+  ) {
+    const now = this.now();
+    return isFailoverEligibleError(error, {
+      consecutiveFailures: this.getConsecutiveFailures(adapter, model),
+      resetsAtMs: readEarliestResetMs(quota, now),
+      now,
+    });
   }
 
   /** Synchronously reserve an in-flight slot on selection to prevent concurrent thundering herd. */
@@ -342,6 +557,7 @@ export class RoutingPool {
       ewmaTtftMs: null,
       reasoningObserved: 0,
       reasoningChecked: 0,
+      consecutiveFailures: 0,
       lastUpdated: now,
     };
     const cutoff = now - TELEMETRY_WINDOW_MS;
@@ -350,6 +566,7 @@ export class RoutingPool {
     if (entry.outcomes.length > TELEMETRY_MAX_SAMPLES) {
       entry.outcomes = entry.outcomes.slice(-TELEMETRY_MAX_SAMPLES);
     }
+    entry.consecutiveFailures = result.ok ? 0 : entry.consecutiveFailures + 1;
     if (
       result.ok &&
       typeof result.ttftMs === "number" &&
@@ -374,6 +591,30 @@ export class RoutingPool {
     this.telemetry.set(key, entry);
   }
 
+  /** Record observed Prompt Cache hit/miss on a sticky session for adaptive affinity. */
+  recordCacheUsage(
+    sessionKey: string | undefined,
+    cachedInputTokens: number | null | undefined,
+    alias?: string,
+  ) {
+    if (!sessionKey) return;
+    const key = this.stickyKey(sessionKey, alias);
+    const entry =
+      this.stickySessions.get(key) ??
+      (alias ? this.stickySessions.get(sessionKey) : undefined);
+    if (!entry) return;
+    if (typeof cachedInputTokens === "number" && cachedInputTokens > 0) {
+      entry.consecutiveCacheMisses = 0;
+      entry.lastCachedInputTokens = cachedInputTokens;
+    } else if (cachedInputTokens === 0) {
+      entry.consecutiveCacheMisses = Math.min(
+        10,
+        entry.consecutiveCacheMisses + 1,
+      );
+      entry.lastCachedInputTokens = 0;
+    }
+  }
+
   private healthStats(adapter: string, model: string, now = this.now()) {
     const entry = this.telemetry.get(this.targetKey(adapter, model));
     if (!entry) {
@@ -383,6 +624,7 @@ export class RoutingPool {
         ewmaTtftMs: null as number | null,
         reasoningChecked: 0,
         reasoningObserved: 0,
+        consecutiveFailures: 0,
       };
     }
     const cutoff = now - TELEMETRY_WINDOW_MS;
@@ -390,15 +632,14 @@ export class RoutingPool {
     if (recent.length !== entry.outcomes.length) entry.outcomes = recent;
     const samples = recent.length;
     const successRate =
-      samples > 0
-        ? recent.filter((o) => o.ok).length / samples
-        : 0.9;
+      samples > 0 ? recent.filter((o) => o.ok).length / samples : 0.9;
     return {
       successRate,
       samples,
       ewmaTtftMs: entry.ewmaTtftMs,
       reasoningChecked: entry.reasoningChecked,
       reasoningObserved: entry.reasoningObserved,
+      consecutiveFailures: entry.consecutiveFailures,
     };
   }
 
@@ -420,6 +661,12 @@ export class RoutingPool {
     const now = this.now();
     this.pruneSticky(now);
     const key = this.stickyKey(sessionKey, alias);
+    const prev = this.stickySessions.get(key);
+    const sameTarget =
+      prev &&
+      prev.adapter === target?.adapter &&
+      prev.model === target?.model &&
+      prev.stageIndex === stageIndex;
     if (this.stickySessions.has(key)) {
       this.stickySessions.delete(key);
     }
@@ -431,6 +678,8 @@ export class RoutingPool {
     this.stickySessions.set(key, {
       stageIndex,
       ...(target ? { adapter: target.adapter, model: target.model } : {}),
+      consecutiveCacheMisses: sameTarget ? prev.consecutiveCacheMisses : 0,
+      lastCachedInputTokens: sameTarget ? prev.lastCachedInputTokens : null,
       updatedAt: now,
     });
   }
@@ -439,6 +688,50 @@ export class RoutingPool {
     if (!sessionKey) return;
     this.stickySessions.delete(this.stickyKey(sessionKey, alias));
     if (alias) this.stickySessions.delete(sessionKey);
+  }
+
+  /** Record a live routing decision in the in-memory ring buffer. */
+  recordDecision(
+    input: Omit<RoutingDecisionRecord, "id" | "timestamp">,
+  ): RoutingDecisionRecord {
+    const rec: RoutingDecisionRecord = {
+      id: `dec_${++this.decisionSeq}_${this.now().toString(36)}`,
+      timestamp: new Date(this.now()).toISOString(),
+      ...input,
+    };
+    this.recentDecisions.unshift(rec);
+    if (this.recentDecisions.length > MAX_RECENT_DECISIONS) {
+      this.recentDecisions.length = MAX_RECENT_DECISIONS;
+    }
+    return rec;
+  }
+
+  updateDecision(
+    id: string | undefined,
+    patch: Partial<
+      Pick<
+        RoutingDecisionRecord,
+        | "chosen"
+        | "effortRequested"
+        | "effortResolved"
+        | "failoverTrail"
+        | "ttftMs"
+        | "emittedReasoning"
+        | "cachedInputTokens"
+        | "outcome"
+        | "errorReason"
+      >
+    >,
+  ) {
+    if (!id) return;
+    const rec = this.recentDecisions.find((r) => r.id === id);
+    if (!rec) return;
+    Object.assign(rec, patch);
+  }
+
+  getRecentDecisions(limit = MAX_RECENT_DECISIONS): RoutingDecisionRecord[] {
+    const n = Math.max(1, Math.min(MAX_RECENT_DECISIONS, limit));
+    return this.recentDecisions.slice(0, n).map((r) => structuredClone(r));
   }
 
   private supportsRequest(stage: RouteStage, ctx: RoutingContext): boolean {
@@ -475,12 +768,21 @@ export class RoutingPool {
     const clampedTtft = clamp(ttft, 400, 8000);
     const latencyScore = 1 - 0.9 * ((clampedTtft - 400) / (8000 - 400));
 
-    const remPct = readMinRemainingPct(ctx.quotaByBackend?.get(stage.adapter));
+    const quota = ctx.quotaByBackend?.get(stage.adapter);
+    const remPct = readMinRemainingPct(quota);
     const quotaScore = remPct !== null ? clamp(remPct / 100, 0, 1) : 0.75;
+    const urgencyBonus = computeResetUrgencyBonus(
+      remPct,
+      readEarliestResetMs(quota, now),
+      now,
+    );
 
     let fitScore =
       0.85 - (totalStages > 1 ? 0.3 * (stageIndex / (totalStages - 1)) : 0);
-    if (typeof ctx.estimatedTokens === "number" && ctx.estimatedTokens >= 32_000) {
+    if (
+      typeof ctx.estimatedTokens === "number" &&
+      ctx.estimatedTokens >= 32_000
+    ) {
       const known = modelLimits(stage.adapter, stage.model);
       if (known && known.limit.context >= 400_000) {
         fitScore = Math.max(fitScore, 0.95);
@@ -500,6 +802,7 @@ export class RoutingPool {
       25 * latencyScore +
       20 * quotaScore +
       20 * fitScore +
+      urgencyBonus +
       reasoningAdjust;
 
     const inFlight = Math.max(
@@ -517,20 +820,32 @@ export class RoutingPool {
     alias: string,
     route: any,
     ctx: RoutingContext = {},
+    traceOut?: { candidates: DecisionCandidateTrace[]; stickyHit: boolean },
   ): SelectedCandidate[] {
     if (
       !route?.fallbackEnabled ||
       !Array.isArray(route.stages) ||
       route.stages.length === 0
     ) {
-      return [
-        {
-          stageIndex: 0,
-          adapter: route.adapter,
-          model: route.model,
-          effort: route.effort,
-        },
-      ];
+      const single = {
+        stageIndex: 0,
+        adapter: route.adapter,
+        model: route.model,
+        effort: route.effort,
+      };
+      if (traceOut) {
+        traceOut.stickyHit = false;
+        traceOut.candidates = [
+          {
+            stageIndex: 0,
+            adapter: route.adapter,
+            model: route.model,
+            score: null,
+            status: "selected",
+          },
+        ];
+      }
+      return [single];
     }
 
     const now = this.now();
@@ -538,11 +853,18 @@ export class RoutingPool {
     const stages: RouteStage[] = route.stages;
     const strategy: RoutingStrategy =
       route.routingStrategy === "ordered" ? "ordered" : "smart";
+    const stickyMode: StickyMode =
+      route.stickyMode === "session" ||
+      route.stickyMode === "turn" ||
+      route.stickyMode === "off"
+        ? route.stickyMode
+        : "auto";
 
-    const stickyEntry = ctx.sessionKey
-      ? (this.stickySessions.get(this.stickyKey(ctx.sessionKey, alias)) ??
-        this.stickySessions.get(ctx.sessionKey))
-      : undefined;
+    const stickyEntry =
+      stickyMode !== "off" && stickyMode !== "turn" && ctx.sessionKey
+        ? (this.stickySessions.get(this.stickyKey(ctx.sessionKey, alias)) ??
+          this.stickySessions.get(ctx.sessionKey))
+        : undefined;
     let stickyIdx: number | undefined;
     if (stickyEntry) {
       if (stickyEntry.adapter && stickyEntry.model) {
@@ -556,112 +878,173 @@ export class RoutingPool {
       }
     }
 
-    const preferred: SelectedCandidate[] = [];
+    const eligible: { stageIndex: number; stage: RouteStage }[] = [];
     const skippedReasons: string[] = [];
+    const traceMap = new Map<number, DecisionCandidateTrace>();
 
-    // Session stickiness: keep an ongoing conversation on its active stage while
-    // it supports the request (including capability & context window) and is not
-    // in cooldown, preserving cloud Prompt Cache and multi-turn consistency.
-    if (
+    for (let i = 0; i < stages.length; i++) {
+      const st = stages[i];
+      if (!this.supportsRequest(st, ctx)) {
+        skippedReasons.push(`#${i + 1}:${st.adapter}:capability`);
+        traceMap.set(i, {
+          stageIndex: i,
+          adapter: st.adapter,
+          model: st.model,
+          score: null,
+          status: "skipped",
+          reason: "capability",
+        });
+        continue;
+      }
+      const cd = this.getCooldown(st.adapter, st.model);
+      if (cd) {
+        skippedReasons.push(`#${i + 1}:${st.adapter}:cooldown:${cd.reason}`);
+        traceMap.set(i, {
+          stageIndex: i,
+          adapter: st.adapter,
+          model: st.model,
+          score: null,
+          status: "skipped",
+          reason: `cooldown:${cd.reason}`,
+          cooldownLeftMs: Math.max(0, cd.until - now),
+        });
+        continue;
+      }
+      eligible.push({ stageIndex: i, stage: st });
+    }
+
+    // Compute smart scores for all eligible stages (also used by auto cache-aware sticky)
+    const scoreByIdx = new Map<number, number>();
+    if (strategy === "smart" && eligible.length > 0) {
+      const observedTtfts = eligible
+        .map(
+          (e) =>
+            this.healthStats(e.stage.adapter, e.stage.model, now).ewmaTtftMs,
+        )
+        .filter((v): v is number => v !== null)
+        .sort((a, b) => a - b);
+      const poolMedianTtft = observedTtfts.length
+        ? observedTtfts[Math.floor(observedTtfts.length / 2)]
+        : null;
+      for (const e of eligible) {
+        scoreByIdx.set(
+          e.stageIndex,
+          this.scoreStage(
+            e.stage,
+            e.stageIndex,
+            stages.length,
+            ctx,
+            poolMedianTtft,
+            now,
+          ),
+        );
+      }
+    }
+
+    const preferred: SelectedCandidate[] = [];
+    let stickyHit = false;
+
+    const stickyEligible =
       stickyIdx !== undefined &&
-      stickyIdx >= 0 &&
-      stickyIdx < stages.length
-    ) {
-      const st = stages[stickyIdx];
+      eligible.some((e) => e.stageIndex === stickyIdx);
+    if (stickyEligible && stickyIdx !== undefined) {
+      let allowStickyPin = true;
+      // In auto mode, if the sticky target has >= 2 consecutive Prompt Cache misses
+      // and another candidate scores >= 15 points higher, release stickiness smoothly.
       if (
-        this.supportsRequest(st, ctx) &&
-        !this.getCooldown(st.adapter, st.model)
+        stickyMode === "auto" &&
+        strategy === "smart" &&
+        stickyEntry &&
+        stickyEntry.consecutiveCacheMisses >= 2
       ) {
+        const stickyScore = scoreByIdx.get(stickyIdx) ?? 0;
+        const bestOtherScore = Math.max(
+          ...eligible
+            .filter((e) => e.stageIndex !== stickyIdx)
+            .map((e) => scoreByIdx.get(e.stageIndex) ?? -Infinity),
+          -Infinity,
+        );
+        if (bestOtherScore - stickyScore >= CACHE_MISS_SWITCH_THRESHOLD) {
+          allowStickyPin = false;
+          skippedReasons.push(`#${stickyIdx + 1}:cache_miss_switch`);
+        }
+      }
+      if (allowStickyPin) {
+        const st = stages[stickyIdx];
+        stickyHit = true;
         preferred.push({
           stageIndex: stickyIdx,
           adapter: st.adapter,
           model: st.model,
           effort: st.effort,
           sticky: true,
-        });
-      }
-    }
-
-    const eligible: { stageIndex: number; stage: RouteStage }[] = [];
-    for (let i = 0; i < stages.length; i++) {
-      if (preferred.some((p) => p.stageIndex === i)) continue;
-      const st = stages[i];
-      if (!this.supportsRequest(st, ctx)) {
-        skippedReasons.push(`#${i + 1}:${st.adapter}:capability`);
-        continue;
-      }
-      const cd = this.getCooldown(st.adapter, st.model);
-      if (cd) {
-        skippedReasons.push(`#${i + 1}:${st.adapter}:cooldown:${cd.reason}`);
-        continue;
-      }
-      eligible.push({ stageIndex: i, stage: st });
-    }
-
-    if (strategy === "smart" && eligible.length > 0) {
-      const observedTtfts = eligible
-        .map((e) => this.healthStats(e.stage.adapter, e.stage.model, now).ewmaTtftMs)
-        .filter((v): v is number => v !== null)
-        .sort((a, b) => a - b);
-      const poolMedianTtft = observedTtfts.length
-        ? observedTtfts[Math.floor(observedTtfts.length / 2)]
-        : null;
-
-      const scored = eligible.map((e) => ({
-        ...e,
-        score: this.scoreStage(
-          e.stage,
-          e.stageIndex,
-          stages.length,
-          ctx,
-          poolMedianTtft,
-          now,
-        ),
-      }));
-      scored.sort((a, b) =>
-        b.score !== a.score ? b.score - a.score : a.stageIndex - b.stageIndex,
-      );
-      for (const item of scored) {
-        preferred.push({
-          stageIndex: item.stageIndex,
-          adapter: item.stage.adapter,
-          model: item.stage.model,
-          effort: item.stage.effort,
-          score: item.score,
-          ...(skippedReasons.length
-            ? { switchedFrom: skippedReasons.join(",") }
+          ...(scoreByIdx.has(stickyIdx)
+            ? { score: scoreByIdx.get(stickyIdx) }
             : {}),
         });
       }
+    }
+
+    const remaining = eligible.filter(
+      (e) => !preferred.some((p) => p.stageIndex === e.stageIndex),
+    );
+    if (strategy === "smart" && remaining.length > 0) {
+      remaining.sort((a, b) => {
+        const sa = scoreByIdx.get(a.stageIndex) ?? 0;
+        const sb = scoreByIdx.get(b.stageIndex) ?? 0;
+        return sb !== sa ? sb - sa : a.stageIndex - b.stageIndex;
+      });
+    }
+    for (const item of remaining) {
+      preferred.push({
+        stageIndex: item.stageIndex,
+        adapter: item.stage.adapter,
+        model: item.stage.model,
+        effort: item.stage.effort,
+        ...(scoreByIdx.has(item.stageIndex)
+          ? { score: scoreByIdx.get(item.stageIndex) }
+          : {}),
+        ...(skippedReasons.length
+          ? { switchedFrom: skippedReasons.join(",") }
+          : {}),
+      });
+    }
+
+    let result: SelectedCandidate[];
+    if (preferred.length) {
+      result = preferred;
     } else {
-      for (const item of eligible) {
-        preferred.push({
-          stageIndex: item.stageIndex,
-          adapter: item.stage.adapter,
-          model: item.stage.model,
-          effort: item.stage.effort,
-          ...(skippedReasons.length
-            ? { switchedFrom: skippedReasons.join(",") }
-            : {}),
-        });
-      }
+      const compatIdx = stages.findIndex((s) => this.supportsRequest(s, ctx));
+      const fallbackIdx = compatIdx >= 0 ? compatIdx : 0;
+      const fallback = stages[fallbackIdx];
+      result = [
+        {
+          stageIndex: fallbackIdx,
+          adapter: fallback.adapter,
+          model: fallback.model,
+          effort: fallback.effort,
+        },
+      ];
     }
 
-    if (preferred.length) return preferred;
+    if (traceOut) {
+      const chosenIdx = result[0]?.stageIndex;
+      traceOut.stickyHit = stickyHit;
+      traceOut.candidates = stages.map((st, i) => {
+        const skipped = traceMap.get(i);
+        if (skipped) return skipped;
+        return {
+          stageIndex: i,
+          adapter: st.adapter,
+          model: st.model,
+          score: scoreByIdx.get(i) ?? null,
+          status: i === chosenIdx ? "selected" : "candidate",
+          ...(i === chosenIdx && stickyHit ? { reason: "sticky" } : {}),
+        };
+      });
+    }
 
-    // Every stage is in cooldown or incompatible: prefer the first
-    // capability-compatible stage so we never dispatch unsupported media/images.
-    const compatIdx = stages.findIndex((s) => this.supportsRequest(s, ctx));
-    const fallbackIdx = compatIdx >= 0 ? compatIdx : 0;
-    const fallback = stages[fallbackIdx];
-    return [
-      {
-        stageIndex: fallbackIdx,
-        adapter: fallback.adapter,
-        model: fallback.model,
-        effort: fallback.effort,
-      },
-    ];
+    return result;
   }
 
   snapshot() {
@@ -671,6 +1054,7 @@ export class RoutingPool {
       adapter: string;
       model: string;
       reason: string;
+      tier?: CooldownTier;
       until: string;
       remainingMs: number;
     }[] = [];
@@ -694,6 +1078,7 @@ export class RoutingPool {
         adapter,
         model,
         reason: entry.reason,
+        ...(entry.tier ? { tier: entry.tier } : {}),
         until: new Date(entry.until).toISOString(),
         remainingMs: entry.until - now,
       });
@@ -711,14 +1096,17 @@ export class RoutingPool {
           stats.ewmaTtftMs !== null ? Math.round(stats.ewmaTtftMs) : null,
         inFlight: this.reservedByTarget.get(key) ?? 0,
         activeSticky: this.activeStickyCount(adapter, model),
+        consecutiveFailures: stats.consecutiveFailures,
         cooldownRemainingMs: cd ? Math.max(0, cd.until - now) : 0,
         cooldownReason: cd?.reason ?? null,
+        cooldownTier: cd?.tier ?? null,
       };
     });
     return {
       cooldowns,
       stickySessions: this.stickySessions.size,
       targets,
+      recentDecisionsCount: this.recentDecisions.length,
     };
   }
 }

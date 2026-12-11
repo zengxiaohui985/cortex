@@ -606,5 +606,28 @@ export async function handleAdminApi(
   if (path === "/admin/api/routing-status" && method === "GET") {
     return json(res, 200, routingPool.snapshot());
   }
+  if (path === "/admin/api/routing/decisions" && method === "GET") {
+    const limitParam = Number(url.searchParams.get("limit") || "50");
+    const limit = Number.isFinite(limitParam) ? limitParam : 50;
+    return json(res, 200, {
+      decisions:
+        typeof routingPool.getRecentDecisions === "function"
+          ? routingPool.getRecentDecisions(limit)
+          : [],
+      snapshot: routingPool.snapshot(),
+    });
+  }
+  if (path === "/admin/api/privacy-masking" && method === "PUT") {
+    const payload = await body(req);
+    const enabled = Boolean(payload?.enabled);
+    const snap = configs.snapshot();
+    const expectedRev =
+      typeof payload?.revision === "number" ? payload.revision : snap.revision;
+    const updated = await configs.updatePrivacyMasking(enabled, expectedRev);
+    return json(res, 200, {
+      privacyMasking: Boolean(updated.config.privacyMasking),
+      revision: updated.revision,
+    });
+  }
   return json(res, 404, { error: { code: "not_found" } });
 }

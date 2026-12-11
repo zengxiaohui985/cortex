@@ -1,4 +1,4 @@
-import { BackendError } from "./error.ts";
+import { BackendError, parseRetryAfterMs } from "./error.ts";
 import { normalizeChatUsage, runOpenAISseChat } from "./sse-chat.ts";
 import type { ProviderConfig } from "../core/config.ts";
 
@@ -16,6 +16,7 @@ function classifyHttpError(
   status: number,
   providerName: string,
   detail: string,
+  retryAfterMs?: number,
 ): BackendError {
   const suffix = detail ? `：${detail.slice(0, 180)}` : "";
   if (status === 401 || status === 403)
@@ -37,7 +38,7 @@ function classifyHttpError(
       "rate_limited",
       `${providerName} 触发限流或配额耗尽（HTTP 429）${suffix}`,
       "openai_http_429",
-      { diagnostics: { upstream_status: status } },
+      { retryAfterMs, diagnostics: { upstream_status: status } },
     );
   if (status === 404)
     return new BackendError(
@@ -51,7 +52,7 @@ function classifyHttpError(
       "upstream_unavailable",
       `${providerName} 上游服务暂时不可用（HTTP ${status}）${suffix}`,
       `openai_http_${status}`,
-      { retryable: true, diagnostics: { upstream_status: status } },
+      { retryable: true, retryAfterMs, diagnostics: { upstream_status: status } },
     );
   return new BackendError(
     "upstream_rejected",
@@ -197,7 +198,7 @@ export class OpenAICompatibleAdapter {
             detail = text.trim();
           }
         } catch {}
-        return classifyHttpError(response.status, this.provider.name, detail);
+        return classifyHttpError(response.status, this.provider.name, detail, parseRetryAfterMs(response.headers.get("retry-after")));
       },
       onConnectionError: () =>
         new BackendError(

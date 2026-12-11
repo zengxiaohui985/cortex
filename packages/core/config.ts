@@ -22,6 +22,8 @@ export const VALID_EFFORTS = [
 ] as const;
 export const VALID_ROUTING_STRATEGIES = ["smart", "ordered"] as const;
 export type RoutingStrategy = (typeof VALID_ROUTING_STRATEGIES)[number];
+export const VALID_STICKY_MODES = ["auto", "session", "turn", "off"] as const;
+export type StickyMode = (typeof VALID_STICKY_MODES)[number];
 export type ProviderConfig = {
   name: string;
   baseUrl: string;
@@ -214,6 +216,11 @@ export function validateConfig(config: any) {
       )
     )
       fail("invalid_config", "routingStrategy must be smart or ordered");
+    if (
+      r.stickyMode !== undefined &&
+      !(VALID_STICKY_MODES as readonly string[]).includes(r.stickyMode)
+    )
+      fail("invalid_config", "stickyMode must be auto, session, turn, or off");
     if (r.stages !== undefined) {
       if (
         !Array.isArray(r.stages) ||
@@ -268,6 +275,11 @@ export function validateConfig(config: any) {
     typeof config.streamToolReasoning !== "boolean"
   )
     fail("invalid_config", "streamToolReasoning must be a boolean");
+  if (
+    config.privacyMasking !== undefined &&
+    typeof config.privacyMasking !== "boolean"
+  )
+    fail("invalid_config", "privacyMasking must be a boolean");
   if (
     config.maxConcurrency !== undefined &&
     config.maxConcurrency !== null &&
@@ -327,5 +339,8 @@ export class ConfigStore {
   }
   async updateHost(host: "127.0.0.1" | "0.0.0.0" | "::1", expectedRevision: number) {
     return this.commit({ ...this.value, host }, expectedRevision);
+  }
+  async updatePrivacyMasking(privacyMasking: boolean, expectedRevision: number) {
+    return this.commit({ ...this.value, privacyMasking }, expectedRevision);
   }
 }

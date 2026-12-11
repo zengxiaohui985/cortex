@@ -1,5 +1,6 @@
 import { handleAdminApi } from "./admin-api.ts";
 import { handleChatCompletions } from "./chat-pipeline.ts";
+import { handleBridgedProtocol } from "./protocol-bridge.ts";
 import {
   sameKey,
   loopback,
@@ -444,7 +445,12 @@ export function createGateway(
           body,
         });
       }
-      const requestKey = keyRegistry.authenticate(req.headers.authorization);
+      const authHeader =
+        req.headers.authorization ??
+        (typeof req.headers["x-api-key"] === "string"
+          ? `Bearer ${req.headers["x-api-key"]}`
+          : undefined);
+      const requestKey = keyRegistry.authenticate(authHeader);
       if (!requestKey)
         return json(res, 401, {
           error: { code: "unauthorized", message: "Invalid gateway key" },
@@ -499,9 +505,7 @@ export function createGateway(
               };
             }),
         });
-      if (req.method !== "POST" || url.pathname !== "/v1/chat/completions")
-        return json(res, 404, { error: { code: "not_found" } });
-      return await handleChatCompletions(req, res, {
+      const pipelineDeps = {
         id,
         started,
         config,
@@ -518,7 +522,22 @@ export function createGateway(
         routingPool,
         conversations,
         requestBudgetMs,
-      });
+      };
+      if (req.method === "POST" && url.pathname === "/v1/chat/completions") {
+        return await handleChatCompletions(req, res, pipelineDeps);
+      }
+      if (req.method === "POST" && url.pathname === "/v1/messages") {
+        return await handleBridgedProtocol(req, res, "anthropic", pipelineDeps);
+      }
+      if (req.method === "POST" && url.pathname === "/v1/responses") {
+        return await handleBridgedProtocol(
+          req,
+          res,
+          "openai-responses",
+          pipelineDeps,
+        );
+      }
+      return json(res, 404, { error: { code: "not_found" } });
     } catch (error) {
       sendGatewayError(res, id, error);
     }

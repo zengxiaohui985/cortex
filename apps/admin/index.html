@@ -835,20 +835,22 @@
           </div>
         </div>
         <div id="routingPoolBox" class="field full" hidden>
-          <div class="field-label-row" style="margin-bottom: 8px">
-            <span class="field-label">调度模式</span>
+          <div class="field-label-row" style="margin-bottom: 4px">
+            <span class="field-label">选路与同对话保持</span>
             <div class="row" style="gap: 8px; flex-wrap: wrap">
-              <select id="routingStrategy" style="width: auto; min-width: 155px; padding: 4px 10px; font-size: 12.5px">
+              <select id="routingStrategy" aria-label="选路方式" style="width: auto; min-width: 150px; padding: 4px 10px; font-size: 12.5px">
                 <option value="smart">智能择优（推荐）</option>
-                <option value="ordered">固定顺序</option>
+                <option value="ordered">按顺序排队</option>
               </select>
-              <select id="stickyMode" aria-label="会话粘性模式" style="width: auto; min-width: 165px; padding: 4px 10px; font-size: 12.5px">
-                <option value="auto">多轮复用：自适应缓存（推荐）</option>
-                <option value="session">多轮复用：会话固定</option>
-                <option value="turn">多轮复用：每轮重选</option>
-                <option value="off">多轮复用：关闭</option>
+              <select id="stickyMode" aria-label="同一对话是否保持线路" style="width: auto; min-width: 185px; padding: 4px 10px; font-size: 12.5px">
+                <option value="auto">同对话：智能保持（推荐）</option>
+                <option value="session">同对话：全程固定同一线路</option>
+                <option value="turn">同对话：每发一句重新选路</option>
               </select>
             </div>
+          </div>
+          <div id="stickyModeHint" class="muted" style="font-size: 11.5px; margin-bottom: 8px; line-height: 1.5">
+            同一场聊天默认继续用上次的客户端，可复用上下文缓存更快更省；若连续未命中缓存且池内有明显更优线路，会自动切换。
           </div>
           <div class="field-label-row">
             <span class="field-label"
@@ -2995,8 +2997,26 @@
       $("routeModeAuto").onclick = () => setRouteMode(true);
       $("fallbackEnabled").onchange = () =>
         setRouteMode($("fallbackEnabled").checked);
+      function syncStickyModeHint() {
+        const el = $("stickyModeHint");
+        if (!el) return;
+        const mode = $("stickyMode")?.value || "auto";
+        if (mode === "session") {
+          el.textContent =
+            "只要当前客户端不报错，整场对话一直固定用同一条线路，绝不中途换线。";
+        } else if (mode === "turn" || mode === "off") {
+          el.textContent =
+            "不记住上一句用的客户端，每发一条消息都重新按实时状态选最优线路（适合单轮独立问答）。";
+        } else {
+          el.textContent =
+            "同一场聊天默认继续用上次的客户端，可复用上下文缓存更快更省；若连续未命中缓存且池内有明显更优线路，会自动切换。";
+        }
+      }
       if ($("routingStrategy")) {
         $("routingStrategy").onchange = () => syncRouteModeUI();
+      }
+      if ($("stickyMode")) {
+        $("stickyMode").onchange = () => syncStickyModeHint();
       }
       $("addRouteStage").onclick = () => {
         const last = editingStages[editingStages.length - 1];
@@ -3054,9 +3074,12 @@
         }
         if ($("stickyMode")) {
           $("stickyMode").value =
-            ["auto", "session", "turn", "off"].includes(r.stickyMode)
-              ? r.stickyMode
-              : "auto";
+            r.stickyMode === "session"
+              ? "session"
+              : r.stickyMode === "turn" || r.stickyMode === "off"
+                ? "turn"
+                : "auto";
+          syncStickyModeHint();
         }
         editingStages =
           Array.isArray(r.stages) && r.stages.length
@@ -3311,7 +3334,7 @@
             return;
           }
           const stickyLabel = (m) =>
-            ({ auto: "自适应粘性", session: "会话固定", turn: "按轮重评", off: "无粘性" })[m] || m;
+            ({ auto: "同对话智能保持", session: "同对话全程固定", turn: "每轮重新选路", off: "每轮重新选路" })[m] || m;
           box.innerHTML = list
             .map((d) => {
               const t = d.timestamp ? new Date(d.timestamp).toLocaleTimeString() : "";
@@ -3326,7 +3349,7 @@
                     : '<span class="tag neutral">进行中</span>';
               const metaParts = [
                 d.strategy === "ordered" ? "顺序" : "智能择优",
-                d.stickyHit ? "命中粘性" : stickyLabel(d.stickyMode),
+                d.stickyHit ? "延续上次线路" : stickyLabel(d.stickyMode),
                 d.ttftMs != null ? `TTFT ${d.ttftMs}ms` : "",
                 d.cachedInputTokens > 0 ? `缓存 ${d.cachedInputTokens} tok` : "",
                 d.effortRequested && d.effortResolved && d.effortRequested !== d.effortResolved

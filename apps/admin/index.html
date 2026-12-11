@@ -10,7 +10,7 @@
       type="image/png"
       href="/admin/logo-light.png"
     />
-    <link rel="stylesheet" href="/admin/style.css?v=macos-glass-5" />
+    <link rel="stylesheet" href="/admin/style.css?v=macos-glass-6" />
   </head>
   <body>
     <a class="skip" href="#main">跳至主要内容</a>
@@ -1425,7 +1425,7 @@
       };
       function checkinBadgeKind(status) {
         if (status === "claimed") return "good";
-        if (status === "available") return "info";
+        if (status === "available") return "warn";
         if (
           status === "login_required" ||
           status === "authorization_required" ||
@@ -1478,6 +1478,9 @@
           `今日已签到 ${completed} / ${data.platforms.length} 个平台 · 每天 ${data.settings.time}（北京时间）自动检查`;
         for (const p of data.platforms) {
           const needsAuth = p.status === "authorization_required";
+          const confirmed = data.todayPoints.find(
+            (x) => x.backend === p.backend,
+          )?.points;
           const card = text("article", "", "panel checkin-card");
           const head = text("div", "", "checkin-card-head");
           const ckId = String(p.backend || p.name || "").toLowerCase();
@@ -1497,50 +1500,68 @@
           const ckNameWrap = text("div", "", "q-name-wrap");
           const ckAv = text("span", ckAvChar, "q-avatar");
           ckAv.style.background = ckAvBg;
-          ckNameWrap.append(ckAv, text("h3", p.name));
+          const ckMeta = text("div", "", "q-name-meta");
+          ckMeta.append(text("h3", p.name));
+          const subText = needsAuth
+            ? "需前往渠道管理完成授权"
+            : p.status === "claimed"
+              ? "今日已完成签到"
+              : p.status === "available"
+                ? "今日可领取签到奖励"
+                : p.message || "每日自动检查状态";
+          ckMeta.append(text("div", subText, "q-tier"));
+          ckNameWrap.append(ckAv, ckMeta);
           head.append(ckNameWrap);
           if (!needsAuth) {
-            head.append(
-              badge(
-                checkinLabels[p.status] || "尚未查询",
-                checkinBadgeKind(p.status),
-              ),
-            );
+            const pillText =
+              p.status === "claimed"
+                ? "今日已签"
+                : p.status === "available"
+                  ? "今日未签"
+                  : checkinLabels[p.status] || "尚未查询";
+            head.append(badge(pillText, checkinBadgeKind(p.status)));
+          } else {
+            head.append(badge("需授权", "warn"));
           }
           card.append(head);
 
-          const kv = document.createElement("dl");
-          kv.className = "checkin-kv";
-          const confirmed = data.todayPoints.find(
-            (x) => x.backend === p.backend,
-          )?.points;
-          const addRow = (k, v) => {
-            kv.append(text("dt", k), text("dd", v));
-          };
-          addRow(
-            "今日奖励",
-            p.expectedPoints == null ? "—" : tokens(p.expectedPoints) + " 积分",
-          );
-          addRow(
-            "今日已领",
-            confirmed == null ? "—" : tokens(confirmed) + " 积分",
-          );
+          const hero = text("div", "", "checkin-hero-row");
+          const heroPoints =
+            confirmed != null
+              ? "+" + tokens(confirmed) + " 积分"
+              : p.expectedPoints != null
+                ? "+" + tokens(p.expectedPoints) + " 积分"
+                : needsAuth
+                  ? "待授权"
+                  : p.status === "claimed"
+                    ? "已领取"
+                    : p.status === "available"
+                      ? "待签到"
+                      : "暂不可用";
+          const heroVal = text("span", heroPoints, "checkin-hero-val");
+          const lastRec = (data.records || []).find((r) => r.backend === p.backend);
+          let heroHintText = "";
           if (p.expiresAt) {
-            addRow(
-              "积分到期",
-              new Date(p.expiresAt).toLocaleString("zh-CN", { hour12: false }),
-            );
+            const exp = new Date(p.expiresAt);
+            heroHintText =
+              "到期：" +
+              exp.toLocaleDateString("zh-CN", { month: "2-digit", day: "2-digit" });
+          } else if (lastRec?.updatedAt) {
+            const d = new Date(lastRec.updatedAt);
+            heroHintText =
+              "上次：" +
+              d.toLocaleTimeString("zh-CN", {
+                hour: "2-digit",
+                minute: "2-digit",
+                hour12: false,
+              });
+          } else if (!needsAuth && p.message) {
+            heroHintText = p.message;
           }
-          card.append(kv);
-
-          const msg = text(
-            "p",
-            needsAuth
-              ? "请前往「渠道管理 → 本地客户端」完成授权"
-              : p.message || "",
-            "muted checkin-card-msg",
-          );
-          card.append(msg);
+          const heroHint = text("span", heroHintText, "checkin-hero-hint");
+          if (p.message) heroHint.title = p.message;
+          hero.append(heroVal, heroHint);
+          card.append(hero);
 
           const foot = text("div", "", "checkin-card-foot");
           const label = text("label", "", "checkin-auto-toggle"),

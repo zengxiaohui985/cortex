@@ -3549,3 +3549,22 @@ footer {
   flex-wrap: nowrap;
   gap: 5px;
 }
+
+/* Requests topbar search & filter alignment */
+.req-top-actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.req-top-actions .req-search-input {
+  width: 220px;
+  min-height: 36px;
+  height: 36px;
+  background: var(--panel-solid);
+}
+
+.req-top-actions .req-backend-select {
+  min-height: 36px;
+  height: 36px;
+  background: var(--panel-solid);
+}

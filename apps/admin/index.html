@@ -10,7 +10,7 @@
       type="image/png"
       href="/admin/logo-light.png"
     />
-    <link rel="stylesheet" href="/admin/style.css?v=macos-glass-4" />
+    <link rel="stylesheet" href="/admin/style.css?v=macos-glass-5" />
   </head>
   <body>
     <a class="skip" href="#main">跳至主要内容</a>
@@ -124,6 +124,37 @@
         <div id="mappingsTopActions" class="top-actions" hidden>
           <button id="refreshDecisions" type="button" class="small">↻ 刷新决策</button>
           <button id="newMapping" type="button" class="primary">+ 添加模型</button>
+        </div>
+        <div id="requestsTopActions" class="top-actions req-top-actions" hidden>
+          <input
+            id="requestSearch"
+            type="search"
+            class="req-search-input"
+            placeholder="搜索模型、渠道或密钥…"
+            aria-label="搜索调用记录"
+          />
+          <div class="ua-seg" id="requestStatusSeg" role="tablist" aria-label="按状态筛选">
+            <button type="button" class="active" data-req-status="">全部</button>
+            <button type="button" data-req-status="succeeded">成功</button>
+            <button type="button" data-req-status="failed">失败</button>
+            <button type="button" data-req-status="cancelled">已取消</button>
+          </div>
+          <select id="requestStatus" aria-label="按状态筛选" hidden>
+            <option value="">全部状态</option>
+            <option value="succeeded">成功</option>
+            <option value="failed">失败</option>
+            <option value="cancelled">已取消</option>
+          </select>
+          <select id="requestBackend" class="req-backend-select" aria-label="按客户端筛选">
+            <option value="">全部客户端</option>
+            <option value="antigravity-client">Antigravity</option>
+            <option value="codex-client">Codex</option>
+            <option value="phanthy-client">PhanthyWork</option>
+            <option value="workbuddy-client">WorkBuddy</option>
+            <option value="trae-client">Trae</option>
+            <option value="qoder-client">Qoder</option>
+            <option value="minimax-client">MiniMax Code</option>
+          </select>
         </div>
       </header>
       <div id="notice" class="notice" role="status" aria-live="polite"></div>
@@ -377,40 +408,6 @@
       </section>
       <section data-panel="requests" hidden aria-labelledby="pageTitle">
         <section class="panel">
-          <div class="panel-head req-panel-head">
-            <div class="req-filter-bar">
-              <input
-                id="requestSearch"
-                type="search"
-                class="req-search-input"
-                placeholder="搜索模型、渠道或密钥…"
-                aria-label="搜索调用记录"
-              />
-              <div class="ua-seg" id="requestStatusSeg" role="tablist" aria-label="按状态筛选">
-                <button type="button" class="active" data-req-status="">全部</button>
-                <button type="button" data-req-status="succeeded">成功</button>
-                <button type="button" data-req-status="failed">失败</button>
-                <button type="button" data-req-status="cancelled">已取消</button>
-              </div>
-              <select id="requestStatus" aria-label="按状态筛选" hidden>
-                <option value="">全部状态</option>
-                <option value="succeeded">成功</option>
-                <option value="failed">失败</option>
-                <option value="cancelled">已取消</option>
-              </select>
-              <select id="requestBackend" class="req-backend-select" aria-label="按客户端筛选">
-                <option value="">全部客户端</option>
-                <option value="antigravity-client">Antigravity</option>
-                <option value="codex-client">Codex</option>
-                <option value="phanthy-client">PhanthyWork</option>
-                <option value="workbuddy-client">WorkBuddy</option>
-                <option value="trae-client">Trae</option>
-                <option value="qoder-client">Qoder</option>
-                <option value="minimax-client">MiniMax Code</option>
-              </select>
-            </div>
-            <span class="badge" id="logCount">—</span>
-          </div>
           <div class="scroll">
             <table class="req-table">
               <thead>
@@ -432,7 +429,10 @@
             class="table-footer row between"
             style="flex-wrap: wrap; gap: 10px"
           >
-            <span id="logPageInfo">第 1 / 1 页</span>
+            <div class="row" style="gap: 10px">
+              <span id="logPageInfo">第 1 / 1 页</span>
+              <span class="badge" id="logCount">—</span>
+            </div>
             <div class="row" style="gap: 8px">
               <select
                 id="logPageSize"
@@ -1715,6 +1715,8 @@
           $("pageDescription").textContent = descriptions[view][1];
         if ($("mappingsTopActions"))
           $("mappingsTopActions").hidden = view !== "mappings";
+        if ($("requestsTopActions"))
+          $("requestsTopActions").hidden = view !== "requests";
         if (view !== "keys") hideKey();
         if (
           snapshot &&

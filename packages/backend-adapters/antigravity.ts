@@ -6,16 +6,16 @@ import { AntigravitySummaries } from "./reasoning.ts";
 import { randomUUID } from "node:crypto";
 import { hashValue, messageHash } from "../core/session-cache.ts";
 import { setTimeout as delay } from "node:timers/promises";
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
 import { connect } from "node:http2";
-const exec = promisify(execFile);
 import { BackendError } from "./error.ts";
 import {
-  listWin32ListeningPorts,
-  listWin32Processes,
-  type Win32ProcessInfo,
-} from "./win32-process.ts";
+  listProcessListeningPorts,
+  listUserProcesses,
+  readProcessEnvironment,
+  supportsProcessDiscovery,
+  type OsProcessInfo,
+} from "./os-process.ts";
+import { parseDarwinLsofPorts } from "./darwin-process.ts";
 export { BackendError } from "./error.ts";
 export type Endpoint = { pid: number; port: number; csrf: string };
 import { resourceLimits } from "../core/resource-limits.ts";
@@ -44,12 +44,24 @@ export function parseCandidates(output: string) {
     ];
   });
 }
-export function parseWin32Candidates(processes: Win32ProcessInfo[]) {
+export function parseAntigravityProcesses(
+  processes: OsProcessInfo[],
+  platform: NodeJS.Platform = process.platform,
+) {
   return processes.flatMap((proc) => {
     const cmd = proc.commandLine || "";
     const exe = proc.executablePath || proc.name || "";
-    const haystack = `${exe} ${cmd}`.toLowerCase();
-    if (!haystack.includes("language_server")) return [];
+    if (platform === "darwin") {
+      if (
+        !cmd.includes(
+          "/Applications/Antigravity.app/Contents/Resources/bin/language_server",
+        )
+      )
+        return [];
+    } else {
+      const haystack = `${exe} ${cmd}`.toLowerCase();
+      if (!haystack.includes("language_server")) return [];
+    }
     const token = cmd.match(
       /(?:^|\s)--csrf_token(?:=|\s+)"?([a-zA-Z0-9_-]+)"?/,
     )?.[1];
@@ -62,20 +74,16 @@ export function parseWin32Candidates(processes: Win32ProcessInfo[]) {
     ];
   });
 }
+export function parseWin32Candidates(processes: OsProcessInfo[]) {
+  return parseAntigravityProcesses(processes, "win32");
+}
 export function extractLocalCsrf(environment: string): string | undefined {
   return environment.match(
     /(?:^|\s)ANTIGRAVITY_SERVER_CSRF_TOKEN=([A-Za-z0-9_-]{8,256})(?=\s|$)/,
   )?.[1];
 }
 export function parsePorts(output: string): number[] {
-  return [
-    ...new Set(
-      output.split("\n").flatMap((line) => {
-        const m = line.match(/^n(?:127\.0\.0\.1|localhost|\[::1\]|\*):(\d+)$/);
-        return m ? [Number(m[1])] : [];
-      }),
-    ),
-  ];
+  return parseDarwinLsofPorts(output);
 }
 export async function rpc(
   endpoint: Endpoint,
@@ -232,27 +240,15 @@ export async function rpc(
 async function discoverAntigravityFresh(
   selectedPid?: number,
 ): Promise<Endpoint> {
-  if (process.platform !== "darwin" && process.platform !== "win32")
+  if (!supportsProcessDiscovery())
     throw new BackendError(
       "unsupported_platform",
       "Antigravity discovery currently supports macOS and Windows",
     );
-  let candidates: Array<{
-    pid: number;
-    csrf: string | undefined;
-    stdinAuth: boolean;
-  }>;
-  if (process.platform === "win32") {
-    const procs = await listWin32Processes({ nameLike: "%language_server%" });
-    candidates = parseWin32Candidates(procs);
-  } else {
-    const { stdout } = await exec(
-      "/bin/ps",
-      ["-U", String(process.getuid!()), "-o", "pid=,args="],
-      { maxBuffer: 8 * 1024 * 1024 },
-    );
-    candidates = parseCandidates(stdout);
-  }
+  const procs = await listUserProcesses({
+    win32NameLike: "%language_server%",
+  });
+  let candidates = parseAntigravityProcesses(procs);
   if (selectedPid !== undefined)
     candidates = candidates.filter((x) => x.pid === selectedPid);
   if (!candidates.length)
@@ -266,16 +262,12 @@ async function discoverAntigravityFresh(
       "Multiple Antigravity services found; select a PID explicitly",
     );
   const candidate = candidates[0];
-  if (!candidate.csrf && process.platform === "darwin") {
+  if (!candidate.csrf) {
     // Explicitly authorized by this device's owner. Only extract the service-local
     // CSRF variable; never log the process environment or persist the token.
     try {
-      const { stdout: environment } = await exec(
-        "/bin/ps",
-        ["eww", "-p", String(candidate.pid), "-o", "command="],
-        { maxBuffer: 4 * 1024 * 1024 },
-      );
-      candidate.csrf = extractLocalCsrf(environment);
+      const environment = await readProcessEnvironment(candidate.pid);
+      if (environment) candidate.csrf = extractLocalCsrf(environment);
     } catch {
       throw new BackendError(
         "local_auth_unavailable",
@@ -288,21 +280,7 @@ async function discoverAntigravityFresh(
       "local_auth_unavailable",
       "Local service CSRF is unavailable",
     );
-  let portList: number[];
-  if (process.platform === "win32") {
-    portList = await listWin32ListeningPorts(candidate.pid);
-  } else {
-    const ports = await exec("/usr/sbin/lsof", [
-      "-a",
-      "-p",
-      String(candidate.pid),
-      "-iTCP",
-      "-sTCP:LISTEN",
-      "-Pn",
-      "-Fn",
-    ]);
-    portList = parsePorts(ports.stdout);
-  }
+  const portList = await listProcessListeningPorts(candidate.pid);
   // Read-only probes may run together. Slow auxiliary listeners must not delay
   // checking the model RPC listener or wipe caches; inference itself is never retried here.
   const probeController = new AbortController();

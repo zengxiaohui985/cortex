@@ -946,6 +946,86 @@ summary:focus-visible {
   margin-top: 2px;
 }
 
+
+.quota-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.quota-pager {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px;
+  border-radius: 999px;
+  background: var(--seg-bg);
+  border: 1px solid var(--line);
+}
+
+.quota-nav-btn {
+  width: 26px;
+  height: 26px;
+  min-height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text);
+  font-size: 16px;
+  line-height: 1;
+  box-shadow: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.quota-nav-btn:hover {
+  background: var(--seg-active-bg);
+  box-shadow: var(--seg-active-shadow);
+}
+
+.quota-page-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted);
+  padding: 0 5px;
+}
+
+.quota-grid.is-paged {
+  min-height: 330px;
+  align-content: start;
+}
+
+.quota-dots {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  margin-top: 12px;
+}
+
+.quota-dot {
+  width: 7px;
+  height: 7px;
+  min-height: 7px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: var(--line-strong, rgba(100, 116, 139, 0.32));
+  box-shadow: none;
+  transition: width 0.18s ease, background 0.18s ease;
+}
+
+.quota-dot:hover {
+  background: var(--muted);
+}
+
+.quota-dot.active {
+  width: 20px;
+  background: var(--accent);
+}
+
 .quota-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

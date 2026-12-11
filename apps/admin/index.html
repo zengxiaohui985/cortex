@@ -152,11 +152,19 @@
               <h2 id="quotaTitle">客户端实时额度卡片</h2>
               <p class="section-sub">带「临期优先」标签的额度包将在智能路由中自动获得优先消耗加权</p>
             </div>
-            <span class="badge info">每 30 秒静默同步</span>
+            <div class="quota-head-right">
+              <span class="badge info">每 30 秒静默同步</span>
+              <div class="quota-pager" id="quotaPager" hidden>
+                <button id="quotaPrev" type="button" class="quota-nav-btn" aria-label="上一页">‹</button>
+                <span class="quota-page-label mono" id="quotaPageLabel">1 / 1</span>
+                <button id="quotaNext" type="button" class="quota-nav-btn" aria-label="下一页">›</button>
+              </div>
+            </div>
           </div>
           <div id="quotaCards" class="quota-grid" aria-busy="true">
             <p class="muted" role="status">正在读取会员额度…</p>
           </div>
+          <div class="quota-dots" id="quotaDots" hidden aria-label="额度页码"></div>
         </section>
         <section class="panel section-gap" aria-labelledby="usageTitle">
           <div class="panel-head">
@@ -3922,17 +3930,59 @@
           },
         ];
       }
+      let quotaCarouselPage = 0;
+      const QUOTA_PAGE_SIZE = 6;
       function renderQuotas() {
         syncNavCounts();
         const cards = $("quotaCards");
+        const pager = $("quotaPager");
+        const dots = $("quotaDots");
         cards.replaceChildren();
         if (!quotaReport) {
+          cards.classList.remove("is-paged");
+          if (pager) pager.hidden = true;
+          if (dots) dots.hidden = true;
           cards.append(text("p", "正在读取会员额度…", "muted"));
           return;
         }
+        const entries = [];
         for (const backend of quotaReport.backends || []) {
           const groups = quotaDisplayGroups(backend);
-          for (const group of groups) {
+          for (const group of groups) entries.push({ backend, group });
+        }
+        const totalPages = Math.max(1, Math.ceil(entries.length / QUOTA_PAGE_SIZE));
+        if (quotaCarouselPage >= totalPages) quotaCarouselPage = totalPages - 1;
+        if (quotaCarouselPage < 0) quotaCarouselPage = 0;
+        const paged = totalPages > 1;
+        cards.classList.toggle("is-paged", paged);
+        if (pager) {
+          pager.hidden = !paged;
+          if ($("quotaPageLabel")) {
+            $("quotaPageLabel").textContent = (quotaCarouselPage + 1) + " / " + totalPages;
+          }
+        }
+        if (dots) {
+          dots.hidden = !paged;
+          dots.replaceChildren();
+          if (paged) {
+            for (let i = 0; i < totalPages; i++) {
+              const dot = document.createElement("button");
+              dot.type = "button";
+              dot.className = "quota-dot" + (i === quotaCarouselPage ? " active" : "");
+              dot.setAttribute("aria-label", "第 " + (i + 1) + " 页");
+              dot.onclick = () => {
+                quotaCarouselPage = i;
+                renderQuotas();
+              };
+              dots.append(dot);
+            }
+          }
+        }
+        const visible = entries.slice(
+          quotaCarouselPage * QUOTA_PAGE_SIZE,
+          (quotaCarouselPage + 1) * QUOTA_PAGE_SIZE,
+        );
+        for (const { backend, group } of visible) {
             const card = text("article", "", "quota-card");
             const bid = String(backend.backend || backend.name || "").toLowerCase();
             const avatarMap = {
@@ -4047,8 +4097,29 @@
               card.append(row);
             }
             cards.append(card);
-          }
         }
+      }
+      if ($("quotaPrev")) {
+        $("quotaPrev").onclick = () => {
+          const total = (quotaReport?.backends || []).reduce(
+            (sum, b) => sum + quotaDisplayGroups(b).length,
+            0,
+          );
+          const pages = Math.max(1, Math.ceil(total / QUOTA_PAGE_SIZE));
+          quotaCarouselPage = (quotaCarouselPage - 1 + pages) % pages;
+          renderQuotas();
+        };
+      }
+      if ($("quotaNext")) {
+        $("quotaNext").onclick = () => {
+          const total = (quotaReport?.backends || []).reduce(
+            (sum, b) => sum + quotaDisplayGroups(b).length,
+            0,
+          );
+          const pages = Math.max(1, Math.ceil(total / QUOTA_PAGE_SIZE));
+          quotaCarouselPage = (quotaCarouselPage + 1) % pages;
+          renderQuotas();
+        };
       }
       async function loadQuotas(force = false) {
         if (quotaLoading) return;

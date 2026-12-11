@@ -835,26 +835,16 @@
           </div>
         </div>
         <div id="routingPoolBox" class="field full" hidden>
-          <div class="field-label-row" style="margin-bottom: 4px">
-            <span class="field-label">选路与同对话保持</span>
-            <div class="row" style="gap: 8px; flex-wrap: wrap">
-              <select id="routingStrategy" aria-label="选路方式" style="width: auto; min-width: 150px; padding: 4px 10px; font-size: 12.5px">
-                <option value="smart">智能择优（推荐）</option>
-                <option value="ordered">按顺序排队</option>
-              </select>
-              <select id="stickyMode" aria-label="同一对话是否保持线路" style="width: auto; min-width: 185px; padding: 4px 10px; font-size: 12.5px">
-                <option value="auto">同对话：智能保持（推荐）</option>
-                <option value="session">同对话：全程固定同一线路</option>
-                <option value="turn">同对话：每发一句重新选路</option>
-              </select>
-            </div>
-          </div>
-          <div id="stickyModeHint" class="muted" style="font-size: 11.5px; margin-bottom: 8px; line-height: 1.5">
-            同一场聊天默认继续用上次的客户端，可复用上下文缓存更快更省；若连续未命中缓存且池内有明显更优线路，会自动切换。
+          <div class="field-label-row" style="margin-bottom: 8px">
+            <span class="field-label">匹配方式</span>
+            <select id="routingStrategy" aria-label="匹配方式" style="width: auto; min-width: 170px; padding: 4px 10px; font-size: 12.5px">
+              <option value="smart">智能择优（推荐）</option>
+              <option value="ordered">固定顺序</option>
+            </select>
           </div>
           <div class="field-label-row">
             <span class="field-label"
-              >候选线路池
+              >路由池
               <span id="routingStrategyHint" class="muted" style="font-weight: 400; font-size: 11.5px"
                 >· 首轮按健康度/延迟/余量/并发自动择优，同会话粘性复用，异常自动降级</span
               ></span
@@ -2997,26 +2987,8 @@
       $("routeModeAuto").onclick = () => setRouteMode(true);
       $("fallbackEnabled").onchange = () =>
         setRouteMode($("fallbackEnabled").checked);
-      function syncStickyModeHint() {
-        const el = $("stickyModeHint");
-        if (!el) return;
-        const mode = $("stickyMode")?.value || "auto";
-        if (mode === "session") {
-          el.textContent =
-            "只要当前客户端不报错，整场对话一直固定用同一条线路，绝不中途换线。";
-        } else if (mode === "turn" || mode === "off") {
-          el.textContent =
-            "不记住上一句用的客户端，每发一条消息都重新按实时状态选最优线路（适合单轮独立问答）。";
-        } else {
-          el.textContent =
-            "同一场聊天默认继续用上次的客户端，可复用上下文缓存更快更省；若连续未命中缓存且池内有明显更优线路，会自动切换。";
-        }
-      }
       if ($("routingStrategy")) {
         $("routingStrategy").onchange = () => syncRouteModeUI();
-      }
-      if ($("stickyMode")) {
-        $("stickyMode").onchange = () => syncStickyModeHint();
       }
       $("addRouteStage").onclick = () => {
         const last = editingStages[editingStages.length - 1];
@@ -3072,15 +3044,7 @@
           $("routingStrategy").value =
             r.routingStrategy === "ordered" ? "ordered" : "smart";
         }
-        if ($("stickyMode")) {
-          $("stickyMode").value =
-            r.stickyMode === "session"
-              ? "session"
-              : r.stickyMode === "turn" || r.stickyMode === "off"
-                ? "turn"
-                : "auto";
-          syncStickyModeHint();
-        }
+
         editingStages =
           Array.isArray(r.stages) && r.stages.length
             ? r.stages.map((st) => ({
@@ -3333,13 +3297,12 @@
               '<div class="muted" style="font-size: 12.5px">暂无路由决策记录，发起对话后将自动显示。</div>';
             return;
           }
-          const stickyLabel = (m) =>
-            ({ auto: "同对话智能保持", session: "同对话全程固定", turn: "每轮重新选路", off: "每轮重新选路" })[m] || m;
+
           box.innerHTML = list
             .map((d) => {
               const t = d.timestamp ? new Date(d.timestamp).toLocaleTimeString() : "";
               const chosenText = d.chosen
-                ? `${shortBackendLabel(d.chosen.adapter)} / ${d.chosen.model}`
+                ? `${backendLabel(d.chosen.adapter)} / ${d.chosen.model}`
                 : "—";
               const outcomeTag =
                 d.outcome === "ok"
@@ -3349,7 +3312,7 @@
                     : '<span class="tag neutral">进行中</span>';
               const metaParts = [
                 d.strategy === "ordered" ? "顺序" : "智能择优",
-                d.stickyHit ? "延续上次线路" : stickyLabel(d.stickyMode),
+                d.stickyHit ? "延续上次线路" : "新选线路",
                 d.ttftMs != null ? `TTFT ${d.ttftMs}ms` : "",
                 d.cachedInputTokens > 0 ? `缓存 ${d.cachedInputTokens} tok` : "",
                 d.effortRequested && d.effortResolved && d.effortRequested !== d.effortResolved
@@ -3367,7 +3330,7 @@
                         : "候选";
                   const sc = c.score !== null && c.score !== undefined ? `${c.score} 分` : "—";
                   return `<div class="row between" style="font-size:12px; padding:3px 0; border-bottom:1px dashed var(--line)">
-                    <span>${esc(shortBackendLabel(c.adapter))} / <code>${esc(c.model)}</code></span>
+                    <span>${esc(backendLabel(c.adapter))} / <code>${esc(c.model)}</code></span>
                     <span class="muted">${esc(sc)} · ${esc(st)}</span>
                   </div>`;
                 })
@@ -3389,9 +3352,10 @@
             })
             .join("");
         } catch (err) {
-          const msg = String(err?.message || "").includes("404") || String(err?.code || "") === "not_found"
+          const detail = String(err?.message || "");
+          const msg = detail.includes("404") || String(err?.code || "") === "not_found"
             ? "后台服务尚未加载该接口，请重启 Cortex 服务后点击刷新。"
-            : "加载路由决策失败，请重启服务或点击刷新重试。";
+            : "加载路由决策失败" + (detail ? "：" + detail : "，请点击刷新重试。");
           box.innerHTML =
             '<div class="muted" style="font-size: 12.5px">' + esc(msg) + '</div>';
         }
@@ -4524,12 +4488,7 @@
                     $("routingStrategy")?.value === "ordered"
                       ? "ordered"
                       : "smart",
-                  stickyMode:
-                    ["auto", "session", "turn", "off"].includes(
-                      $("stickyMode")?.value,
-                    )
-                      ? $("stickyMode").value
-                      : "auto",
+
                 }
               : {}),
             limits: {

@@ -10,7 +10,7 @@
       type="image/png"
       href="/admin/logo-light.png"
     />
-    <link rel="stylesheet" href="/admin/style.css" />
+    <link rel="stylesheet" href="/admin/style.css?v=macos-glass-4" />
   </head>
   <body>
     <a class="skip" href="#main">跳至主要内容</a>
@@ -120,6 +120,10 @@
         <div>
           <h1 id="pageTitle">概览</h1>
           <p id="pageDescription" class="page-subtitle">实时查看各客户端会员额度卡片、今日用量与缓存命中率</p>
+        </div>
+        <div id="mappingsTopActions" class="top-actions" hidden>
+          <button id="refreshDecisions" type="button" class="small">↻ 刷新决策</button>
+          <button id="newMapping" type="button" class="primary">+ 添加模型</button>
         </div>
       </header>
       <div id="notice" class="notice" role="status" aria-live="polite"></div>
@@ -310,19 +314,16 @@
       </section>
       <section data-panel="mappings" hidden aria-labelledby="pageTitle">
         <div class="panel">
-          <div class="panel-head">
-            <div class="filter-pills" id="routeBackendFilters">
+          <div class="panel-head mappings-filter-head">
+            <div class="mappings-pill-bar" id="routeBackendFilters">
               <button
                 type="button"
-                class="filter-pill active"
+                class="mappings-pill active"
                 data-backend=""
               >
                 全部
               </button>
             </div>
-            <button id="newMapping" type="button" class="primary">
-              + 添加模型
-            </button>
           </div>
           <div class="scroll">
             <table class="routes-table">
@@ -330,7 +331,7 @@
                 <tr>
                   <th>调用名称</th>
                   <th>路由策略</th>
-                  <th>路由池 / 上游线路</th>
+                  <th>路由池</th>
                   <th>上下文 / 输出</th>
                   <th>状态</th>
                   <th class="center-col">操作</th>
@@ -367,7 +368,7 @@
                 记录最近 50 次请求的候选打分、冷却跳过、缓存粘性与思考强度适配过程
               </p>
             </div>
-            <button id="refreshDecisions" type="button" class="small">刷新决策</button>
+            <span class="badge">点击展开打分明细</span>
           </div>
           <div id="routingDecisionsList" style="display: flex; flex-direction: column; gap: 8px">
             <div class="muted" style="font-size: 12.5px">暂无路由决策记录，发起对话后将自动显示。</div>
@@ -891,7 +892,7 @@
           </div>
           <div class="field">
             <div class="field-label-row">
-              <span class="field-label">路由池</span>
+              <span id="routePoolLabel" class="field-label">路由池</span>
               <button type="button" class="small" id="addRouteStage">
                 + 添加线路
               </button>
@@ -1712,6 +1713,8 @@
         $("pageTitle").textContent = descriptions[view][0];
         if ($("pageDescription"))
           $("pageDescription").textContent = descriptions[view][1];
+        if ($("mappingsTopActions"))
+          $("mappingsTopActions").hidden = view !== "mappings";
         if (view !== "keys") hideKey();
         if (
           snapshot &&
@@ -2388,12 +2391,11 @@
         const tbody = $("routes");
         tbody.replaceChildren();
         const entries = Object.entries(snapshot?.config.aliases || {}).filter(
-          ([, r]) =>
-            !routeBackendFilter ||
-            r.adapter === routeBackendFilter ||
-            (r.fallbackEnabled &&
-              Array.isArray(r.stages) &&
-              r.stages.some((st) => st.adapter === routeBackendFilter)),
+          ([, r]) => {
+            if (routeBackendFilter === "smart") return Boolean(r.fallbackEnabled);
+            if (routeBackendFilter === "fixed") return !r.fallbackEnabled;
+            return true;
+          },
         );
         const paged = paginateList(
           entries,
@@ -2429,11 +2431,26 @@
             strategyCell.append(badge("固定路由"));
           }
           const poolCell = document.createElement("td");
-          const poolTags = text("div", "", "tags");
+          const poolTags = text("div", "", "tags route-pool-tags");
           if (r.fallbackEnabled && Array.isArray(r.stages) && r.stages.length) {
-            for (const bName of uniqueBackends) {
+            const MAX_POOL_TAGS = 4;
+            const visible = uniqueBackends.slice(0, MAX_POOL_TAGS);
+            const overflow = uniqueBackends.length - visible.length;
+            const fullPoolTip = r.stages
+              .map(
+                (st, i) =>
+                  `${i + 1}. ${backendLabel(st.adapter)} / ${modelDisplayName(st.adapter, st.model) || "未配置"}`,
+              )
+              .join("\n");
+            for (const bName of visible) {
               poolTags.append(badge(bName));
             }
+            if (overflow > 0) {
+              const moreTag = badge("+" + overflow, "info");
+              moreTag.title = fullPoolTip;
+              poolTags.append(moreTag);
+            }
+            poolTags.title = fullPoolTip;
           } else {
             const fixedTag = badge(backendLabel(r.adapter));
             if (r.model) fixedTag.title = modelDisplayName(r.adapter, r.model);
@@ -2781,149 +2798,26 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
       function renderRouteBackendFilters() {
         const box = $("routeBackendFilters");
         if (!box) return;
-        const items = [];
-        const seen = new Set();
-        const addItem = (id, label) => {
-          if (!id || seen.has(id)) return;
-          seen.add(id);
-          items.push([id, label]);
-        };
-        for (const [id, label] of discoveredLocalBackends()) addItem(id, label);
-        for (const [id, label] of enabledProviderEntries()) addItem(id, label);
-        // Preserve any backend already referenced by existing routes so users can still filter/manage them
-        for (const r of Object.values(snapshot?.config?.aliases || {})) {
-          if (r?.adapter) addItem(r.adapter, backendLabel(r.adapter));
-          if (r?.fallbackEnabled && Array.isArray(r.stages)) {
-            for (const st of r.stages) {
-              if (st?.adapter) addItem(st.adapter, backendLabel(st.adapter));
-            }
-          }
-        }
-        if (routeBackendFilter && !seen.has(routeBackendFilter)) {
+        const allRoutes = Object.values(snapshot?.config?.aliases || {});
+        const smartCount = allRoutes.filter((r) => Boolean(r?.fallbackEnabled)).length;
+        const fixedCount = allRoutes.length - smartCount;
+        const pills = [
+          ["", `全部 (${allRoutes.length})`],
+          ["smart", `智能路由 (${smartCount})`],
+          ["fixed", `固定路由 (${fixedCount})`],
+        ];
+        if (!["", "smart", "fixed"].includes(routeBackendFilter)) {
           routeBackendFilter = "";
         }
         box.replaceChildren();
-        const allBtn = document.createElement("button");
-        allBtn.type = "button";
-        allBtn.className = "filter-pill" + (!routeBackendFilter ? " active" : "");
-        allBtn.dataset.backend = "";
-        allBtn.textContent = "全部";
-        box.append(allBtn);
-        for (const [id, label] of items) {
+        for (const [val, label] of pills) {
           const btn = document.createElement("button");
           btn.type = "button";
-          btn.className =
-            "filter-pill" + (routeBackendFilter === id ? " active" : "");
-          btn.dataset.backend = id;
+          btn.className = "mappings-pill" + (routeBackendFilter === val ? " active" : "");
+          btn.dataset.backend = val;
           btn.textContent = label;
           box.append(btn);
         }
-      }
-      function syncBackendOptions(preserveAdapter) {
-        const localEntries = discoveredLocalBackends();
-        const providerEntries = enabledProviderEntries();
-        RP_BACKENDS = [...localEntries, ...providerEntries];
-        renderRouteBackendFilters();
-        const select = $("backend");
-        if (!select) return;
-        const current = preserveAdapter ?? select.value;
-        select.replaceChildren();
-        if (localEntries.length) {
-          const localGroup = document.createElement("optgroup");
-          localGroup.label = "已发现客户端";
-          for (const [val, label] of localEntries) {
-            localGroup.append(new Option(label, val));
-          }
-          select.append(localGroup);
-        }
-        if (providerEntries.length) {
-          const provGroup = document.createElement("optgroup");
-          provGroup.label = "已启用服务商";
-          for (const [val, label] of providerEntries) {
-            provGroup.append(new Option(label, val));
-          }
-          select.append(provGroup);
-        }
-        if (
-          current &&
-          !RP_BACKENDS.some(([val]) => val === current)
-        ) {
-          const fallbackGroup = document.createElement("optgroup");
-          fallbackGroup.label = "当前配置（未检测到）";
-          fallbackGroup.append(
-            new Option(backendLabel(current) + "（未检测到）", current),
-          );
-          select.append(fallbackGroup);
-        }
-        if (!select.options.length) {
-          const emptyOpt = new Option(
-            "暂未发现可用渠道（请前往渠道管理配置）",
-            "",
-          );
-          emptyOpt.disabled = true;
-          select.append(emptyOpt);
-        } else if (
-          current &&
-          [...select.options].some((opt) => opt.value === current)
-        ) {
-          select.value = current;
-        } else {
-          select.selectedIndex = 0;
-        }
-      }
-      let editingStages = [];
-      let routingStatusCache = null;
-      async function loadRoutingStatus() {
-        try {
-          routingStatusCache = await api("routing-status");
-          if ($("routeEditorDialog")?.open && $("fallbackEnabled")?.checked) {
-            renderRouteStages();
-          }
-        } catch {}
-      }
-      function rpLiveStatusTag(adapter, model) {
-        const targets = routingStatusCache?.targets;
-        if (!Array.isArray(targets)) return "";
-        const t = targets.find((x) => x.adapter === adapter && x.model === model);
-        if (!t) return "";
-        if (t.cooldownRemainingMs > 0) {
-          const sec = Math.max(1, Math.ceil(t.cooldownRemainingMs / 1000));
-          return `<span class="badge warn" style="font-size:11px;padding:1px 6px;white-space:nowrap">冷却 ${sec}s</span>`;
-        }
-        const parts = [];
-        if (t.samples > 0) parts.push(`${Math.round(t.successRate)}%`);
-        if (typeof t.ewmaTtftMs === "number")
-          parts.push(`${(t.ewmaTtftMs / 1000).toFixed(1)}s`);
-        if (t.inFlight > 0) parts.push(`并发 ${t.inFlight}`);
-        if (!parts.length) return "";
-        return `<span class="badge" style="font-size:11px;padding:1px 6px;white-space:nowrap">${uaEscape(parts.join(" · "))}</span>`;
-      }
-      function rpQuotaHint(adapter) {
-        const b = quotaReport?.backends?.find((x) => x.backend === adapter);
-        if (!b || b.status !== "available" || !b.groups?.length) return "";
-        const g = b.groups[0];
-        if (g.credits) {
-          const parts = [];
-          const rem =
-            g.credits.availablePoints ??
-            g.credits.balancePoints ??
-            g.credits.planRemainingCredits;
-          if (typeof rem === "number")
-            parts.push(
-              "剩余 " + Math.round(rem).toLocaleString("zh-CN") + " 积分",
-            );
-          if (typeof g.credits.todayUsedPoints === "number")
-            parts.push(
-              "今日已用 " + Math.round(g.credits.todayUsedPoints) + " 积分",
-            );
-          if (parts.length) return parts.join(" · ");
-        }
-        const pcts = (g.windows || [])
-          .map((w) => w.remainingPercent)
-          .filter((n) => typeof n === "number");
-        if (pcts.length)
-          return "窗口剩余 " + Math.round(Math.min(...pcts)) + "%";
-        return "";
       }
       function rpModelsFor(adapter, currentModel) {
         const list = (catalog?.[adapter]?.models || []).map((m) => m.id);
@@ -2950,14 +2844,17 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
         if (hint) {
           hint.textContent =
             $("routingStrategy")?.value === "ordered"
-              ? "· 拖动排序，按固定顺序从上到下依次切换"
-              : "· 首轮按健康度/延迟/余量/并发自动择优，同会话粘性复用，异常自动降级";
+              ? "拖动排序，按固定顺序依次切换"
+              : "后台默认启用自适应缓存亲和";
         }
       }
       function renderRouteStages() {
         syncRouteModeUI();
         const enabled = $("fallbackEnabled").checked;
         if (!enabled) return;
+        if ($("routePoolLabel")) {
+          $("routePoolLabel").textContent = `路由池（${editingStages.length} 条线路）`;
+        }
         const list = $("routeStageList");
         list.innerHTML = "";
         editingStages.forEach((st, idx) => {

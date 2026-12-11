@@ -1219,7 +1219,7 @@ summary:focus-visible {
   margin-top: 5px;
 }
 
-.info {
+.info:not(.badge) {
   border-left: 3px solid var(--accent);
   background: var(--accent-soft-bg);
   border-radius: 0 10px 10px 0;
@@ -1228,7 +1228,7 @@ summary:focus-visible {
   color: var(--muted);
 }
 
-.info strong {
+.info:not(.badge) strong {
   color: var(--text);
   font-weight: 600;
 }
@@ -2621,6 +2621,8 @@ footer {
 
 .rp-drag-row select,
 .rp-drag-row input {
+  width: 100%;
+  min-width: 0;
   min-height: 33px;
   height: 33px;
   padding: 4px 9px;
@@ -2635,7 +2637,13 @@ footer {
 }
 
 .rp-live-meta:empty {
+  width: 0;
   min-width: 0;
+  overflow: hidden;
+}
+
+.rp-drag-row .rp-del-btn {
+  justify-self: end;
 }
 
 .rp-del-btn {
@@ -3487,4 +3495,57 @@ footer {
   margin: 0;
   font-size: 15px;
   font-weight: 700;
+}
+
+/* Mappings topbar actions & strategy filter pills (Proposal 3 exact match) */
+.top-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.mappings-filter-head {
+  margin-bottom: 12px;
+}
+
+.mappings-pill-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.mappings-pill {
+  min-height: 32px;
+  height: 32px;
+  padding: 0 13px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface-subtle);
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 550;
+  box-shadow: none;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.mappings-pill:hover {
+  border-color: var(--hover-border);
+  color: var(--text);
+}
+
+.mappings-pill.active {
+  background: var(--accent-soft-bg);
+  border-color: var(--accent-soft-border);
+  color: var(--accent);
+  font-weight: 650;
+}
+
+.route-pool-tags {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 5px;
 }

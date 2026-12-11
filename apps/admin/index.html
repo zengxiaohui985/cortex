@@ -291,55 +291,6 @@
                 >
                   全部
                 </button>
-                <button
-                  type="button"
-                  class="filter-pill"
-                  data-backend="antigravity-client"
-                >
-                  Antigravity
-                </button>
-                <button
-                  type="button"
-                  class="filter-pill"
-                  data-backend="codex-client"
-                >
-                  Codex
-                </button>
-                <button
-                  type="button"
-                  class="filter-pill"
-                  data-backend="phanthy-client"
-                >
-                  PhanthyWork
-                </button>
-                <button
-                  type="button"
-                  class="filter-pill"
-                  data-backend="workbuddy-client"
-                >
-                  WorkBuddy
-                </button>
-                <button
-                  type="button"
-                  class="filter-pill"
-                  data-backend="trae-client"
-                >
-                  Trae
-                </button>
-                <button
-                  type="button"
-                  class="filter-pill"
-                  data-backend="qoder-client"
-                >
-                  Qoder
-                </button>
-                <button
-                  type="button"
-                  class="filter-pill"
-                  data-backend="minimax-client"
-                >
-                  MiniMax Code
-                </button>
               </div>
               <button id="newMapping" type="button" class="primary">
                 + 添加模型
@@ -796,13 +747,7 @@
               >
             </div>
             <select id="backend">
-              <option value="codex-client">Codex</option>
-              <option value="antigravity-client">Antigravity</option>
-              <option value="phanthy-client">PhanthyWork</option>
-              <option value="workbuddy-client">WorkBuddy</option>
-              <option value="trae-client">Trae</option>
-              <option value="qoder-client">Qoder</option>
-              <option value="minimax-client">MiniMax Code</option>
+              <option value="">正在探测可用渠道…</option>
             </select>
           </div>
           <div class="field">
@@ -1608,7 +1553,8 @@
           void refresh().catch(() => {});
         if (view === "mappings" || view === "connect")
           loadCatalog().catch((e) => notice(e.message, true));
-        if (view === "clients") void loadClientsAndProviders();
+        if (view === "clients" || view === "mappings")
+          void loadClientsAndProviders();
         if (view === "checkins")
           void loadCheckins(false).catch((e) => notice(e.message, true));
         if (view === "analytics") void loadUsageAnalytics();
@@ -2243,10 +2189,16 @@
         }
       }
       function renderRoutes() {
+        renderRouteBackendFilters();
         const tbody = $("routes");
         tbody.replaceChildren();
         const entries = Object.entries(snapshot?.config.aliases || {}).filter(
-          ([, r]) => !routeBackendFilter || r.adapter === routeBackendFilter,
+          ([, r]) =>
+            !routeBackendFilter ||
+            r.adapter === routeBackendFilter ||
+            (r.fallbackEnabled &&
+              Array.isArray(r.stages) &&
+              r.stages.some((st) => st.adapter === routeBackendFilter)),
         );
         const paged = paginateList(
           entries,
@@ -2603,41 +2555,121 @@
         ["qoder-client", "Qoder"],
         ["minimax-client", "MiniMax Code"],
       ];
-      let RP_BACKENDS = [...BASE_RP_BACKENDS];
-      function syncBackendOptions() {
+      let RP_BACKENDS = [];
+      function discoveredLocalBackends() {
+        if (!Array.isArray(clientsState?.clients)) return [];
+        const foundIds = new Set(
+          clientsState.clients
+            .filter((c) => c.status === "found")
+            .map((c) => c.id),
+        );
+        return BASE_RP_BACKENDS.filter(([id]) => foundIds.has(id));
+      }
+      function enabledProviderEntries() {
         const effectiveProviders = providersList.length
           ? providersList
           : Object.entries(snapshot?.config?.providers || {}).map(
               ([id, p]) => ({
                 id,
                 name: p.name || id,
+                enabled: p.enabled !== false,
               }),
             );
-        const providerEntries = effectiveProviders.map((p) => [
-          "openai:" + p.id,
-          p.name + " (直连)",
-        ]);
-        RP_BACKENDS = [...BASE_RP_BACKENDS, ...providerEntries];
+        return effectiveProviders
+          .filter((p) => p.enabled !== false)
+          .map((p) => ["openai:" + p.id, (p.name || p.id) + " (直连)"]);
+      }
+      function renderRouteBackendFilters() {
+        const box = $("routeBackendFilters");
+        if (!box) return;
+        const items = [];
+        const seen = new Set();
+        const addItem = (id, label) => {
+          if (!id || seen.has(id)) return;
+          seen.add(id);
+          items.push([id, label]);
+        };
+        for (const [id, label] of discoveredLocalBackends()) addItem(id, label);
+        for (const [id, label] of enabledProviderEntries()) addItem(id, label);
+        // Preserve any backend already referenced by existing routes so users can still filter/manage them
+        for (const r of Object.values(snapshot?.config?.aliases || {})) {
+          if (r?.adapter) addItem(r.adapter, backendLabel(r.adapter));
+          if (r?.fallbackEnabled && Array.isArray(r.stages)) {
+            for (const st of r.stages) {
+              if (st?.adapter) addItem(st.adapter, backendLabel(st.adapter));
+            }
+          }
+        }
+        if (routeBackendFilter && !seen.has(routeBackendFilter)) {
+          routeBackendFilter = "";
+        }
+        box.replaceChildren();
+        const allBtn = document.createElement("button");
+        allBtn.type = "button";
+        allBtn.className = "filter-pill" + (!routeBackendFilter ? " active" : "");
+        allBtn.dataset.backend = "";
+        allBtn.textContent = "全部";
+        box.append(allBtn);
+        for (const [id, label] of items) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className =
+            "filter-pill" + (routeBackendFilter === id ? " active" : "");
+          btn.dataset.backend = id;
+          btn.textContent = label;
+          box.append(btn);
+        }
+      }
+      function syncBackendOptions(preserveAdapter) {
+        const localEntries = discoveredLocalBackends();
+        const providerEntries = enabledProviderEntries();
+        RP_BACKENDS = [...localEntries, ...providerEntries];
+        renderRouteBackendFilters();
         const select = $("backend");
         if (!select) return;
-        const current = select.value;
+        const current = preserveAdapter ?? select.value;
         select.replaceChildren();
-        const localGroup = document.createElement("optgroup");
-        localGroup.label = "客户端";
-        for (const [val, label] of BASE_RP_BACKENDS) {
-          localGroup.append(new Option(label, val));
+        if (localEntries.length) {
+          const localGroup = document.createElement("optgroup");
+          localGroup.label = "已发现客户端";
+          for (const [val, label] of localEntries) {
+            localGroup.append(new Option(label, val));
+          }
+          select.append(localGroup);
         }
-        select.append(localGroup);
         if (providerEntries.length) {
           const provGroup = document.createElement("optgroup");
-          provGroup.label = "服务商";
+          provGroup.label = "已启用服务商";
           for (const [val, label] of providerEntries) {
             provGroup.append(new Option(label, val));
           }
           select.append(provGroup);
         }
-        if (current && RP_BACKENDS.some(([val]) => val === current)) {
+        if (
+          current &&
+          !RP_BACKENDS.some(([val]) => val === current)
+        ) {
+          const fallbackGroup = document.createElement("optgroup");
+          fallbackGroup.label = "当前配置（未检测到）";
+          fallbackGroup.append(
+            new Option(backendLabel(current) + "（未检测到）", current),
+          );
+          select.append(fallbackGroup);
+        }
+        if (!select.options.length) {
+          const emptyOpt = new Option(
+            "暂未发现可用渠道（请前往渠道管理配置）",
+            "",
+          );
+          emptyOpt.disabled = true;
+          select.append(emptyOpt);
+        } else if (
+          current &&
+          [...select.options].some((opt) => opt.value === current)
+        ) {
           select.value = current;
+        } else {
+          select.selectedIndex = 0;
         }
       }
       let editingStages = [];
@@ -2742,14 +2774,20 @@
             '<select data-rp-adapter="' +
             idx +
             '">' +
-            RP_BACKENDS.map(
+            (RP_BACKENDS.some(([id]) => id === st.adapter) || !st.adapter
+              ? RP_BACKENDS
+              : [
+                  ...RP_BACKENDS,
+                  [st.adapter, backendLabel(st.adapter) + "（未检测到）"],
+                ]
+            ).map(
               ([id, label]) =>
                 '<option value="' +
-                id +
+                uaEscape(id) +
                 '" ' +
                 (id === st.adapter ? "selected" : "") +
                 ">" +
-                label +
+                uaEscape(label) +
                 "</option>",
             ).join("") +
             "</select>" +
@@ -2865,16 +2903,18 @@
             editingStages[0].model =
               currentModelValue() || editingStages[0].model;
           }
-          if (editingStages.length === 1) {
-            const alt =
-              editingStages[0].adapter === "phanthy-client"
-                ? "workbuddy-client"
-                : "phanthy-client";
-            const altModels = rpModelsFor(alt, "");
-            editingStages.push({
-              adapter: alt,
-              model: altModels[0] || editingStages[0].model,
-            });
+          if (editingStages.length === 1 && RP_BACKENDS.length > 1) {
+            const altEntry = RP_BACKENDS.find(
+              ([id]) => id !== editingStages[0].adapter,
+            );
+            if (altEntry) {
+              const alt = altEntry[0];
+              const altModels = rpModelsFor(alt, "");
+              editingStages.push({
+                adapter: alt,
+                model: altModels[0] || editingStages[0].model,
+              });
+            }
           }
         }
         renderRouteStages();
@@ -2919,8 +2959,8 @@
         return catalogPromise;
       }
       function editMapping(alias) {
-        syncBackendOptions();
         const r = snapshot.config.aliases[alias];
+        syncBackendOptions(r.adapter);
         editingAlias = alias;
         $("editorTitle").textContent = "编辑模型配置";
         $("alias").value = alias;
@@ -4314,8 +4354,11 @@
       };
       $("newMapping").onclick = () => {
         resetEditor();
+        syncBackendOptions("");
+        fillModels();
         if (!$("routeEditorDialog").open) $("routeEditorDialog").showModal();
         $("alias").focus();
+        if (!clientsState) void loadClientsAndProviders();
         loadCatalog().catch((e) => notice(e.message, true));
       };
       $("resetForm").onclick = () => {
@@ -4634,7 +4677,15 @@
           providersList = Array.isArray(pData?.providers)
             ? pData.providers
             : [];
-          syncBackendOptions();
+          syncBackendOptions(
+            $("routeEditorDialog")?.open && editingAlias
+              ? snapshot?.config?.aliases?.[editingAlias]?.adapter
+              : undefined,
+          );
+          if ($("routeEditorDialog")?.open) {
+            fillModels(currentModelValue());
+            if ($("fallbackEnabled")?.checked) renderRouteStages();
+          }
           renderClientsPanel();
         } catch (e) {
           if (view === "clients") notice(e.message, true);

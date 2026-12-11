@@ -608,11 +608,12 @@ export async function handleChatCompletions(
         );
       };
       let emitted = false;
+      let reasoningClosed = false;
       let textStream: DelimitedTextStream | undefined;
       let reasoningSent = 0;
       let receivedBodyBytes = 0;
       const flushReasoning = (final = false) => {
-        if (!value.stream) return;
+        if (!value.stream || reasoningClosed) return;
         const hasNew = reasoningSent < reasoningText.length;
         if (!hasNew && !final) return;
         const raw = hasNew ? reasoningText.slice(reasoningSent) : "";
@@ -624,6 +625,7 @@ export async function handleChatCompletions(
           ? runOnStreamChunk(activeMiddlewares, raw, mwCtx, final, "reasoning")
           : raw;
         if (outText) event({ role: "assistant", reasoning_content: outText });
+        if (final) reasoningClosed = true;
       };
       const receiveReasoning = (text: string) => {
         if (cancel.signal.aborted) return;
@@ -708,6 +710,7 @@ export async function handleChatCompletions(
                 receivedBodyBytes = 0;
                 firstReasoningMs = null;
                 emitted = false;
+                reasoningClosed = false;
                 if (mwCtx.privacyMasking) {
                   (mwCtx.state.privacyMaskSession as { resetStreamState?: () => void } | undefined)?.resetStreamState?.();
                 }

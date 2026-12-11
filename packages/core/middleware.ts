@@ -61,8 +61,8 @@ function buildSyntheticToken(kind: MaskKind, index: number, match: string): stri
   const padded = String(index).padStart(4, "0");
   switch (kind) {
     case "EMAIL":
-      // RFC 2606 reserved .invalid domain — natural email shape so LLMs don't break character
-      return `user${index}@example.invalid`;
+      // RFC 2606 reserved example.com — completely natural email shape so LLMs don't suspect masking
+      return `user${index}@example.com`;
     case "PHONE":
       // Preserve rough locale shape using reserved/synthetic number ranges
       return match.startsWith("+1")

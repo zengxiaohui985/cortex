@@ -264,22 +264,22 @@ test("PrivacyMaskSession uses realistic synthetic tokens and unmasks split conte
   assert.ok(!maskedMsgs[0].content.includes(email));
   assert.ok(!maskedMsgs[0].content.includes(phone));
   assert.match(maskedMsgs[0].content, /sk-cortex-masked-key-0001/);
-  assert.match(maskedMsgs[0].content, /user1@example\.invalid/);
+  assert.match(maskedMsgs[0].content, /user1@example\.com/);
   assert.match(maskedMsgs[0].content, /19900000001/);
   // Deterministic mapping across turns and tool_calls
-  assert.equal(maskedMsgs[1].content, "Got user1@example.invalid");
+  assert.equal(maskedMsgs[1].content, "Got user1@example.com");
   assert.equal(
     maskedMsgs[1].tool_calls[0].function.arguments,
-    JSON.stringify({ to: "user1@example.invalid" }),
+    JSON.stringify({ to: "user1@example.com" }),
   );
 
   // Interleaved split SSE chunks on separate "reasoning" and "content" channels
-  const reasoningParts = ["Thinking about user", "1@example.", "invalid and 1990000", "0001..."];
+  const reasoningParts = ["Thinking about user", "1@example.", "com and 1990000", "0001..."];
   const contentParts = [
     "Sure, key is sk-cortex-",
     "masked-key-0001 and mail ",
     "user1@ex",
-    "ample.invalid!",
+    "ample.com!",
   ];
   let streamedReasoning = "";
   let streamedContent = "";
@@ -319,7 +319,7 @@ test("PrivacyMaskSession uses realistic synthetic tokens and unmasks split conte
   // Non-streaming afterResponse unmask
   const full = runAfterResponse(
     [privacyMaskingMiddleware],
-    "Reply: sk-cortex-masked-key-0001 / user1@example.invalid",
+    "Reply: sk-cortex-masked-key-0001 / user1@example.com",
     ctx,
   );
   assert.equal(full, `Reply: ${secretKey} / ${email}`);

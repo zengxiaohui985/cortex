@@ -284,13 +284,16 @@
             </div>
             <div class="ua-kpi-strip" id="uaKpiStrip"></div>
             <div class="ua-detail-bar">
-              <div class="ua-tabs" role="tablist">
-                <button class="active" data-ua-tab="models" type="button">
-                  模型明细
-                </button>
-                <button data-ua-tab="insights" type="button">洞察</button>
+              <div>
+                <h3 class="ua-rank-title">消耗排行</h3>
+                <span class="ua-meta" id="uaDetailMeta">统计周期内各维度 Token、调用量与缓存占比</span>
               </div>
-              <span class="ua-meta" id="uaDetailMeta"></span>
+              <div class="ua-seg" role="tablist" aria-label="排行维度">
+                <button class="active" data-ua-tab="models" type="button">
+                  按模型
+                </button>
+                <button data-ua-tab="channels" type="button">按渠道</button>
+              </div>
             </div>
             <div id="uaDetailBody"></div>
           </div>
@@ -4405,104 +4408,84 @@
         );
         const detailMeta = $("uaDetailMeta");
         const detailBody = $("uaDetailBody");
+        let rows = [];
         if (uaTab === "models") {
-          detailMeta.textContent = "共 " + ranked.length + " 个模型";
-          if (!ranked.length) {
-            detailBody.innerHTML =
-              '<div style="color:var(--muted);padding:18px 0;">暂无调用记录</div>';
-            return;
-          }
-          detailBody.innerHTML =
-            '<table class="ua-table"><thead><tr><th>模型</th><th class="num">调用次数</th><th class="num">成功率</th><th class="num">平均耗时</th><th class="num">缓存命中</th><th class="num">Token 占比</th></tr></thead><tbody>' +
-            ranked
-              .map((m, idx) => {
-                const color = UA_COLORS[idx % UA_COLORS.length];
-                const share = totalTokens ? (m.tokens / totalTokens) * 100 : 0;
-                const sr = m.calls
-                  ? ((m.succeeded / m.calls) * 100).toFixed(1) + "%"
-                  : "—";
-                const cr = m.cacheObs
-                  ? ((m.cached / m.cacheObs) * 100).toFixed(0) + "%"
-                  : "—";
-                const lat = m.calls ? uaFmtMs(m.latWeighted / m.calls) : "—";
-                return (
-                  '<tr><td><div class="ua-model-cell"><span class="ua-dot" style="background:' +
-                  color +
-                  '"></span><span>' +
-                  uaEscape(m.alias) +
-                  '</span><span class="ua-backend">' +
-                  uaEscape(uaBackendLabel(m.backend)) +
-                  '</span></div></td><td class="num">' +
-                  m.calls.toLocaleString("zh-CN") +
-                  '</td><td class="num">' +
-                  sr +
-                  '</td><td class="num">' +
-                  lat +
-                  '</td><td class="num" style="color:var(--accent)">' +
-                  cr +
-                  '</td><td class="num"><div class="ua-share-wrap"><span>' +
-                  uaFmtTokens(m.tokens) +
-                  '</span><span class="ua-share-bar"><span style="width:' +
-                  Math.max(4, share).toFixed(0) +
-                  "%;background:" +
-                  color +
-                  '"></span></span></div></td></tr>'
-                );
-              })
-              .join("") +
-            "</tbody></table>";
+          rows = ranked.map((m) => ({
+            name: m.alias,
+            sub: uaBackendLabel(m.backend),
+            tokens: m.tokens,
+            calls: m.calls,
+            cached: m.cached,
+            cacheObs: m.cacheObs,
+          }));
+          detailMeta.textContent =
+            rows.length
+              ? "按模型统计 · 共 " + rows.length + " 项"
+              : "统计周期内各维度 Token、调用量与缓存占比";
         } else {
-          detailMeta.textContent = "";
-          const peakDay = activeDays
-            .slice()
-            .sort((a, b) => b.totalTokens - a.totalTokens)[0];
-          let bestStreak = 0,
-            curStreak = 0;
-          for (const d of dataset) {
-            if (d.calls > 0) {
-              curStreak++;
-              if (curStreak > bestStreak) bestStreak = curStreak;
-            } else {
-              curStreak = 0;
-            }
+          const chMap = new Map();
+          for (const m of ranked) {
+            const key = m.backend || "unknown";
+            const cur = chMap.get(key) || {
+              name: uaBackendLabel(key),
+              sub: "",
+              tokens: 0,
+              calls: 0,
+              cached: 0,
+              cacheObs: 0,
+            };
+            cur.tokens += m.tokens;
+            cur.calls += m.calls;
+            cur.cached += m.cached;
+            cur.cacheObs += m.cacheObs;
+            chMap.set(key, cur);
           }
-          const avgPerCall = totalCalls
-            ? Math.round(totalTokens / totalCalls)
-            : 0;
-          const topModel = ranked[0];
-          const topShare =
-            topModel && totalTokens
-              ? ((topModel.tokens / totalTokens) * 100).toFixed(0) + "%"
-              : "—";
-          detailBody.innerHTML =
-            '<div class="ua-insight-list">' +
-            '<div class="ua-insight-row"><span class="ua-insight-k">缓存命中节省 Token</span><span class="ua-insight-v accent">' +
-            uaFmtTokens(totalCached) +
-            (totalCacheObs ? "（" + cacheRate.toFixed(1) + "%）" : "") +
-            "</span></div>" +
-            '<div class="ua-insight-row"><span class="ua-insight-k">最常用模型</span><span class="ua-insight-v">' +
-            (topModel ? uaEscape(topModel.alias) + " · 占 " + topShare : "—") +
-            "</span></div>" +
-            '<div class="ua-insight-row"><span class="ua-insight-k">平均单次请求 Token</span><span class="ua-insight-v">' +
-            (avgPerCall ? uaFmtTokens(avgPerCall) : "—") +
-            "</span></div>" +
-            '<div class="ua-insight-row"><span class="ua-insight-k">' +
-            (selected ? "当日首字延迟 (TTFT)" : "单日峰值用量") +
-            '</span><span class="ua-insight-v">' +
-            (selected
-              ? ttftCalls
-                ? uaFmtMs(avgTtft)
-                : "—"
-              : peakDay
-                ? peakDay.key + " · " + uaFmtTokens(peakDay.totalTokens)
-                : "—") +
-            "</span></div>" +
-            '<div class="ua-insight-row"><span class="ua-insight-k">' +
-            (selected ? "当日最慢耗时" : "最长连续活跃") +
-            '</span><span class="ua-insight-v">' +
-            (selected ? (maxLat ? uaFmtMs(maxLat) : "—") : bestStreak + " 天") +
-            "</span></div></div>";
+          rows = [...chMap.values()].sort(
+            (a, b) => b.tokens - a.tokens || b.calls - a.calls,
+          );
+          detailMeta.textContent =
+            rows.length
+              ? "按渠道统计 · 共 " + rows.length + " 项"
+              : "统计周期内各维度 Token、调用量与缓存占比";
         }
+        if (!rows.length) {
+          detailBody.innerHTML =
+            '<div style="color:var(--muted);padding:18px 0;">暂无调用记录</div>';
+          return;
+        }
+        const maxTokens = Math.max(1, ...rows.map((r) => r.tokens));
+        detailBody.innerHTML =
+          '<div class="table-wrap"><table class="ua-table ua-rank-table"><thead><tr><th>名称</th><th style="width:36%">占比分布</th><th class="num">Token</th><th class="num">请求数</th><th class="num">缓存命中</th></tr></thead><tbody>' +
+          rows
+            .map((r) => {
+              const barPct = totalTokens
+                ? Math.max(4, Math.min(100, (r.tokens / maxTokens) * 100))
+                : 0;
+              const cr = r.cacheObs
+                ? ((r.cached / r.cacheObs) * 100).toFixed(0) + "%"
+                : null;
+              return (
+                "<tr><td><strong>" +
+                uaEscape(r.name) +
+                "</strong>" +
+                (r.sub
+                  ? ' <span class="ua-backend">' + uaEscape(r.sub) + "</span>"
+                  : "") +
+                '</td><td><div class="ua-bar-track"><div class="ua-bar-fill" style="width:' +
+                barPct.toFixed(1) +
+                '%"></div></div></td><td class="num mono">' +
+                uaFmtTokens(r.tokens) +
+                '</td><td class="num mono">' +
+                r.calls.toLocaleString("zh-CN") +
+                '</td><td class="num">' +
+                (cr
+                  ? '<span class="badge good">' + cr + "</span>"
+                  : '<span class="muted">—</span>') +
+                "</td></tr>"
+              );
+            })
+            .join("") +
+          "</tbody></table></div>";
       }
       document.querySelectorAll("[data-ua-metric]").forEach((btn) => {
         btn.onclick = () => {

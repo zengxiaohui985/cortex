@@ -2075,6 +2075,27 @@ footer {
   text-overflow: ellipsis;
 }
 
+
+.ua-rank-title {
+  font-size: 15px;
+  font-weight: 700;
+  margin: 0 0 2px;
+}
+
+.ua-bar-track {
+  height: 7px;
+  border-radius: 999px;
+  background: var(--bar-track);
+  overflow: hidden;
+}
+
+.ua-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #0284c7, #38bdf8);
+  transition: width 0.25s ease;
+}
+
 .ua-detail-bar {
   display: flex;
   align-items: center;

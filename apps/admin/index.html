@@ -10,7 +10,7 @@
       type="image/png"
       href="/admin/logo-light.png"
     />
-    <link rel="stylesheet" href="/admin/style.css?v=macos-glass-9" />
+    <link rel="stylesheet" href="/admin/style.css?v=macos-glass-10" />
   </head>
   <body>
     <a class="skip" href="#main">跳至主要内容</a>
@@ -596,12 +596,20 @@
             </div>
             <div class="row">
               <span class="badge" id="clientsPlatformBadge">—</span>
+              <div class="quota-pager" id="clientsPager" hidden>
+                <button id="clientsPrev" type="button" class="quota-nav-btn" aria-label="上一页">‹</button>
+                <span class="quota-page-label mono" id="clientsPageLabel">1 / 1</span>
+                <button id="clientsNext" type="button" class="quota-nav-btn" aria-label="下一页">›</button>
+              </div>
               <button id="rescanClients" type="button" class="small">
                 ↻ 重新检测
               </button>
             </div>
           </div>
-          <div id="clientsGrid" class="clients-grid"></div>
+          <div id="clientsCarouselWrap">
+            <div id="clientsGrid" class="clients-grid"></div>
+            <div class="quota-dots" id="clientsDots" hidden aria-label="本机客户端页码"></div>
+          </div>
         </section>
         <section class="panel section-gap">
           <div class="panel-head">
@@ -1455,6 +1463,8 @@
       }
       let checkinCarouselPage = 0;
       const CHECKIN_PAGE_SIZE = 6;
+      let clientsCarouselPage = 0;
+      const CLIENTS_PAGE_SIZE = 9;
       function renderCheckins() {
         if (!checkinReport) return;
         const data = checkinReport,
@@ -1514,6 +1524,7 @@
               dot.onclick = () => {
                 checkinCarouselPage = i;
                 renderCheckins();
+                resetCheckinAutoCarousel();
               };
               ckDots.append(dot);
             }
@@ -4093,6 +4104,7 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
               dot.onclick = () => {
                 quotaCarouselPage = i;
                 renderQuotas();
+                resetQuotaAutoCarousel();
               };
               dots.append(dot);
             }
@@ -5313,7 +5325,49 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
         }
         grid.replaceChildren();
         const list = clientsState?.clients || [];
-        for (const item of list) {
+        const totalClientPages = Math.max(
+          1,
+          Math.ceil(list.length / CLIENTS_PAGE_SIZE),
+        );
+        if (clientsCarouselPage >= totalClientPages)
+          clientsCarouselPage = totalClientPages - 1;
+        if (clientsCarouselPage < 0) clientsCarouselPage = 0;
+        const cPager = $("clientsPager");
+        const cDots = $("clientsDots");
+        if (cPager) cPager.hidden = totalClientPages <= 1;
+        if ($("clientsPageLabel")) {
+          $("clientsPageLabel").textContent =
+            `${clientsCarouselPage + 1} / ${totalClientPages}`;
+        }
+        if ($("clientsPrev"))
+          $("clientsPrev").disabled = clientsCarouselPage <= 0;
+        if ($("clientsNext"))
+          $("clientsNext").disabled =
+            clientsCarouselPage >= totalClientPages - 1;
+        if (cDots) {
+          cDots.replaceChildren();
+          cDots.hidden = totalClientPages <= 1;
+          if (totalClientPages > 1) {
+            for (let i = 0; i < totalClientPages; i++) {
+              const dot = document.createElement("button");
+              dot.type = "button";
+              dot.className =
+                "quota-dot" + (i === clientsCarouselPage ? " active" : "");
+              dot.setAttribute("aria-label", `第 ${i + 1} 页`);
+              dot.onclick = () => {
+                clientsCarouselPage = i;
+                renderClientsPanel();
+                resetClientsAutoCarousel();
+              };
+              cDots.append(dot);
+            }
+          }
+        }
+        const pageClients = list.slice(
+          clientsCarouselPage * CLIENTS_PAGE_SIZE,
+          (clientsCarouselPage + 1) * CLIENTS_PAGE_SIZE,
+        );
+        for (const item of pageClients) {
           const card = text("div", "", "client-card");
           const head = text("div", "", "client-card-head");
           const headRight = text("div", "", "actions");
@@ -5741,6 +5795,7 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
           if (checkinCarouselPage > 0) {
             checkinCarouselPage -= 1;
             renderCheckins();
+            resetCheckinAutoCarousel();
           }
         };
       }
@@ -5748,8 +5803,133 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
         $("checkinCardNext").onclick = () => {
           checkinCarouselPage += 1;
           renderCheckins();
+          resetCheckinAutoCarousel();
         };
       }
+      if ($("clientsPrev")) {
+        $("clientsPrev").onclick = () => {
+          if (clientsCarouselPage > 0) {
+            clientsCarouselPage -= 1;
+            renderClientsPanel();
+            resetClientsAutoCarousel();
+          }
+        };
+      }
+      if ($("clientsNext")) {
+        $("clientsNext").onclick = () => {
+          clientsCarouselPage += 1;
+          renderClientsPanel();
+          resetClientsAutoCarousel();
+        };
+      }
+      const AUTO_CAROUSEL_MS = 8000;
+      let quotaHoverPaused = false;
+      let checkinHoverPaused = false;
+      let clientsHoverPaused = false;
+      let quotaAutoTimer = null;
+      let checkinAutoTimer = null;
+      let clientsAutoTimer = null;
+      function hasOpenDialog() {
+        return Boolean(document.querySelector("dialog[open]"));
+      }
+      function resetQuotaAutoCarousel() {
+        if (quotaAutoTimer) clearInterval(quotaAutoTimer);
+        quotaAutoTimer = setInterval(() => {
+          if (
+            document.hidden ||
+            quotaHoverPaused ||
+            view !== "overview" ||
+            hasOpenDialog() ||
+            !quotaReport
+          )
+            return;
+          const entries = [];
+          for (const backend of quotaReport.backends || []) {
+            for (const g of quotaDisplayGroups(backend)) entries.push(g);
+          }
+          const totalPages = Math.max(1, Math.ceil(entries.length / QUOTA_PAGE_SIZE));
+          if (totalPages <= 1) return;
+          quotaCarouselPage = (quotaCarouselPage + 1) % totalPages;
+          renderQuotas();
+        }, AUTO_CAROUSEL_MS);
+      }
+      function resetCheckinAutoCarousel() {
+        if (checkinAutoTimer) clearInterval(checkinAutoTimer);
+        checkinAutoTimer = setInterval(() => {
+          if (
+            document.hidden ||
+            checkinHoverPaused ||
+            view !== "checkins" ||
+            hasOpenDialog() ||
+            !checkinReport
+          )
+            return;
+          const totalPages = Math.max(
+            1,
+            Math.ceil((checkinReport.platforms || []).length / CHECKIN_PAGE_SIZE),
+          );
+          if (totalPages <= 1) return;
+          checkinCarouselPage = (checkinCarouselPage + 1) % totalPages;
+          renderCheckins();
+        }, AUTO_CAROUSEL_MS);
+      }
+      function resetClientsAutoCarousel() {
+        if (clientsAutoTimer) clearInterval(clientsAutoTimer);
+        clientsAutoTimer = setInterval(() => {
+          const wrap = $("clientsCarouselWrap");
+          const editingInside =
+            wrap &&
+            document.activeElement &&
+            wrap.contains(document.activeElement) &&
+            document.activeElement.tagName === "INPUT";
+          if (
+            document.hidden ||
+            clientsHoverPaused ||
+            editingInside ||
+            view !== "clients" ||
+            hasOpenDialog() ||
+            !clientsState
+          )
+            return;
+          const totalPages = Math.max(
+            1,
+            Math.ceil((clientsState.clients || []).length / CLIENTS_PAGE_SIZE),
+          );
+          if (totalPages <= 1) return;
+          clientsCarouselPage = (clientsCarouselPage + 1) % totalPages;
+          renderClientsPanel();
+        }, AUTO_CAROUSEL_MS);
+      }
+      const quotaSectionEl = document.querySelector(".quota-section");
+      if (quotaSectionEl) {
+        quotaSectionEl.addEventListener("mouseenter", () => {
+          quotaHoverPaused = true;
+        });
+        quotaSectionEl.addEventListener("mouseleave", () => {
+          quotaHoverPaused = false;
+        });
+      }
+      const checkinWrapEl = document.querySelector(".checkin-carousel-wrap");
+      if (checkinWrapEl) {
+        checkinWrapEl.addEventListener("mouseenter", () => {
+          checkinHoverPaused = true;
+        });
+        checkinWrapEl.addEventListener("mouseleave", () => {
+          checkinHoverPaused = false;
+        });
+      }
+      const clientsWrapEl = $("clientsCarouselWrap");
+      if (clientsWrapEl) {
+        clientsWrapEl.addEventListener("mouseenter", () => {
+          clientsHoverPaused = true;
+        });
+        clientsWrapEl.addEventListener("mouseleave", () => {
+          clientsHoverPaused = false;
+        });
+      }
+      resetQuotaAutoCarousel();
+      resetCheckinAutoCarousel();
+      resetClientsAutoCarousel();
       $("checkinRefresh").onclick = () =>
         busy($("checkinRefresh"), () => loadCheckins(true));
       if ($("checkinClaimAll")) {

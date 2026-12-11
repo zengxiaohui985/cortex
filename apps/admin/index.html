@@ -14,6 +14,7 @@
   </head>
   <body>
     <a class="skip" href="#main">跳至主要内容</a>
+    <div class="app-layout">
     <aside class="sidebar" aria-label="侧边导航">
       <div class="brand">
         <img
@@ -40,7 +41,7 @@
         <a href="#overview" data-view="overview" aria-current="page"
           ><svg aria-hidden="true" viewBox="0 0 24 24">
             <path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z" /></svg
-          >概览</a
+          >概览<span class="nav-count" id="navCountOverview" hidden></span></a
         >
         <a href="#analytics" data-view="analytics"
           ><svg aria-hidden="true" viewBox="0 0 24 24">
@@ -50,14 +51,14 @@
         <a href="#mappings" data-view="mappings"
           ><svg aria-hidden="true" viewBox="0 0 24 24">
             <path d="M4 7h16M4 17h16M8 4v6M16 14v6" /></svg
-          >模型管理</a
+          >模型管理<span class="nav-count" id="navCountMappings" hidden></span></a
         >
         <a href="#clients" data-view="clients"
           ><svg aria-hidden="true" viewBox="0 0 24 24">
             <rect x="3" y="4" width="18" height="7" rx="2" />
             <rect x="3" y="13" width="18" height="7" rx="2" />
             <path d="M7 7.5h.01M7 16.5h.01" /></svg
-          >渠道管理</a
+          >渠道管理<span class="nav-count" id="navCountClients" hidden></span></a
         >
         <a href="#requests" data-view="requests"
           ><svg aria-hidden="true" viewBox="0 0 24 24">
@@ -79,7 +80,7 @@
           ><svg aria-hidden="true" viewBox="0 0 24 24">
             <circle cx="8" cy="9" r="5" />
             <path d="m12 13 8 8m-3-3 3-3m-6 0 3-3" /></svg
-          >密钥管理</a
+          >密钥管理<span class="nav-count" id="navCountKeys" hidden></span></a
         >
         <a href="#connect" data-view="connect"
           ><svg aria-hidden="true" viewBox="0 0 24 24">
@@ -118,6 +119,11 @@
       <header class="topbar">
         <div>
           <h1 id="pageTitle">概览</h1>
+          <p id="pageDescription" class="page-subtitle">实时查看各客户端会员额度卡片、今日用量与缓存命中率</p>
+        </div>
+        <div class="top-actions" id="overviewTopActions">
+          <button id="topRefreshQuotas" type="button">↻ 刷新全部额度</button>
+          <button id="topAddMapping" type="button" class="primary">+ 添加模型</button>
         </div>
       </header>
       <div id="notice" class="notice" role="status" aria-live="polite"></div>
@@ -144,9 +150,13 @@
             <small id="overviewCacheSaved">等待加载缓存统计</small>
           </div>
         </div>
-        <section class="panel section-gap" aria-labelledby="quotaTitle">
-          <div class="panel-head">
-            <h2 id="quotaTitle">会员额度</h2>
+        <section class="quota-section" aria-labelledby="quotaTitle">
+          <div class="quota-section-head">
+            <div>
+              <h2 id="quotaTitle">客户端实时额度卡片</h2>
+              <p class="section-sub">带「临期优先」标签的额度包将在智能路由中自动获得优先消耗加权</p>
+            </div>
+            <span class="badge info">每 30 秒静默同步</span>
           </div>
           <div id="quotaCards" class="quota-grid" aria-busy="true">
             <p class="muted" role="status">正在读取会员额度…</p>
@@ -770,6 +780,7 @@
         </span>
       </footer>
     </main>
+    </div>
     <dialog
       id="routeEditorDialog"
       class="route-dialog"
@@ -1630,6 +1641,8 @@
         $("pageTitle").textContent = descriptions[view][0];
         if ($("pageDescription"))
           $("pageDescription").textContent = descriptions[view][1];
+        if ($("overviewTopActions"))
+          $("overviewTopActions").hidden = view !== "overview";
         if (view !== "keys") hideKey();
         if (
           snapshot &&
@@ -3705,6 +3718,7 @@
         );
       }
       function renderAll() {
+        syncNavCounts();
         renderReadiness();
         renderOverview();
         renderUsage();
@@ -3868,6 +3882,7 @@
         ];
       }
       function renderQuotas() {
+        syncNavCounts();
         const cards = $("quotaCards");
         cards.replaceChildren();
         if (!quotaReport) {
@@ -3878,15 +3893,49 @@
           const groups = quotaDisplayGroups(backend);
           for (const group of groups) {
             const card = text("article", "", "quota-card");
-            card.append(
-              text(
-                "h3",
-                backend.name +
-                  (group && group.name !== backend.name
-                    ? " · " + group.name
-                    : ""),
-              ),
-            );
+            const bid = String(backend.backend || backend.name || "").toLowerCase();
+            const avatarMap = {
+              workbuddy: ["W", "#0284c7"],
+              qoder: ["Q", "#6366f1"],
+              trae: ["T", "#059669"],
+              codex: ["C", "#0f172a"],
+              phanthy: ["P", "#9333ea"],
+              antigravity: ["A", "#ea580c"],
+              minimax: ["M", "#db2777"],
+            };
+            const avKey = Object.keys(avatarMap).find((k) => bid.includes(k));
+            const [avChar, avBg] = avKey
+              ? avatarMap[avKey]
+              : [(backend.name || "?").slice(0, 1).toUpperCase(), "#0284c7"];
+            const qHead = text("div", "", "q-head");
+            const qNameWrap = text("div", "", "q-name-wrap");
+            const qAv = text("span", avChar, "q-avatar");
+            qAv.style.background = avBg;
+            const qMeta = text("div", "", "q-name-meta");
+            qMeta.append(text("h3", backend.name));
+            const subLabel =
+              group && group.name && group.name !== backend.name
+                ? group.name
+                : group?.credits
+                  ? "积分额度"
+                  : group?.windows?.length
+                    ? "周期窗口"
+                    : backend.status === "not_provided"
+                      ? "暂未提供"
+                      : "本地客户端";
+            qMeta.append(text("div", subLabel, "q-tier"));
+            qNameWrap.append(qAv, qMeta);
+            const soonReset = (group?.windows || []).some((w) => {
+              const t = w.resetsAt ? Date.parse(w.resetsAt) : NaN;
+              return Number.isFinite(t) && t > Date.now() && t - Date.now() <= 24 * 3600 * 1000;
+            });
+            const statusPill = !group
+              ? text("span", backend.status === "not_provided" ? "暂未提供" : "未登录", "badge")
+              : soonReset
+                ? text("span", "临期优先", "badge warn")
+                : text("span", "在线", "badge good");
+            qHead.append(qNameWrap, statusPill);
+            card.append(qHead);
             const checkedAt = group?.credits?.updatedAt || backend.checkedAt;
             const stale = Date.now() - Date.parse(checkedAt) > 90000;
             if (!group) {
@@ -4617,6 +4666,40 @@
           notice("模型配置已保存，对新请求立即生效。");
         });
       };
+      function syncNavCounts() {
+        const setBadge = (id, val) => {
+          const el = $(id);
+          if (!el) return;
+          if (val) {
+            el.textContent = String(val);
+            el.hidden = false;
+          } else {
+            el.hidden = true;
+          }
+        };
+        const availBackends = (quotaReport?.backends || []).filter(
+          (b) => b.status === "available",
+        ).length;
+        if (availBackends > 0) setBadge("navCountOverview", availBackends + " 渠道");
+        const routesCount = Object.keys(snapshot?.config?.aliases || snapshot?.config?.routes || {}).length;
+        if (routesCount > 0) setBadge("navCountMappings", routesCount);
+        const cCount = (clientsState?.clients || []).length;
+        const pCount = (providersList || []).length;
+        if (cCount + pCount > 0)
+          setBadge("navCountClients", pCount > 0 ? cCount + "+" + pCount : cCount);
+        const kCount = (snapshot?.keys || []).filter((k) => !k.revoked_at).length;
+        if (kCount > 0) setBadge("navCountKeys", kCount);
+      }
+      if ($("topRefreshQuotas")) {
+        $("topRefreshQuotas").onclick = () => {
+          loadQuotas(true)
+            .then(() => notice("已刷新全部客户端实时额度。"))
+            .catch((e) => notice(e.message, true));
+        };
+      }
+      if ($("topAddMapping")) {
+        $("topAddMapping").onclick = () => $("newMapping")?.click();
+      }
       $("newMapping").onclick = () => {
         resetEditor();
         syncBackendOptions("");

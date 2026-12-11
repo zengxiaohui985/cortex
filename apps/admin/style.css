@@ -4,12 +4,9 @@
 
 :root {
   color-scheme: dark;
-  --bg: #0b101b;
-  --bg-mesh:
-    radial-gradient(ellipse 80% 55% at 12% -5%, rgba(10, 132, 255, 0.14), transparent 60%),
-    radial-gradient(ellipse 65% 50% at 88% 8%, rgba(94, 92, 230, 0.11), transparent 58%),
-    radial-gradient(ellipse 60% 45% at 50% 100%, rgba(16, 185, 129, 0.06), transparent 60%),
-    #0b101b;
+  --bg: #0b1120;
+  --bg-mesh: radial-gradient(circle at 15% 5%, #172554 0%, #0b1120 45%, #090e1a 100%);
+  --shadow-shell: 0 12px 34px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.08);
   --sidebar: rgba(17, 24, 39, 0.72);
   --panel: rgba(23, 31, 48, 0.78);
   --panel-solid: #171f30;
@@ -83,12 +80,9 @@
 
 :root[data-theme="light"] {
   color-scheme: light;
-  --bg: #eff4fb;
-  --bg-mesh:
-    radial-gradient(ellipse 85% 55% at 10% -5%, rgba(0, 113, 227, 0.1), transparent 60%),
-    radial-gradient(ellipse 70% 50% at 92% 4%, rgba(56, 189, 248, 0.11), transparent 58%),
-    radial-gradient(ellipse 65% 45% at 55% 100%, rgba(16, 185, 129, 0.06), transparent 60%),
-    #eff4fb;
+  --bg: #e9eff6;
+  --bg-mesh: radial-gradient(circle at 12% 8%, #dbeafe 0%, #eef2f7 42%, #e8eef5 100%);
+  --shadow-shell: 0 10px 30px rgba(15, 23, 42, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.92);
   --sidebar: rgba(255, 255, 255, 0.72);
   --panel: rgba(255, 255, 255, 0.86);
   --panel-solid: #ffffff;
@@ -232,20 +226,21 @@ button:disabled {
 }
 
 button.primary {
-  background: var(--accent);
-  color: var(--accent-text);
+  background: linear-gradient(135deg, #0284c7, #2563eb);
+  color: #ffffff;
   border-color: transparent;
   font-weight: 600;
   box-shadow:
-    0 2px 8px -2px color-mix(in srgb, var(--accent) 55%, transparent),
+    0 4px 12px rgba(2, 132, 199, 0.28),
     inset 0 1px 0 rgba(255, 255, 255, 0.22);
 }
 
 button.primary:hover {
-  background: var(--accent-hover);
+  background: linear-gradient(135deg, #0284c7, #2563eb);
+  filter: brightness(1.06);
   border-color: transparent;
   box-shadow:
-    0 4px 12px -2px color-mix(in srgb, var(--accent) 60%, transparent),
+    0 6px 16px rgba(2, 132, 199, 0.34),
     inset 0 1px 0 rgba(255, 255, 255, 0.26);
 }
 
@@ -427,18 +422,31 @@ svg {
    Sidebar — Frosted macOS Desktop Rail
    ========================================================================== */
 
+.app-layout {
+  display: grid;
+  grid-template-columns: 236px minmax(0, 1fr);
+  gap: 16px;
+  padding: 14px;
+  max-width: 1520px;
+  width: 100%;
+  margin: 0 auto;
+  min-height: 100vh;
+}
+
 .sidebar {
-  position: fixed;
-  inset: 0 auto 0 0;
-  width: 232px;
+  position: sticky;
+  top: 14px;
+  height: calc(100vh - 28px);
   display: flex;
   flex-direction: column;
-  padding: 22px 14px 16px;
+  padding: 16px 12px;
   background: var(--sidebar);
-  backdrop-filter: blur(26px) saturate(180%);
-  -webkit-backdrop-filter: blur(26px) saturate(180%);
-  border-right: 1px solid var(--line);
-  box-shadow: 1px 0 0 rgba(255, 255, 255, 0.04);
+  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  box-shadow: var(--shadow-shell);
+  overflow-y: auto;
   z-index: 20;
 }
 
@@ -663,23 +671,50 @@ nav a[aria-current="page"] {
    Main Layout & Glass Surfaces
    ========================================================================== */
 
+.nav-count {
+  margin-left: auto;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--seg-bg);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+nav a[aria-current="page"] .nav-count {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+}
+
 main {
-  margin-left: 232px;
-  max-width: 1680px;
-  padding: 28px 34px 44px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+  padding: 4px 4px 28px;
 }
 
 .topbar {
   display: flex;
-  gap: 20px;
+  flex-wrap: wrap;
+  gap: 12px;
   justify-content: space-between;
-  align-items: flex-start;
-  margin-bottom: 20px;
+  align-items: center;
+  padding: 4px 4px 2px;
+  margin-bottom: 2px;
 }
 
-.topbar p {
-  margin-top: 5px;
-  font-size: 13px;
+.topbar h1 {
+  font-size: 23px;
+  font-weight: 750;
+  letter-spacing: -0.025em;
+}
+
+.topbar p,
+.page-subtitle {
+  margin-top: 3px;
+  font-size: 12.5px;
   color: var(--muted);
 }
 
@@ -878,41 +913,114 @@ summary:focus-visible {
    Client Quota Cards Wall (Overview — Preserved & Upgraded)
    ========================================================================== */
 
+.quota-section {
+  margin-top: 4px;
+}
+
+.quota-section-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+  padding: 0 2px;
+}
+
+.quota-section-head .badge {
+  padding: 4px 12px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.quota-section-head h2 {
+  font-size: 15.5px;
+  font-weight: 700;
+  margin: 0;
+}
+
+.section-sub {
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 2px;
+}
+
 .quota-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 14px;
   padding: 0;
 }
 
 .quota-card {
   min-width: 0;
-  min-height: 152px;
+  min-height: 156px;
   display: flex;
   flex-direction: column;
+  gap: 8px;
   border: 1px solid var(--line);
-  border-radius: 14px;
-  padding: 16px 17px;
-  background: var(--surface-subtle);
-  box-shadow: var(--glass-highlight);
+  border-radius: 16px;
+  padding: 16px 18px;
+  background: var(--panel);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  box-shadow: var(--card-shadow);
   transition:
-    transform 0.16s ease,
-    box-shadow 0.16s ease,
-    border-color 0.16s ease,
-    background 0.16s ease;
+    transform 0.15s ease,
+    box-shadow 0.15s ease,
+    border-color 0.15s ease;
 }
 
 .quota-card:hover {
   transform: translateY(-2px);
-  background: var(--panel-solid);
-  border-color: var(--accent-soft-border);
+  border-color: var(--accent);
   box-shadow: var(--card-hover-shadow);
 }
 
+.q-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.q-name-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.q-avatar {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  display: grid;
+  place-items: center;
+  font-size: 13px;
+  font-weight: 800;
+  color: #ffffff;
+  flex-shrink: 0;
+  box-shadow: 0 3px 8px rgba(15, 23, 42, 0.14);
+}
+
+.q-name-meta {
+  min-width: 0;
+}
+
 .quota-card h3 {
-  margin: 0 0 6px;
-  font-size: 14.5px;
-  font-weight: 650;
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.q-tier {
+  font-size: 11px;
+  color: var(--muted);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1000,7 +1108,7 @@ summary:focus-visible {
   color: var(--muted);
   font-size: 11.5px;
   overflow-wrap: anywhere;
-  border-top: 1px solid var(--line-soft);
+  border-top: 1px dashed var(--line);
   padding-top: 8px;
   margin-top: 8px;
 }
@@ -2956,13 +3064,24 @@ footer {
   }
 }
 
+@media (max-width: 1120px) {
+  .quota-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 @media (max-width: 850px) {
+  .app-layout {
+    grid-template-columns: 1fr;
+    padding: 10px;
+    gap: 12px;
+  }
   .sidebar {
     position: static;
+    height: auto;
     width: 100%;
-    padding: 14px 16px;
-    border-right: 0;
-    border-bottom: 1px solid var(--line);
+    padding: 12px 14px;
+    border-radius: 14px;
   }
   .brand {
     padding: 0 4px 14px;
@@ -3042,7 +3161,8 @@ footer {
 }
 
 @media (max-width: 680px) {
-  .connect-kv-grid {
+  .connect-kv-grid,
+  .quota-grid {
     grid-template-columns: 1fr;
   }
 }

@@ -335,7 +335,7 @@ export function createGateway(
       if (url.pathname.startsWith("/v1/"))
         res.setHeader("x-cortex-request-id", id);
       if (req.method === "GET" && url.pathname === "/healthz")
-        return json(res, 200, { status: "ok", version: "0.5.7" });
+        return json(res, 200, { status: "ok", version: "0.5.8" });
       if (
         url.pathname === "/admin" ||
         url.pathname === "/admin/" ||
@@ -562,7 +562,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     );
   server.listen(config.port, config.host || "127.0.0.1", () =>
     console.log(
-      `Cortex v0.5.7 — 多端归一，智路由你 (:${config.port}; http://127.0.0.1:${config.port}/admin)`,
+      `Cortex v0.5.8 — 多端归一，智路由你 (:${config.port}; http://127.0.0.1:${config.port}/admin)`,
     ),
   );
   for (const signal of ["SIGINT", "SIGTERM"] as const)

@@ -1,6 +1,6 @@
 # 全量客户端与签到 Windows 适配及对称跨平台层（2026-12-10）
 
-- **分支**：`feat/windows-full-client-checkin-support`（基于 `main` `cbe7126`，版本 `0.5.6`）
+- **分支**：`feat/windows-full-client-checkin-support`（基于 `main` `cbe7126`，版本 `0.5.6`，已合并入 main 并发布为 `0.5.8`）
 - **提交**：
   - `e4c45e8` — `feat(windows): support all 7 clients and checkin management with extensible platform layer`
   - `ec88cf5` — `refactor(platform): unify symmetric darwin/win32 os-process facade`

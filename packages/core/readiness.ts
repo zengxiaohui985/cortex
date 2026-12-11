@@ -1,3 +1,4 @@
+import { resolveEffortForModel } from "./routing-pool.ts";
 import {
   inspectMiniMax,
   verifyMiniMaxBinary,
@@ -233,8 +234,8 @@ export class ReadinessService {
   }
   async assertRoute(
     route: any,
-    request: { images?: boolean; effort?: string } = {},
-  ) {
+    request: { images?: boolean; effort?: string; adaptEffort?: boolean } = {},
+  ): Promise<{ effort?: string } | void> {
     const backend = await this.inspect(route.adapter);
     if (!backend.ready)
       throw new BackendError(
@@ -274,12 +275,18 @@ export class ReadinessService {
         typeof x === "string" ? x : (x.reasoningEffort ?? x.effort),
       )
       .filter(Boolean);
+    if (request.adaptEffort) {
+      return {
+        effort: resolveEffortForModel(request.effort, efforts),
+      };
+    }
     if (request.effort && efforts.length && !efforts.includes(request.effort))
       throw new BackendError(
         "unsupported_parameter",
         "Requested reasoning effort is absent from the current model catalog. Refresh the model configuration.",
         "catalog_effort_unsupported",
       );
+    return { effort: request.effort };
   }
   async report(aliases: Record<string, any>, refresh = false) {
     const routes = Object.entries(aliases).filter(([, r]) => r.enabled);

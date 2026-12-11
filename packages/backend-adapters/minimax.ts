@@ -1,4 +1,5 @@
 import { BackendError } from "./error.ts";
+import { resolveEffortForModel } from "../core/routing-pool.ts";
 import { formatModelPrompt } from "./antigravity.ts";
 import { GenerationDeadline } from "./deadline.ts";
 import { resourceLimits } from "../core/resource-limits.ts";
@@ -86,15 +87,19 @@ export class MiniMaxAdapter {
         "model_unavailable",
         "所选模型不在 MiniMax 当前官方目录中。",
       );
-    if (options.effort !== undefined) {
+    let effectiveEffort = options.effort;
+    if (effectiveEffort !== undefined) {
       const supported = (selected.reasoningEfforts ?? []).map(
         (e: any) => e?.reasoningEffort ?? e,
       );
-      if (!supported.length || !supported.includes(options.effort))
+      if (options.adaptEffort) {
+        effectiveEffort = resolveEffortForModel(effectiveEffort, supported);
+      } else if (!supported.length || !supported.includes(effectiveEffort)) {
         throw new BackendError(
           "unsupported_parameter",
           "当前 MiniMax 模型不支持所选思考强度。",
         );
+      }
     }
     const core =
       options.responseProtocol && messages.length >= 2

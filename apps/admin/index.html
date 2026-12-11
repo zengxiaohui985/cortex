@@ -615,13 +615,6 @@
             </div>
             <div class="endpoint-box">
               <div>
-                <small>多协议网关入口（原生兼容）</small>
-                <code style="font-size: 12px">/v1/chat/completions · /v1/responses · /v1/messages</code>
-              </div>
-              <span class="tag neutral">OpenAI / Anthropic</span>
-            </div>
-            <div class="endpoint-box">
-              <div>
                 <small>本地隐私脱敏（默认关闭）</small>
                 <code id="privacyMaskStatus" style="font-size: 12px">未开启 · 请求原文直发上游</code>
               </div>
@@ -638,6 +631,7 @@
                 通用 OpenAI
               </button>
               <button type="button" data-agent="opencode">OpenCode</button>
+              <button type="button" data-agent="claude">Claude Code</button>
               <button type="button" data-agent="curl">cURL 测试</button>
             </div>
             <select
@@ -687,6 +681,23 @@
             </div>
             <div class="code-panel">
               <pre id="opencodeConfig">正在生成…</pre>
+            </div>
+          </div>
+          <div id="claudeGuidePane" hidden>
+            <div class="connect-sub-bar">
+              <label for="claudeModel">默认模型</label>
+              <select id="claudeModel"></select>
+              <button
+                id="copyClaudeConfig"
+                type="button"
+                class="small"
+                style="margin-left: auto"
+              >
+                复制环境变量
+              </button>
+            </div>
+            <div class="code-panel">
+              <pre id="claudeConfig">正在生成…</pre>
             </div>
           </div>
           <div id="curlGuidePane" hidden>
@@ -814,10 +825,10 @@
                 <option value="ordered">固定顺序</option>
               </select>
               <select id="stickyMode" aria-label="会话粘性模式" style="width: auto; min-width: 165px; padding: 4px 10px; font-size: 12.5px">
-                <option value="auto">粘性：自适应缓存（推荐）</option>
-                <option value="session">粘性：会话固定</option>
-                <option value="turn">粘性：按轮重评</option>
-                <option value="off">粘性：关闭</option>
+                <option value="auto">多轮复用：自适应缓存（推荐）</option>
+                <option value="session">多轮复用：会话固定</option>
+                <option value="turn">多轮复用：每轮重选</option>
+                <option value="off">多轮复用：关闭</option>
               </select>
             </div>
           </div>
@@ -2599,7 +2610,7 @@
         if (!Array.isArray(clientsState?.clients)) return [];
         const foundIds = new Set(
           clientsState.clients
-            .filter((c) => c.status === "found")
+            .filter((c) => c.found === true)
             .map((c) => c.id),
         );
         return BASE_RP_BACKENDS.filter(([id]) => foundIds.has(id));
@@ -3332,9 +3343,12 @@
               </details>`;
             })
             .join("");
-        } catch {
+        } catch (err) {
+          const msg = String(err?.message || "").includes("404") || String(err?.code || "") === "not_found"
+            ? "后台服务尚未加载该接口，请重启 Cortex 服务后点击刷新。"
+            : "加载路由决策失败，请重启服务或点击刷新重试。";
           box.innerHTML =
-            '<div class="muted" style="font-size: 12.5px">加载路由决策失败，请点击刷新重试。</div>';
+            '<div class="muted" style="font-size: 12.5px">' + esc(msg) + '</div>';
         }
       }
 
@@ -3473,6 +3487,33 @@
           },
         };
         $("opencodeConfig").textContent = JSON.stringify(data, null, 2);
+        const claudeSel = $("claudeModel");
+        if (claudeSel) {
+          const prevClaude = claudeSel.value;
+          claudeSel.replaceChildren();
+          for (const [name] of enabledAliases) {
+            const opt = document.createElement("option");
+            opt.value = name;
+            opt.textContent = name;
+            claudeSel.append(opt);
+          }
+          if (enabledAliases.some(([n]) => n === prevClaude)) {
+            claudeSel.value = prevClaude;
+          } else if (enabledAliases.length) {
+            claudeSel.value = enabledAliases[0][0];
+          }
+          const rootBase = apiBase.replace(/\/v1\/?$/, "");
+          const cm = claudeSel.value || "your-model";
+          if ($("claudeConfig")) {
+            $("claudeConfig").textContent = [
+              "# Anthropic Messages 原生兼容入口 (/v1/messages)",
+              "export ANTHROPIC_BASE_URL=" + rootBase,
+              'export ANTHROPIC_AUTH_TOKEN="<替换为你的调用密钥>"',
+              "export ANTHROPIC_MODEL=" + cm,
+              "claude",
+            ].join("\n");
+          }
+        }
         if ($("curlConfig")) {
           const targetModel = curlAlias || "your-model";
           $("curlConfig").textContent = [
@@ -4599,6 +4640,7 @@
           el.classList.toggle("active", el === btn);
         $("genericGuidePane").hidden = tab !== "generic";
         $("opencodeGuidePane").hidden = tab !== "opencode";
+        if ($("claudeGuidePane")) $("claudeGuidePane").hidden = tab !== "claude";
         $("curlGuidePane").hidden = tab !== "curl";
       });
       $("copyLocalApi")?.addEventListener("click", () =>
@@ -4669,6 +4711,13 @@
         busy($("copyGenericUrl"), async () => {
           await copy($("genericBaseUrl").textContent);
           notice("已复制 Base URL。");
+        }),
+      );
+      $("claudeModel")?.addEventListener("change", () => renderGuide());
+      $("copyClaudeConfig")?.addEventListener("click", () =>
+        busy($("copyClaudeConfig"), async () => {
+          await copy($("claudeConfig").textContent);
+          notice("已复制 Claude Code 环境变量。");
         }),
       );
       $("copyCurlConfig")?.addEventListener("click", () =>

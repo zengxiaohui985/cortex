@@ -179,6 +179,7 @@ const FAILOVER_CODES = new Set([
   "trae_unavailable",
   "trae_disconnected",
   "trae_catalog_unavailable",
+  "backend_not_ready",
   "model_unavailable",
   "upstream_unavailable",
   "upstream_timeout",

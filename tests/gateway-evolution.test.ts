@@ -409,3 +409,11 @@ test("validateConfig accepts stickyMode and privacyMasking", () => {
   assert.equal(cfg.privacyMasking, true);
   assert.equal(cfg.aliases.smart.stickyMode, "auto");
 });
+
+test("backend_not_ready (client_unavailable) triggers failover in smart routing", () => {
+  const err = new BackendError("backend_not_ready", "unavailable", "client_unavailable");
+  const fo = isFailoverEligibleError(err);
+  assert.equal(fo.eligible, true);
+  assert.equal(fo.tier, "transient");
+  assert.ok(fo.cooldownMs > 0);
+});

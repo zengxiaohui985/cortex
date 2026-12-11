@@ -432,18 +432,15 @@
             class="table-footer row between"
             style="flex-wrap: wrap; gap: 10px"
           >
-            <div class="row" style="gap: 10px">
-              <span id="logPageInfo">第 1 / 1 页</span>
-              <span class="badge" id="logCount">—</span>
-            </div>
+            <span id="logPageInfo">第 1 / 1 页</span>
             <div class="row" style="gap: 8px">
               <select
                 id="logPageSize"
                 aria-label="每页条数"
                 style="min-height: 32px; padding: 4px 10px"
               >
-                <option value="15" selected>15 条/页</option>
-                <option value="30">30 条/页</option>
+                <option value="10" selected>10 条/页</option>
+                <option value="20">20 条/页</option>
                 <option value="50">50 条/页</option>
               </select>
               <button id="logPrev" type="button" class="small">上一页</button>
@@ -1299,7 +1296,7 @@
         editingAlias = null,
         routeBackendFilter = "",
         logPage = 1,
-        logPageSize = 15,
+        logPageSize = 10,
         routePage = 1,
         routePageSize = 10,
         keyPage = 1,
@@ -2333,7 +2330,7 @@
                 .toLowerCase()
                 .includes(query)),
         );
-        $("logCount").textContent =
+        if ($("logCount")) $("logCount").textContent =
           filtered.length + " / " + requests.length + " 条";
         const paged = paginateList(
           filtered,

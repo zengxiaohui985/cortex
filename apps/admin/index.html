@@ -2895,6 +2895,112 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
           box.append(btn);
         }
       }
+      function syncBackendOptions(preserveAdapter) {
+        const localEntries = discoveredLocalBackends();
+        const providerEntries = enabledProviderEntries();
+        RP_BACKENDS = [...localEntries, ...providerEntries];
+        renderRouteBackendFilters();
+        const select = $("backend");
+        if (!select) return;
+        const current = preserveAdapter ?? select.value;
+        select.replaceChildren();
+        if (localEntries.length) {
+          const localGroup = document.createElement("optgroup");
+          localGroup.label = "已发现客户端";
+          for (const [val, label] of localEntries) {
+            localGroup.append(new Option(label, val));
+          }
+          select.append(localGroup);
+        }
+        if (providerEntries.length) {
+          const provGroup = document.createElement("optgroup");
+          provGroup.label = "已启用服务商";
+          for (const [val, label] of providerEntries) {
+            provGroup.append(new Option(label, val));
+          }
+          select.append(provGroup);
+        }
+        if (
+          current &&
+          !RP_BACKENDS.some(([val]) => val === current)
+        ) {
+          const fallbackGroup = document.createElement("optgroup");
+          fallbackGroup.label = "当前配置（未检测到）";
+          fallbackGroup.append(
+            new Option(backendLabel(current) + "（未检测到）", current),
+          );
+          select.append(fallbackGroup);
+        }
+        if (!select.options.length) {
+          const emptyOpt = new Option(
+            "暂未发现可用渠道（请前往渠道管理配置）",
+            "",
+          );
+          emptyOpt.disabled = true;
+          select.append(emptyOpt);
+        } else if (
+          current &&
+          [...select.options].some((opt) => opt.value === current)
+        ) {
+          select.value = current;
+        } else {
+          select.selectedIndex = 0;
+        }
+      }
+      let editingStages = [];
+      let routingStatusCache = null;
+      async function loadRoutingStatus() {
+        try {
+          routingStatusCache = await api("routing-status");
+          if ($("routeEditorDialog")?.open && $("fallbackEnabled")?.checked) {
+            renderRouteStages();
+          }
+        } catch {}
+      }
+      function rpLiveStatusTag(adapter, model) {
+        const targets = routingStatusCache?.targets;
+        if (!Array.isArray(targets)) return "";
+        const t = targets.find((x) => x.adapter === adapter && x.model === model);
+        if (!t) return "";
+        if (t.cooldownRemainingMs > 0) {
+          const sec = Math.max(1, Math.ceil(t.cooldownRemainingMs / 1000));
+          return `<span class="badge warn" style="font-size:11px;padding:1px 6px;white-space:nowrap">冷却 ${sec}s</span>`;
+        }
+        const parts = [];
+        if (t.samples > 0) parts.push(`${Math.round(t.successRate)}%`);
+        if (typeof t.ewmaTtftMs === "number")
+          parts.push(`${(t.ewmaTtftMs / 1000).toFixed(1)}s`);
+        if (t.inFlight > 0) parts.push(`并发 ${t.inFlight}`);
+        if (!parts.length) return "";
+        return `<span class="badge" style="font-size:11px;padding:1px 6px;white-space:nowrap">${uaEscape(parts.join(" · "))}</span>`;
+      }
+      function rpQuotaHint(adapter) {
+        const b = quotaReport?.backends?.find((x) => x.backend === adapter);
+        if (!b || b.status !== "available" || !b.groups?.length) return "";
+        const g = b.groups[0];
+        if (g.credits) {
+          const parts = [];
+          const rem =
+            g.credits.availablePoints ??
+            g.credits.balancePoints ??
+            g.credits.planRemainingCredits;
+          if (typeof rem === "number")
+            parts.push(
+              "剩余 " + Math.round(rem).toLocaleString("zh-CN") + " 积分",
+            );
+          if (typeof g.credits.todayUsedPoints === "number")
+            parts.push(
+              "今日已用 " + Math.round(g.credits.todayUsedPoints) + " 积分",
+            );
+          if (parts.length) return parts.join(" · ");
+        }
+        const pcts = (g.windows || [])
+          .map((w) => w.remainingPercent)
+          .filter((n) => typeof n === "number");
+        if (pcts.length)
+          return "窗口剩余 " + Math.round(Math.min(...pcts)) + "%";
+        return "";
+      }
       function rpModelsFor(adapter, currentModel) {
         const list = (catalog?.[adapter]?.models || []).map((m) => m.id);
         if (currentModel && !list.includes(currentModel))

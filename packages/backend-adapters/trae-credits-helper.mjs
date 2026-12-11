@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { installedTraeStorageCodec } from "./trae-storage-codec.mjs";
+import { readOwnedPrivateFile } from "./local-client-files.mjs";
 import {
   findTraeDataDir,
   findTraeDesktopApp,
@@ -68,11 +69,15 @@ export async function queryTraeCredits(io = {}) {
   const codecLoader = io.codec ?? installedTraeStorageCodec;
   const request = io.fetch ?? fetch;
   const plat = io.platform ?? process.platform;
-  const app = io.app ?? findTraeDesktopApp({ platform: plat, env: io.env });
+  const app =
+    io.layout?.root ?? io.app ?? findTraeDesktopApp({ platform: plat, env: io.env });
   const dataDir =
-    io.dataDir ?? findTraeDataDir({ platform: plat, env: io.env });
+    io.layout?.data ?? io.dataDir ?? findTraeDataDir({ platform: plat, env: io.env });
+  const storagePath = join(dataDir, "User", "globalStorage", "storage.json");
   const state = JSON.parse(
-    await read(join(dataDir, "User", "globalStorage", "storage.json"), "utf8"),
+    await (io.readFile
+      ? read(storagePath, "utf8")
+      : readOwnedPrivateFile(storagePath)),
   );
   const stored = state[stateKey];
   if (typeof stored !== "string" || !stored)
@@ -86,10 +91,10 @@ export async function queryTraeCredits(io = {}) {
     /[\r\n]/.test(login.token)
   )
     throw new Error("Approved personal Trae login unavailable");
-  const resourcesDir = resolveElectronResourcesDir(app, plat);
-  const product = JSON.parse(
-    await read(join(resourcesDir, "app", "product.json"), "utf8"),
-  );
+  const productPath =
+    io.layout?.product ??
+    join(resolveElectronResourcesDir(app, plat), "app", "product.json");
+  const product = JSON.parse(await read(productPath, "utf8"));
   const solo = ["SOLO_CN", "SOLO_I18N", "SOLO_CN_ENTERPRISE"].includes(
     product.packageType,
   );

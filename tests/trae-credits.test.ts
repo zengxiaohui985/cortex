@@ -194,10 +194,18 @@ test("Trae isolated reader returns sanitized quota with minimal environment and 
     ) => {
       assert.equal(command, process.execPath);
       assert.match(args[0], /trae-credits-helper\.mjs$/);
-      assert.deepEqual(Object.keys(options.env).sort(), [
-        "CORTEX_TRAE_CREDITS",
-        "GATEWAY_UPSTREAM_LIMIT_MIB",
+      // Only the fixed OS allowlist plus the two helper flags are inherited;
+      // gateway/provider secrets never reach the child process.
+      const allowed = new Set([
+        "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "SystemRoot",
+        "SYSTEMROOT", "WINDIR", "PATH", "Path", "TEMP", "TMP", "TMPDIR",
+        "LANG", "LC_ALL", "CORTEX_TRAE_APP",
+        "CORTEX_TRAE_CREDITS", "GATEWAY_UPSTREAM_LIMIT_MIB",
       ]);
+      for (const key of Object.keys(options.env))
+        assert.ok(allowed.has(key), `unexpected env ${key}`);
+      assert.equal(options.env.CORTEX_TRAE_CREDITS, "1");
+      assert.ok(options.env.GATEWAY_UPSTREAM_LIMIT_MIB);
       assert.equal(options.timeout, 20000);
       return {
         stdout: JSON.stringify({ ok: true, quota: sanitizeTraeCredits(raw()) }),

@@ -43,7 +43,8 @@ function findOnPath(
 ): string | null {
   const pathVal = env.PATH || env.Path || "";
   const sep = plat === "win32" ? ";" : delimiter;
-  for (const dir of pathVal.split(sep)) {
+  for (const rawDir of pathVal.split(sep)) {
+    const dir = plat === "win32" ? rawDir.replace(/^"|"$/g, "") : rawDir;
     if (!dir) continue;
     for (const name of names) {
       const candidate = join(dir, name);
@@ -169,7 +170,7 @@ const CLIENT_SPECS: ClientSpec[] = [
     auto(plat, env, exists) {
       const bins =
         plat === "win32"
-          ? ["traecli.exe", "traex.exe", "traecli.cmd", "traex.cmd"]
+          ? ["traex.exe", "traecli.exe", "traex.cmd", "traecli.cmd"]
           : ["traecli", "traex"];
       const onPath = findOnPath(bins, env, plat, exists);
       if (onPath) return onPath;
@@ -177,11 +178,15 @@ const CLIENT_SPECS: ClientSpec[] = [
       const extraDirs =
         plat === "win32"
           ? [
+              ...(env.TRAECLI_INSTALL_DIR ? [env.TRAECLI_INSTALL_DIR] : []),
               join(home, ".trae", "bin"),
               join(home, ".local", "bin"),
               ...(env.APPDATA ? [join(env.APPDATA, "npm")] : []),
               ...(env.LOCALAPPDATA
                 ? [
+                    join(env.LOCALAPPDATA, "Programs", "TraeCLI", "bin"),
+                    join(env.LOCALAPPDATA, "Programs", "TraeX", "bin"),
+                    join(env.LOCALAPPDATA, "TraeCLI"),
                     join(env.LOCALAPPDATA, "Programs", "Trae CN", "bin"),
                     join(env.LOCALAPPDATA, "Programs", "Trae", "bin"),
                   ]
@@ -207,13 +212,13 @@ const CLIENT_SPECS: ClientSpec[] = [
     name: "Qoder",
     envVar: "GATEWAY_QODER_APP",
     supportedPlatforms: ["darwin", "win32"],
-    hint: "复用用户安装的 Qoder 桌面客户端和随附运行时，不安装独立 CLI，不向工程复制 SDK。路径应指向 Qoder.app（macOS）或 Qoder.exe（Windows）。",
+    hint: "复用用户安装的 Qoder 桌面客户端和随附运行时，不安装独立 CLI，不向工程复制 SDK。可指定 Qoder.app（macOS）、Windows 安装目录或 Qoder.exe。",
     auto(plat, env, exists) {
       return firstExisting(
         desktopAppCandidates(
           {
             darwin: ["/Applications/Qoder.app"],
-            win32: { appDirs: ["Qoder"], exes: ["Qoder.exe"] },
+            win32: { appDirs: ["Qoder"], exes: ["Qoder.exe", "Qoder-app.exe"] },
           },
           { platform: plat, env },
         ),

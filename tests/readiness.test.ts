@@ -480,3 +480,27 @@ test("WorkBuddy dormant runtime stays blocked before inference, gives actionable
   await readiness.assertRoute(wb);
   assert.equal(probes, 2);
 });
+
+test("release fingerprint supports absent legacy integrations and detects newly restored code", async () => {
+  const root = await mkdtemp(join(tmpdir(), "cortex-release-optional-"));
+  try {
+    for (const d of ["apps", "packages", "scripts", "tests"])
+      await mkdir(join(root, d));
+    for (const f of ["package.json", "package-lock.json", "tsconfig.json"])
+      await writeFile(join(root, f), "{}");
+    const absent = await codeFingerprint(root);
+    await mkdir(join(root, "integrations"));
+    const restored = await codeFingerprint(root);
+    assert.notEqual(absent.fingerprint, restored.fingerprint);
+    await writeFile(
+      join(root, "integrations/plugin.js"),
+      "export const value=1",
+    );
+    const added = await codeFingerprint(root);
+    assert.notEqual(added.fingerprint, restored.fingerprint);
+    await rm(join(root, "apps"), { recursive: true });
+    await assert.rejects(codeFingerprint(root), /ENOENT/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

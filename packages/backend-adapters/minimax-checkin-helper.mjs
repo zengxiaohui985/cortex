@@ -78,9 +78,9 @@ try {
     else throw Error("claim_unconfirmed");
   }
   output(JSON.stringify({ ok: true, snapshot }) + "\n");
-} catch {
+} catch (error) {
   output(
-    JSON.stringify({ ok: false, code: "minimax_checkin_unavailable" }) + "\n",
+    JSON.stringify({ ok: false, code: contract.failureCode(error) }) + "\n",
   );
   process.exitCode = 1;
 } finally {

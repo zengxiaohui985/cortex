@@ -76,7 +76,17 @@ function traeSnapshot(raw, account, date = Date.now()) {
     earnedPoints: null,
   };
 }
+function failureCode(error) {
+  const message = typeof error?.message === "string" ? error.message : "";
+  if (/HTTP 5\d\d\b/.test(message)) return "official_server_error";
+  if (/HTTP 429\b/.test(message)) return "rate_limited";
+  if (/HTTP (401|403)\b|sign-in is required|^login_required$/.test(message)) return "login_required";
+  if (/codec changed|Storage codec unavailable|^client_incompatible$/.test(message)) return "client_incompatible";
+  if (/fetch failed|timeout|timed out|aborted/i.test(message)) return "network_error";
+  return "checkin_backend_unavailable";
+}
 module.exports = {
+  failureCode,
   points,
   day,
   identity,

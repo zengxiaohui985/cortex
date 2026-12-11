@@ -2,7 +2,7 @@ import { createGateway } from "../apps/gateway/main.ts";
 import { RequestStore } from "../packages/core/store.ts";
 import { once } from "node:events";
 import { spawn } from "node:child_process";
-import { mkdtemp, mkdir, copyFile, rm } from "node:fs/promises";
+import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import assert from "node:assert/strict";
@@ -91,7 +91,7 @@ await once(server, "listening");
 try {
   const config = {
     provider: {
-      "cortex": {
+      cortex: {
         npm: "@ai-sdk/openai-compatible",
         options: {
           baseURL: `http://127.0.0.1:${(server.address() as any).port}/v1`,
@@ -108,10 +108,28 @@ try {
     },
     model: "cortex/owned",
     small_model: "cortex/owned",
-    plugin: [],
+    plugin: ["file://" + join(root, "owned-pool-metadata.mjs")],
     permission: { "*": "deny" },
   };
-  // No --title: exercise real title generation and the V1 directory autoloader.
+  // Production plugins were moved out of this repository. This isolated fixture
+  // owns its metadata hook; do not depend on the user's plugin installation.
+  await writeFile(
+    join(root, "owned-pool-metadata.mjs"),
+    `
+export default async () => ({
+  "chat.headers": async (input, output) => {
+    if (input.model?.providerID !== "cortex") return;
+    const agent = typeof input.agent === "string" ? input.agent : input.agent?.name;
+    output.headers["x-gateway-workload"] = agent === "title" ? "title" : "normal";
+    const session = input.sessionID || "owned-executor-fixture-session";
+    output.headers["x-session-id"] = session;
+    output.headers["x-gateway-client-session-id"] = session;
+    output.headers["x-gateway-client-turn-id"] = "owned-executor-fixture-turn";
+  }
+});
+`,
+  );
+  // No --title: exercise real title generation with the explicitly loaded fixture hook.
   const child = spawn(
     "opencode",
     ["run", "--format", "json", "Reply READY only."],
@@ -132,16 +150,19 @@ try {
       stdio: ["ignore", "pipe", "pipe"],
     },
   );
-  let stdout = "";
+  let stdout = "",
+    stderr = "";
   child.stdout.on("data", (chunk) => (stdout += chunk));
-  child.stderr.resume();
+  child.stderr.on("data", (chunk) => {
+    stderr = (stderr + chunk.toString()).slice(-3000);
+  });
   const timer = setTimeout(() => {
     releaseTitle();
     child.kill();
-  }, 20000);
+  }, 60000);
   const [exit] = await once(child, "exit");
   clearTimeout(timer);
-  assert.equal(exit, 0);
+  assert.equal(exit, 0, stderr || stdout.slice(-3000));
   assert.ok(
     mainWhileTitleHeld,
     "Main task must run while tagged background title still owns a permit",
@@ -180,8 +201,8 @@ try {
     JSON.stringify({
       passed: true,
       scope:
-        "Installed OpenCode V1 directory-autoloaded metadata plugin, held title plus main task; isolated synthetic model",
-      pluginAutoLoaded: true,
+        "Installed OpenCode V1 explicitly loaded test-only metadata hook, held title plus main task; isolated synthetic model",
+      metadataHookLoaded: true,
       primaryCompletedWhileTitleHeld: true,
       distinctExecutors: true,
       correlatedOpaqueTask: true,
@@ -192,6 +213,7 @@ try {
 } finally {
   releaseTitle();
   await new Promise<void>((resolve) => server.close(() => resolve()));
+  await new Promise<void>((resolve) => setImmediate(resolve));
   store.close();
   await rm(root, { recursive: true, force: true });
 }

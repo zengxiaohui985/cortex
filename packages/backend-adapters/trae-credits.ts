@@ -20,8 +20,7 @@ export async function readTraeDesktopCredits(run = exec) {
       {
         timeout: 20000,
         maxBuffer: resourceLimits.upstreamBytes,
-        // Preserve OS runtime paths (e.g. Windows APPDATA/LOCALAPPDATA) while
-        // never inheriting other client credentials or inference keys.
+        // Preserve OS runtime paths while never inheriting gateway/provider secrets.
         env: buildIsolatedHelperEnv({
           CORTEX_TRAE_CREDITS: "1",
           CORTEX_TRAE_APP: process.env.CORTEX_TRAE_APP,

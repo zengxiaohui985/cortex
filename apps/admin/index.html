@@ -492,7 +492,7 @@
           <div class="panel-head">
             <div>
               <h2>领取记录</h2>
-              <p>最近 100 条</p>
+              <p id="checkinRecordCount">领取及状态检查记录</p>
             </div>
           </div>
           <div class="table-wrap">
@@ -510,6 +510,29 @@
               </thead>
               <tbody id="checkinRecords"></tbody>
             </table>
+          </div>
+          <div
+            class="table-footer row between"
+            style="flex-wrap: wrap; gap: 10px"
+          >
+            <span id="checkinPageInfo" aria-live="polite">第 1 / 1 页</span>
+            <div class="row" style="gap: 8px">
+              <select
+                id="checkinPageSize"
+                aria-label="每页领取记录数"
+                style="min-height: 32px; padding: 4px 10px"
+              >
+                <option value="10" selected>10 条/页</option>
+                <option value="20">20 条/页</option>
+                <option value="50">50 条/页</option>
+              </select>
+              <button id="checkinPrev" type="button" class="small">
+                上一页
+              </button>
+              <button id="checkinNext" type="button" class="small">
+                下一页
+              </button>
+            </div>
           </div>
         </section>
       </section>
@@ -620,7 +643,9 @@
                 <button id="toggleLanListen" type="button" class="small">
                   开启局域网
                 </button>
-                <button id="copyLanApi" type="button" class="small">复制</button>
+                <button id="copyLanApi" type="button" class="small">
+                  复制
+                </button>
               </div>
             </div>
           </div>
@@ -628,11 +653,7 @@
         <section class="panel section-gap">
           <div class="connect-bar">
             <div class="connect-tabs" id="agentTabs" role="tablist">
-              <button
-                type="button"
-                class="active"
-                data-agent="generic"
-              >
+              <button type="button" class="active" data-agent="generic">
                 通用 OpenAI
               </button>
               <button type="button" data-agent="opencode">OpenCode</button>
@@ -828,10 +849,38 @@
             <div class="field-label-row">
               <label for="contextLimit">上下文窗口</label>
               <div class="limit-presets">
-                <button type="button" class="limit-preset-btn" data-limit-target="contextLimit" data-limit-val="131072">128K</button>
-                <button type="button" class="limit-preset-btn" data-limit-target="contextLimit" data-limit-val="262144">256K</button>
-                <button type="button" class="limit-preset-btn" data-limit-target="contextLimit" data-limit-val="524288">512K</button>
-                <button type="button" class="limit-preset-btn" data-limit-target="contextLimit" data-limit-val="1048576">1M</button>
+                <button
+                  type="button"
+                  class="limit-preset-btn"
+                  data-limit-target="contextLimit"
+                  data-limit-val="131072"
+                >
+                  128K
+                </button>
+                <button
+                  type="button"
+                  class="limit-preset-btn"
+                  data-limit-target="contextLimit"
+                  data-limit-val="262144"
+                >
+                  256K
+                </button>
+                <button
+                  type="button"
+                  class="limit-preset-btn"
+                  data-limit-target="contextLimit"
+                  data-limit-val="524288"
+                >
+                  512K
+                </button>
+                <button
+                  type="button"
+                  class="limit-preset-btn"
+                  data-limit-target="contextLimit"
+                  data-limit-val="1048576"
+                >
+                  1M
+                </button>
               </div>
             </div>
             <input
@@ -848,10 +897,38 @@
             <div class="field-label-row">
               <label for="outputLimit">最大输出</label>
               <div class="limit-presets">
-                <button type="button" class="limit-preset-btn" data-limit-target="outputLimit" data-limit-val="16384">16K</button>
-                <button type="button" class="limit-preset-btn" data-limit-target="outputLimit" data-limit-val="32768">32K</button>
-                <button type="button" class="limit-preset-btn" data-limit-target="outputLimit" data-limit-val="65536">64K</button>
-                <button type="button" class="limit-preset-btn" data-limit-target="outputLimit" data-limit-val="131072">128K</button>
+                <button
+                  type="button"
+                  class="limit-preset-btn"
+                  data-limit-target="outputLimit"
+                  data-limit-val="16384"
+                >
+                  16K
+                </button>
+                <button
+                  type="button"
+                  class="limit-preset-btn"
+                  data-limit-target="outputLimit"
+                  data-limit-val="32768"
+                >
+                  32K
+                </button>
+                <button
+                  type="button"
+                  class="limit-preset-btn"
+                  data-limit-target="outputLimit"
+                  data-limit-val="65536"
+                >
+                  64K
+                </button>
+                <button
+                  type="button"
+                  class="limit-preset-btn"
+                  data-limit-target="outputLimit"
+                  data-limit-val="131072"
+                >
+                  128K
+                </button>
               </div>
             </div>
             <input
@@ -1127,6 +1204,9 @@
         editingProviderModels = [],
         view = "overview";
       let checkinReport = null;
+      let checkinPage = 1,
+        checkinPageSize = 10,
+        checkinSequence = 0;
       let checkinDirty = false;
       const descriptions = {
         checkins: [
@@ -1236,7 +1316,7 @@
         failed: "查询失败",
         pending: "结果待确认",
         claiming: "正在签到",
-        already_claimed: "已在官方端领取或金额未确认",
+        already_claimed: "已签到",
       };
       function checkinBadgeKind(status) {
         if (status === "claimed") return "good";
@@ -1411,6 +1491,21 @@
           card.append(foot);
           cards.append(card);
         }
+        const paging = data.pagination || {
+          page: 1,
+          pageSize: 10,
+          total: data.records.length,
+          totalPages: 1,
+        };
+        checkinPage = paging.page;
+        checkinPageSize = paging.pageSize;
+        $("checkinRecordCount").textContent =
+          `共 ${paging.total} 条 · 金额未提供时不作估算`;
+        $("checkinPageInfo").textContent =
+          `第 ${paging.page} / ${paging.totalPages} 页`;
+        $("checkinPageSize").value = String(paging.pageSize);
+        $("checkinPrev").disabled = paging.page <= 1;
+        $("checkinNext").disabled = paging.page >= paging.totalPages;
         const rows = $("checkinRecords");
         rows.replaceChildren();
         for (const r of data.records) {
@@ -1431,7 +1526,7 @@
           tr.append(
             text(
               "td",
-              r.earnedPoints == null ? "—" : tokens(r.earnedPoints),
+              r.earnedPoints == null ? "未提供" : tokens(r.earnedPoints),
               "center-col",
             ),
           );
@@ -1469,7 +1564,14 @@
         }
       }
       async function loadCheckins(force = false) {
-        const data = await api("checkins" + (force ? "?refresh=1" : ""));
+        const sequence = ++checkinSequence;
+        const query = new URLSearchParams({
+          page: String(checkinPage),
+          pageSize: String(checkinPageSize),
+        });
+        if (force) query.set("refresh", "1");
+        const data = await api("checkins?" + query);
+        if (sequence !== checkinSequence) return;
         checkinReport = data;
         renderCheckins();
       }
@@ -1501,7 +1603,7 @@
           loadCatalog().catch((e) => notice(e.message, true));
         if (view === "clients") void loadClientsAndProviders();
         if (view === "checkins")
-          void loadCheckins(true).catch((e) => notice(e.message, true));
+          void loadCheckins(false).catch((e) => notice(e.message, true));
         if (view === "analytics") void loadUsageAnalytics();
         if (view === "connect") renderGuide();
       }
@@ -1665,7 +1767,14 @@
           table.append(row);
         }
       }
-      function paginateList(items, page, pageSize, ids, unit, showRange = false) {
+      function paginateList(
+        items,
+        page,
+        pageSize,
+        ids,
+        unit,
+        showRange = false,
+      ) {
         const totalPages = Math.max(1, Math.ceil(items.length / pageSize));
         const safePage = Math.min(Math.max(1, page), totalPages);
         const start = (safePage - 1) * pageSize;
@@ -2210,11 +2319,18 @@
                 };
                 snapshot = await api("config", {
                   method: "PUT",
-                  body: JSON.stringify({ revision: snapshot.revision, aliases }),
+                  body: JSON.stringify({
+                    revision: snapshot.revision,
+                    aliases,
+                  }),
                 });
                 renderAll();
                 notice(
-                  "已" + (nextEnabled ? "启用" : "停用") + "模型“" + alias + "”。",
+                  "已" +
+                    (nextEnabled ? "启用" : "停用") +
+                    "模型“" +
+                    alias +
+                    "”。",
                 );
               },
             });
@@ -2231,7 +2347,10 @@
                 delete aliases[alias];
                 snapshot = await api("config", {
                   method: "PUT",
-                  body: JSON.stringify({ revision: snapshot.revision, aliases }),
+                  body: JSON.stringify({
+                    revision: snapshot.revision,
+                    aliases,
+                  }),
                 });
                 renderAll();
                 if (editingAlias === alias) resetEditor();
@@ -2379,10 +2498,7 @@
         const value = preferred ?? select.value;
         select.replaceChildren();
         select.append(
-          new Option(
-            items.length ? "请选择调用模型" : "模型列表尚未就绪",
-            "",
-          ),
+          new Option(items.length ? "请选择调用模型" : "模型列表尚未就绪", ""),
         );
         for (const m of items)
           select.append(
@@ -2433,8 +2549,11 @@
         for (const value of available)
           $("effort").append(new Option(effortLabel(value), value));
         if (adjustable && currentEffort && !available.includes(currentEffort))
-          $("effort").append(new Option(effortLabel(currentEffort), currentEffort));
-        const hasEfforts = adjustable && (available.length > 0 || !!currentEffort);
+          $("effort").append(
+            new Option(effortLabel(currentEffort), currentEffort),
+          );
+        const hasEfforts =
+          adjustable && (available.length > 0 || !!currentEffort);
         const defaultEffort = available.includes("medium")
           ? "medium"
           : available[0] || "";
@@ -2714,7 +2833,8 @@
             ];
           } else {
             editingStages[0].adapter = $("backend").value;
-            editingStages[0].model = currentModelValue() || editingStages[0].model;
+            editingStages[0].model =
+              currentModelValue() || editingStages[0].model;
           }
           if (editingStages.length === 1) {
             const alt =
@@ -3024,9 +3144,10 @@
         if (!connection) return;
         $("localApi").textContent = connection.localURL;
         if (connection.lanURLs[0]) {
-          $("lanApi").textContent = connection.lanConfigured === false
-            ? connection.lanURLs[0] + "（已关闭，重启生效）"
-            : connection.lanURLs[0];
+          $("lanApi").textContent =
+            connection.lanConfigured === false
+              ? connection.lanURLs[0] + "（已关闭，重启生效）"
+              : connection.lanURLs[0];
         } else {
           $("lanApi").textContent = connection.lanConfigured
             ? "已开启局域网监听（重启 Cortex 后生效）"
@@ -3443,7 +3564,9 @@
               card.append(
                 text(
                   "p",
-                  backend.status === "not_provided" ? "暂未提供" : "未登录或暂不可读",
+                  backend.status === "not_provided"
+                    ? "暂未提供"
+                    : "未登录或暂不可读",
                   "muted quota-empty",
                 ),
               );
@@ -3520,9 +3643,7 @@
           renderQuotas();
         } catch {
           if (!quotaReport)
-            $("quotaCards").replaceChildren(
-              text("p", "暂不可读", "muted"),
-            );
+            $("quotaCards").replaceChildren(text("p", "暂不可读", "muted"));
         } finally {
           quotaLoading = false;
           $("quotaCards").setAttribute("aria-busy", "false");
@@ -4860,6 +4981,31 @@
       $("checkinTime").oninput = () => {
         checkinDirty = true;
       };
+      const changeCheckinPage = async (page, size = checkinPageSize) => {
+        const previousPage = checkinPage,
+          previousSize = checkinPageSize;
+        checkinPage = page;
+        checkinPageSize = size;
+        $("checkinPrev").disabled =
+          $("checkinNext").disabled =
+          $("checkinPageSize").disabled =
+            true;
+        try {
+          await loadCheckins(false);
+        } catch (e) {
+          checkinPage = previousPage;
+          checkinPageSize = previousSize;
+          notice(e.message, true);
+        } finally {
+          $("checkinPageSize").disabled = false;
+          renderCheckins();
+        }
+      };
+      $("checkinPrev").onclick = () =>
+        void changeCheckinPage(Math.max(1, checkinPage - 1));
+      $("checkinNext").onclick = () => void changeCheckinPage(checkinPage + 1);
+      $("checkinPageSize").onchange = () =>
+        void changeCheckinPage(1, Number($("checkinPageSize").value));
       $("checkinRefresh").onclick = () =>
         busy($("checkinRefresh"), () => loadCheckins(true));
       if ($("checkinClaimAll")) {

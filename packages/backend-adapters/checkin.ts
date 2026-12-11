@@ -11,6 +11,7 @@ import type {
   CheckinSnapshot,
 } from "../core/checkin.ts";
 import { miniMaxEnvironment } from "./minimax-client.ts";
+import { installedQoderSdk } from "./qoder-sdk.ts";
 import { workBuddyBootstrapEnabled } from "./workbuddy-bootstrap.ts";
 import { WorkBuddyRuntime } from "./workbuddy-client.ts";
 function helper(
@@ -20,6 +21,7 @@ function helper(
   context: CheckinContext,
   env: NodeJS.ProcessEnv,
   cwd?: string,
+  timeout = 40000,
 ): Promise<CheckinSnapshot> {
   return new Promise((resolve, reject) => {
     const child = execFile(
@@ -29,7 +31,7 @@ function helper(
         env,
         cwd,
         signal: context.signal,
-        timeout: 40000,
+        timeout,
         maxBuffer: 65536,
         windowsHide: true,
       },
@@ -46,7 +48,7 @@ function helper(
     child.stdin?.end(JSON.stringify(input));
   });
 }
-const unauthorized = (backend: string): CheckinSnapshot => ({
+const unauthorized = (_backend: string): CheckinSnapshot => ({
   account: "0".repeat(64),
   day: new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10),
   activity: "daily",
@@ -115,11 +117,34 @@ async function trae(action: string, ctx: CheckinContext) {
     }),
   );
 }
+async function qoder(action: string, ctx: CheckinContext) {
+  if (process.env.CORTEX_QODER_CHECKIN !== "1") return unauthorized("qoder");
+  const loc = locateClients().find((x) => x.id === "qoder-client");
+  if (!loc?.path) throw Error("client_not_found");
+  const installation = await installedQoderSdk();
+  return helper(
+    "./qoder-checkin-helper.mjs",
+    [loc.path, installation.worker],
+    {
+      action,
+      salt: ctx.salt,
+      expectedAccount: ctx.expectedAccount,
+      expectedDay: ctx.expectedDay,
+    },
+    ctx,
+    buildIsolatedHelperEnv({
+      CORTEX_QODER_CHECKIN: "1",
+    }),
+    undefined,
+    90000,
+  );
+}
 export const checkinDrivers: Record<string, CheckinDriver> = Object.fromEntries(
   Object.entries({
     "workbuddy-client": workbuddy,
     "trae-client": trae,
     "minimax-client": minimax,
+    "qoder-client": qoder,
   }).map(([id, run]) => [
     id,
     {

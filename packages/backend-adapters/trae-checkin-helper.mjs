@@ -2,6 +2,7 @@ import { readFile, readdir, realpath, stat, open } from "node:fs/promises";
 import { join, relative, isAbsolute } from "node:path";
 import { pathToFileURL } from "node:url";
 import { installedTraeStorageCodec } from "./trae-storage-codec.mjs";
+import { assertPrivateOwner, readOwnedPrivateFile } from "./local-client-files.mjs";
 import {
   findTraeDataDir,
   findTraeDesktopApp,
@@ -24,13 +25,11 @@ export async function readRegisteredTraeDevice(
   const file = await realpath(join(canonical, sessions[0], "main.log"));
   const location = relative(canonical, file),
     info = await stat(file);
-  if (
-    location.startsWith("..") ||
-    isAbsolute(location) ||
-    !info.isFile() ||
-    (process.getuid && info.uid !== process.getuid())
-  )
+  if (location.startsWith("..") || isAbsolute(location) || !info.isFile())
     throw Error("device_unavailable");
+  await assertPrivateOwner(file, info).catch(() => {
+    throw Error("device_unavailable");
+  });
   const handle = await open(file, "r");
   try {
     const size = 262144;
@@ -57,11 +56,15 @@ export async function queryTraeCheckin(input, io = {}) {
     throw Error("invalid_operation");
   const read = io.readFile ?? readFile;
   const plat = io.platform ?? process.platform;
-  const app = io.app ?? findTraeDesktopApp({ platform: plat, env: io.env });
+  const app =
+    io.layout?.root ?? io.app ?? findTraeDesktopApp({ platform: plat, env: io.env });
   const dataDir =
-    io.dataDir ?? findTraeDataDir({ platform: plat, env: io.env });
+    io.layout?.data ?? io.dataDir ?? findTraeDataDir({ platform: plat, env: io.env });
+  const storagePath = join(dataDir, "User", "globalStorage", "storage.json");
   const state = JSON.parse(
-    await read(join(dataDir, "User", "globalStorage", "storage.json"), "utf8"),
+    await (io.readFile
+      ? read(storagePath, "utf8")
+      : readOwnedPrivateFile(storagePath)),
   );
   const stored = state["iCubeAuthInfo://icube.cloudide"];
   if (typeof stored !== "string") throw Error("login_required");
@@ -84,7 +87,9 @@ export async function queryTraeCheckin(input, io = {}) {
   // reported by the current official SDK initialization. Never register a new ID.
   const device =
     state.device_id ??
-    (await (io.deviceId ?? (() => readRegisteredTraeDevice(join(dataDir, "logs"))))());
+    (await (
+      io.deviceId ?? (() => readRegisteredTraeDevice(join(dataDir, "logs")))
+    )());
   if (
     typeof device !== "string" ||
     !device ||
@@ -92,10 +97,10 @@ export async function queryTraeCheckin(input, io = {}) {
     /[\r\n]/.test(device)
   )
     throw Error("device_unavailable");
-  const resourcesDir = resolveElectronResourcesDir(app, plat);
-  const product = JSON.parse(
-    await read(join(resourcesDir, "app", "product.json"), "utf8"),
-  );
+  const productPath =
+    io.layout?.product ??
+    join(resolveElectronResourcesDir(app, plat), "app", "product.json");
+  const product = JSON.parse(await read(productPath, "utf8"));
   const solo = ["SOLO_CN", "SOLO_I18N", "SOLO_CN_ENTERPRISE"].includes(
     product.packageType,
   );

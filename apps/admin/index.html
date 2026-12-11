@@ -781,7 +781,7 @@
             <button type="button" id="routeModeFixed" class="active">
               固定路由
             </button>
-            <button type="button" id="routeModeAuto">自动切换</button>
+            <button type="button" id="routeModeAuto">智能路由</button>
           </div>
         </div>
         <div id="fixedRouteFields" class="full route-fixed-grid">
@@ -831,11 +831,18 @@
           </div>
         </div>
         <div id="routingPoolBox" class="field full" hidden>
+          <div class="field-label-row" style="margin-bottom: 8px">
+            <span class="field-label">调度模式</span>
+            <select id="routingStrategy" style="width: auto; min-width: 170px; padding: 4px 10px; font-size: 12.5px">
+              <option value="smart">智能择优（推荐）</option>
+              <option value="ordered">固定顺序</option>
+            </select>
+          </div>
           <div class="field-label-row">
             <span class="field-label"
-              >路由优先级
-              <span class="muted" style="font-weight: 400; font-size: 11.5px"
-                >· 拖动排序，从上到下依次切换</span
+              >候选线路池
+              <span id="routingStrategyHint" class="muted" style="font-weight: 400; font-size: 11.5px"
+                >· 首轮按健康度/延迟/余量/并发自动择优，同会话粘性复用，异常自动降级</span
               ></span
             >
             <button type="button" class="inline-action-btn" id="addRouteStage">
@@ -2262,7 +2269,9 @@
           target.append(text("code", alias), text("small", chainSummary));
           const strategyCell = text("td", "", "capacity-cell center-col");
           if (r.fallbackEnabled) {
-            strategyCell.append(badge("自动切换", "good"));
+            const stratLabel =
+              r.routingStrategy === "ordered" ? "智能路由 · 顺序" : "智能路由";
+            strategyCell.append(badge(stratLabel, "good"));
             if (Array.isArray(r.stages) && r.stages.length > 1)
               strategyCell.append(text("small", `${r.stages.length} 条线路`));
           } else {
@@ -2626,23 +2635,32 @@
           select.value = current;
         }
       }
-      const RP_BUDGETS = [
-        ["none", "不限（兜底）", ""],
-        ["daily_credits", "今日积分上限", "积分"],
-        ["min_remaining_credits", "保留最低剩余积分", "积分"],
-        ["min_remaining_pct", "保留最低剩余额度", "%"],
-        ["daily_tokens_wan", "今日 Token 上限", "万"],
-      ];
       let editingStages = [];
-      function rpBudgetShort(st) {
-        if (!st?.budgetType || st.budgetType === "none") return "不限";
-        const v = Number(st.budgetValue ?? 0);
-        if (st.budgetType === "daily_credits") return "今日≤" + v + "积分";
-        if (st.budgetType === "min_remaining_credits")
-          return "保留≥" + v + "积分";
-        if (st.budgetType === "min_remaining_pct") return "剩余≥" + v + "%";
-        if (st.budgetType === "daily_tokens_wan") return "今日≤" + v + "万";
-        return "不限";
+      let routingStatusCache = null;
+      async function loadRoutingStatus() {
+        try {
+          routingStatusCache = await api("routing-status");
+          if ($("routeEditorDialog")?.open && $("fallbackEnabled")?.checked) {
+            renderRouteStages();
+          }
+        } catch {}
+      }
+      function rpLiveStatusTag(adapter, model) {
+        const targets = routingStatusCache?.targets;
+        if (!Array.isArray(targets)) return "";
+        const t = targets.find((x) => x.adapter === adapter && x.model === model);
+        if (!t) return "";
+        if (t.cooldownRemainingMs > 0) {
+          const sec = Math.max(1, Math.ceil(t.cooldownRemainingMs / 1000));
+          return `<span class="badge warn" style="font-size:11px;padding:1px 6px;white-space:nowrap">冷却 ${sec}s</span>`;
+        }
+        const parts = [];
+        if (t.samples > 0) parts.push(`${Math.round(t.successRate)}%`);
+        if (typeof t.ewmaTtftMs === "number")
+          parts.push(`${(t.ewmaTtftMs / 1000).toFixed(1)}s`);
+        if (t.inFlight > 0) parts.push(`并发 ${t.inFlight}`);
+        if (!parts.length) return "";
+        return `<span class="badge" style="font-size:11px;padding:1px 6px;white-space:nowrap">${uaEscape(parts.join(" · "))}</span>`;
       }
       function rpQuotaHint(adapter) {
         const b = quotaReport?.backends?.find((x) => x.backend === adapter);
@@ -2692,6 +2710,13 @@
         if ($("fixedRouteFields")) $("fixedRouteFields").hidden = auto;
         if ($("routingPoolBox")) $("routingPoolBox").hidden = !auto;
         if ($("model")) $("model").required = !auto;
+        const hint = $("routingStrategyHint");
+        if (hint) {
+          hint.textContent =
+            $("routingStrategy")?.value === "ordered"
+              ? "· 拖动排序，按固定顺序从上到下依次切换"
+              : "· 首轮按健康度/延迟/余量/并发自动择优，同会话粘性复用，异常自动降级";
+        }
       }
       function renderRouteStages() {
         syncRouteModeUI();
@@ -2747,6 +2772,7 @@
                       .join("")
                   : '<option value="">请先刷新模型列表</option>') +
                 "</select>") +
+            rpLiveStatusTag(st.adapter, st.model) +
             '<button type="button" class="rp-del-btn" data-rp-del="' +
             idx +
             '" aria-label="删除线路" ' +
@@ -2827,8 +2853,6 @@
                 adapter: $("backend").value,
                 model: currentModelValue(),
                 effort: $("effort").value || undefined,
-                budgetType: "none",
-                budgetValue: 0,
               },
             ];
           } else {
@@ -2845,8 +2869,6 @@
             editingStages.push({
               adapter: alt,
               model: altModels[0] || editingStages[0].model,
-              budgetType: "none",
-              budgetValue: 0,
             });
           }
         }
@@ -2856,6 +2878,9 @@
       $("routeModeAuto").onclick = () => setRouteMode(true);
       $("fallbackEnabled").onchange = () =>
         setRouteMode($("fallbackEnabled").checked);
+      if ($("routingStrategy")) {
+        $("routingStrategy").onchange = () => syncRouteModeUI();
+      }
       $("addRouteStage").onclick = () => {
         const last = editingStages[editingStages.length - 1];
         const nextAdapter = last?.adapter || $("backend").value;
@@ -2863,8 +2888,6 @@
         editingStages.push({
           adapter: nextAdapter,
           model: nextModels[0] || last?.model || $("model").value,
-          budgetType: "none",
-          budgetValue: 0,
         });
         renderRouteStages();
       };
@@ -2908,25 +2931,26 @@
         fillModels(r.model);
         updateModelControls(r.effort || "");
         $("fallbackEnabled").checked = !!r.fallbackEnabled;
+        if ($("routingStrategy")) {
+          $("routingStrategy").value =
+            r.routingStrategy === "ordered" ? "ordered" : "smart";
+        }
         editingStages =
           Array.isArray(r.stages) && r.stages.length
             ? r.stages.map((st) => ({
                 adapter: st.adapter,
                 model: st.model,
                 ...(st.effort ? { effort: st.effort } : {}),
-                budgetType: st.budgetType || "none",
-                budgetValue: Number(st.budgetValue ?? 0),
               }))
             : [
                 {
                   adapter: r.adapter,
                   model: r.model,
                   ...(r.effort ? { effort: r.effort } : {}),
-                  budgetType: "none",
-                  budgetValue: 0,
                 },
               ];
         renderRouteStages();
+        if (r.fallbackEnabled) loadRoutingStatus();
         $("resetForm").textContent = "取消";
         if (!$("routeEditorDialog").open) $("routeEditorDialog").showModal();
         if (!r.fallbackEnabled) {
@@ -4202,10 +4226,6 @@
               adapter: st.adapter,
               model: st.model,
               ...(st.effort ? { effort: st.effort } : {}),
-              budgetType: st.budgetType || "none",
-              ...(st.budgetType && st.budgetType !== "none"
-                ? { budgetValue: Math.max(0, Number(st.budgetValue) || 0) }
-                : {}),
             }));
           const contextLimit = Number($("contextLimit").value);
           const outputLimit = Number($("outputLimit").value);
@@ -4233,6 +4253,14 @@
                 ? cleanStages[0].model
                 : currentModelValue(),
             fallbackEnabled,
+            ...(fallbackEnabled
+              ? {
+                  routingStrategy:
+                    $("routingStrategy")?.value === "ordered"
+                      ? "ordered"
+                      : "smart",
+                }
+              : {}),
             limits: {
               context: contextLimit,
               output: outputLimit,

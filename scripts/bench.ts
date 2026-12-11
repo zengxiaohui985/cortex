@@ -42,9 +42,6 @@ bench("SQLite stats(today)", 100, () => store.stats({ from: todayIso }));
 bench("SQLite stats(default 30d)", 100, () => store.stats());
 bench("SQLite recent()", 100, () => store.recent());
 bench("SQLite usageAnalytics(365)", 100, () => store.usageAnalytics(365));
-bench("SQLite todayTokensByAliasBackend", 100, () =>
-  store.todayTokensByAliasBackend("glm-5.4"),
-);
 store.close();
 
 // 2. Large conversation digest (60 turns, ~120 KB)

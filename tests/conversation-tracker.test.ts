@@ -103,7 +103,7 @@ test("ConversationTracker isolates conversations across different API key owners
 test("End-to-end RoutingPool soft-budget stickiness works with ZERO client plugins or session headers", async () => {
   const key = "owned-prefix-chain-test-key-0000";
   const store = new RequestStore();
-  let todayUsedPoints = 100;
+  let phanthyRemainingPct = 95;
   const calls: { adapter: string; sessionId?: string }[] = [];
 
   const mockAdapter = (name: string) => ({
@@ -136,13 +136,10 @@ test("End-to-end RoutingPool soft-budget stickiness works with ZERO client plugi
             {
               adapter: "phanthy-client",
               model: "ds-v4",
-              budgetType: "daily_credits",
-              budgetValue: 300,
             },
             {
               adapter: "workbuddy-client",
               model: "ds-v4",
-              budgetType: "none",
             },
           ],
         },
@@ -162,14 +159,14 @@ test("End-to-end RoutingPool soft-budget stickiness works with ZERO client plugi
               "phanthy-client",
               {
                 status: "available",
-                groups: [{ credits: { todayUsedPoints } }],
+                groups: [{ credits: { remainingPercent: phanthyRemainingPct } }],
               },
             ],
             [
               "workbuddy-client",
               {
                 status: "available",
-                groups: [{ credits: { todayUsedPoints: 0 } }],
+                groups: [{ credits: { remainingPercent: 90 } }],
               },
             ],
           ]),
@@ -203,7 +200,7 @@ test("End-to-end RoutingPool soft-budget stickiness works with ZERO client plugi
     assert.equal(calls[0].adapter, "phanthy-client");
 
     // Budget is now exceeded (301 > 300)
-    todayUsedPoints = 301;
+    phanthyRemainingPct = 5;
 
     // 2. Window A Turn 2 (with changed system prompt, NO headers!) -> stays sticky on phanthy-client!
     const a2 = await post([

@@ -1,5 +1,6 @@
-import type { RouteStage } from "./config.ts";
+import type { RouteStage, RoutingStrategy } from "./config.ts";
 import type { BackendQuota } from "./quota.ts";
+import { modelLimits } from "./model-limits.ts";
 import { BackendError } from "../backend-adapters/error.ts";
 
 export type SelectedCandidate = {
@@ -9,6 +10,7 @@ export type SelectedCandidate = {
   effort?: string;
   sticky?: boolean;
   switchedFrom?: string;
+  score?: number;
 };
 
 type CooldownEntry = {
@@ -16,12 +18,25 @@ type CooldownEntry = {
   reason: string;
 };
 
+type OutcomeSample = {
+  ts: number;
+  ok: boolean;
+};
+
+type TargetTelemetry = {
+  outcomes: OutcomeSample[];
+  ewmaTtftMs: number | null;
+  lastUpdated: number;
+};
+
 export type RoutingContext = {
   sessionKey?: string;
   hasImages?: boolean;
   hasMedia?: boolean;
+  hasTools?: boolean;
+  estimatedTokens?: number;
   quotaByBackend?: Map<string, BackendQuota>;
-  todayTokensByBackend?: Map<string, number>;
+  inFlightByBackend?: Map<string, number>;
   adapters?: Record<string, any>;
 };
 
@@ -83,6 +98,13 @@ const PER_REQUEST_FAILOVER_CODES = new Set([
   "minimax_native_tool_blocked",
 ]);
 
+const TELEMETRY_WINDOW_MS = 15 * 60_000;
+const TELEMETRY_MAX_SAMPLES = 20;
+const EWMA_ALPHA = 0.35;
+const DEFAULT_STICKY_TTL_MS = 30 * 60_000;
+const IN_FLIGHT_PENALTY = 8;
+const ACTIVE_STICKY_PENALTY = 1.5;
+
 export function isFailoverEligibleError(error: unknown): {
   eligible: boolean;
   cooldownMs: number;
@@ -127,44 +149,17 @@ export function isFailoverEligibleError(error: unknown): {
   return { eligible: false, cooldownMs: 0, reason: "" };
 }
 
-function readQuotaMetrics(quota?: BackendQuota): {
-  todayUsedPoints: number | null;
-  remainingPoints: number | null;
-  minRemainingPct: number | null;
-} {
+function readMinRemainingPct(quota?: BackendQuota): number | null {
   if (!quota || quota.status !== "available" || !quota.groups?.length) {
-    return {
-      todayUsedPoints: null,
-      remainingPoints: null,
-      minRemainingPct: null,
-    };
+    return null;
   }
-  let todayUsedPoints: number | null = null;
-  let remainingPoints: number | null = null;
   let minRemainingPct: number | null = null;
   for (const g of quota.groups) {
-    const c = g.credits;
-    if (c) {
-      if (typeof c.remainingPercent === "number")
-        minRemainingPct =
-          minRemainingPct === null
-            ? c.remainingPercent
-            : Math.min(minRemainingPct, c.remainingPercent);
-      if (typeof c.todayUsedPoints === "number") {
-        todayUsedPoints = (todayUsedPoints ?? 0) + c.todayUsedPoints;
-      }
-      const rem =
-        typeof c.availablePoints === "number"
-          ? c.availablePoints
-          : typeof c.balancePoints === "number"
-            ? c.balancePoints
-            : typeof c.planRemainingCredits === "number"
-              ? c.planRemainingCredits
-              : null;
-      if (rem !== null) {
-        remainingPoints =
-          remainingPoints === null ? rem : Math.max(remainingPoints, rem);
-      }
+    if (typeof g.credits?.remainingPercent === "number") {
+      minRemainingPct =
+        minRemainingPct === null
+          ? g.credits.remainingPercent
+          : Math.min(minRemainingPct, g.credits.remainingPercent);
     }
     for (const w of g.windows ?? []) {
       if (typeof w.remainingPercent === "number") {
@@ -175,25 +170,39 @@ function readQuotaMetrics(quota?: BackendQuota): {
       }
     }
   }
-  return { todayUsedPoints, remainingPoints, minRemainingPct };
+  return minRemainingPct;
+}
+
+function clamp(v: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, v));
 }
 
 type StickyEntry = {
   stageIndex: number;
   adapter?: string;
   model?: string;
+  updatedAt: number;
 };
 
 export class RoutingPool {
   private cooldowns = new Map<string, CooldownEntry>();
   private stickySessions = new Map<string, StickyEntry>();
+  private telemetry = new Map<string, TargetTelemetry>();
+  private reservedByTarget = new Map<string, number>();
+  private reservedByBackend = new Map<string, number>();
   private maxStickySessions: number;
+  private stickyTtlMs: number;
   private now: () => number;
 
   constructor(
-    options: { maxStickySessions?: number; now?: () => number } = {},
+    options: {
+      maxStickySessions?: number;
+      stickyTtlMs?: number;
+      now?: () => number;
+    } = {},
   ) {
     this.maxStickySessions = options.maxStickySessions ?? 256;
+    this.stickyTtlMs = options.stickyTtlMs ?? DEFAULT_STICKY_TTL_MS;
     this.now = options.now ?? (() => Date.now());
   }
 
@@ -203,6 +212,14 @@ export class RoutingPool {
 
   private stickyKey(sessionKey: string, alias?: string): string {
     return alias ? `${alias}\0${sessionKey}` : sessionKey;
+  }
+
+  private pruneSticky(now = this.now()) {
+    for (const [k, entry] of this.stickySessions.entries()) {
+      if (now - entry.updatedAt > this.stickyTtlMs) {
+        this.stickySessions.delete(k);
+      }
+    }
   }
 
   markCooldown(
@@ -229,6 +246,86 @@ export class RoutingPool {
     return entry;
   }
 
+  /** Synchronously reserve an in-flight slot on selection to prevent concurrent thundering herd. */
+  reserveCandidate(adapter: string, model: string) {
+    const tKey = this.targetKey(adapter, model);
+    this.reservedByTarget.set(tKey, (this.reservedByTarget.get(tKey) ?? 0) + 1);
+    this.reservedByBackend.set(
+      adapter,
+      (this.reservedByBackend.get(adapter) ?? 0) + 1,
+    );
+  }
+
+  /** Release a previously reserved in-flight slot. */
+  releaseCandidate(adapter: string, model: string) {
+    const tKey = this.targetKey(adapter, model);
+    const nextT = (this.reservedByTarget.get(tKey) ?? 0) - 1;
+    if (nextT <= 0) this.reservedByTarget.delete(tKey);
+    else this.reservedByTarget.set(tKey, nextT);
+
+    const nextB = (this.reservedByBackend.get(adapter) ?? 0) - 1;
+    if (nextB <= 0) this.reservedByBackend.delete(adapter);
+    else this.reservedByBackend.set(adapter, nextB);
+  }
+
+  /** Record request outcome and optional time-to-first-token (TTFT) for smart scoring. */
+  recordOutcome(
+    adapter: string,
+    model: string,
+    result: { ok: boolean; ttftMs?: number | null },
+  ) {
+    const now = this.now();
+    const key = this.targetKey(adapter, model);
+    const entry: TargetTelemetry = this.telemetry.get(key) ?? {
+      outcomes: [],
+      ewmaTtftMs: null,
+      lastUpdated: now,
+    };
+    const cutoff = now - TELEMETRY_WINDOW_MS;
+    entry.outcomes = entry.outcomes.filter((o) => o.ts >= cutoff);
+    entry.outcomes.push({ ts: now, ok: result.ok });
+    if (entry.outcomes.length > TELEMETRY_MAX_SAMPLES) {
+      entry.outcomes = entry.outcomes.slice(-TELEMETRY_MAX_SAMPLES);
+    }
+    if (
+      result.ok &&
+      typeof result.ttftMs === "number" &&
+      Number.isFinite(result.ttftMs) &&
+      result.ttftMs > 0
+    ) {
+      entry.ewmaTtftMs =
+        entry.ewmaTtftMs === null
+          ? result.ttftMs
+          : EWMA_ALPHA * result.ttftMs + (1 - EWMA_ALPHA) * entry.ewmaTtftMs;
+    }
+    entry.lastUpdated = now;
+    this.telemetry.set(key, entry);
+  }
+
+  private healthStats(adapter: string, model: string, now = this.now()) {
+    const entry = this.telemetry.get(this.targetKey(adapter, model));
+    if (!entry) {
+      return { successRate: 0.9, samples: 0, ewmaTtftMs: null as number | null };
+    }
+    const cutoff = now - TELEMETRY_WINDOW_MS;
+    const recent = entry.outcomes.filter((o) => o.ts >= cutoff);
+    if (recent.length !== entry.outcomes.length) entry.outcomes = recent;
+    const samples = recent.length;
+    const successRate =
+      samples > 0
+        ? recent.filter((o) => o.ok).length / samples
+        : 0.9;
+    return { successRate, samples, ewmaTtftMs: entry.ewmaTtftMs };
+  }
+
+  private activeStickyCount(adapter: string, model: string): number {
+    let count = 0;
+    for (const entry of this.stickySessions.values()) {
+      if (entry.adapter === adapter && entry.model === model) count++;
+    }
+    return count;
+  }
+
   recordSessionStage(
     sessionKey: string | undefined,
     stageIndex: number,
@@ -236,6 +333,8 @@ export class RoutingPool {
     alias?: string,
   ) {
     if (!sessionKey) return;
+    const now = this.now();
+    this.pruneSticky(now);
     const key = this.stickyKey(sessionKey, alias);
     if (this.stickySessions.has(key)) {
       this.stickySessions.delete(key);
@@ -248,6 +347,7 @@ export class RoutingPool {
     this.stickySessions.set(key, {
       stageIndex,
       ...(target ? { adapter: target.adapter, model: target.model } : {}),
+      updatedAt: now,
     });
   }
 
@@ -255,42 +355,6 @@ export class RoutingPool {
     if (!sessionKey) return;
     this.stickySessions.delete(this.stickyKey(sessionKey, alias));
     if (alias) this.stickySessions.delete(sessionKey);
-  }
-
-  checkBudget(
-    stage: RouteStage,
-    ctx: RoutingContext,
-  ): { ok: boolean; reason?: string } {
-    const type = stage.budgetType ?? "none";
-    const limit = Number(stage.budgetValue ?? 0);
-    if (type === "none") return { ok: true };
-    if (type === "daily_tokens_wan") {
-      const used = ctx.todayTokensByBackend?.get(stage.adapter) ?? 0;
-      if (used >= limit * 10_000) {
-        return { ok: false, reason: "budget_daily_tokens_reached" };
-      }
-      return { ok: true };
-    }
-    const q = readQuotaMetrics(ctx.quotaByBackend?.get(stage.adapter));
-    if (type === "daily_credits") {
-      if (q.todayUsedPoints !== null && q.todayUsedPoints >= limit) {
-        return { ok: false, reason: "budget_daily_credits_reached" };
-      }
-      return { ok: true };
-    }
-    if (type === "min_remaining_credits") {
-      if (q.remainingPoints !== null && q.remainingPoints <= limit) {
-        return { ok: false, reason: "budget_min_credits_reached" };
-      }
-      return { ok: true };
-    }
-    if (type === "min_remaining_pct") {
-      if (q.minRemainingPct !== null && q.minRemainingPct <= limit) {
-        return { ok: false, reason: "budget_min_pct_reached" };
-      }
-      return { ok: true };
-    }
-    return { ok: true };
   }
 
   private supportsRequest(stage: RouteStage, ctx: RoutingContext): boolean {
@@ -303,11 +367,58 @@ export class RoutingPool {
     ) {
       return false;
     }
+    if (typeof ctx.estimatedTokens === "number" && ctx.estimatedTokens > 0) {
+      const known = modelLimits(stage.adapter, stage.model);
+      if (known && ctx.estimatedTokens > known.limit.context * 0.92) {
+        return false;
+      }
+    }
     return true;
   }
 
+  private scoreStage(
+    stage: RouteStage,
+    stageIndex: number,
+    totalStages: number,
+    ctx: RoutingContext,
+    poolMedianTtft: number | null,
+    now: number,
+  ): number {
+    const stats = this.healthStats(stage.adapter, stage.model, now);
+    const healthScore = stats.successRate;
+
+    const ttft = stats.ewmaTtftMs ?? poolMedianTtft ?? 2400;
+    const clampedTtft = clamp(ttft, 400, 8000);
+    const latencyScore = 1 - 0.9 * ((clampedTtft - 400) / (8000 - 400));
+
+    const remPct = readMinRemainingPct(ctx.quotaByBackend?.get(stage.adapter));
+    const quotaScore = remPct !== null ? clamp(remPct / 100, 0, 1) : 0.75;
+
+    let fitScore =
+      0.85 - (totalStages > 1 ? 0.3 * (stageIndex / (totalStages - 1)) : 0);
+    if (typeof ctx.estimatedTokens === "number" && ctx.estimatedTokens >= 32_000) {
+      const known = modelLimits(stage.adapter, stage.model);
+      if (known && known.limit.context >= 400_000) {
+        fitScore = Math.max(fitScore, 0.95);
+      }
+    }
+
+    const baseScore =
+      35 * healthScore + 25 * latencyScore + 20 * quotaScore + 20 * fitScore;
+
+    const inFlight = Math.max(
+      ctx.inFlightByBackend?.get(stage.adapter) ?? 0,
+      this.reservedByBackend.get(stage.adapter) ?? 0,
+    );
+    const activeSticky = this.activeStickyCount(stage.adapter, stage.model);
+    const loadPenalty =
+      IN_FLIGHT_PENALTY * inFlight + ACTIVE_STICKY_PENALTY * activeSticky;
+
+    return Math.round((baseScore - loadPenalty) * 10) / 10;
+  }
+
   selectCandidates(
-    _alias: string,
+    alias: string,
     route: any,
     ctx: RoutingContext = {},
   ): SelectedCandidate[] {
@@ -325,9 +436,15 @@ export class RoutingPool {
         },
       ];
     }
+
+    const now = this.now();
+    this.pruneSticky(now);
     const stages: RouteStage[] = route.stages;
+    const strategy: RoutingStrategy =
+      route.routingStrategy === "ordered" ? "ordered" : "smart";
+
     const stickyEntry = ctx.sessionKey
-      ? (this.stickySessions.get(this.stickyKey(ctx.sessionKey, _alias)) ??
+      ? (this.stickySessions.get(this.stickyKey(ctx.sessionKey, alias)) ??
         this.stickySessions.get(ctx.sessionKey))
       : undefined;
     let stickyIdx: number | undefined;
@@ -344,12 +461,11 @@ export class RoutingPool {
     }
 
     const preferred: SelectedCandidate[] = [];
-    const deferred: SelectedCandidate[] = [];
     const skippedReasons: string[] = [];
 
-    // Soft-budget session stickiness: if this session is already running on a stage
-    // that is NOT hard-cooled and supports this request, keep it first so cloud
-    // Prompt Cache is preserved until the session finishes.
+    // Session stickiness: keep an ongoing conversation on its active stage while
+    // it supports the request (including capability & context window) and is not
+    // in cooldown, preserving cloud Prompt Cache and multi-turn consistency.
     if (
       stickyIdx !== undefined &&
       stickyIdx >= 0 &&
@@ -370,6 +486,7 @@ export class RoutingPool {
       }
     }
 
+    const eligible: { stageIndex: number; stage: RouteStage }[] = [];
     for (let i = 0; i < stages.length; i++) {
       if (preferred.some((p) => p.stageIndex === i)) continue;
       const st = stages[i];
@@ -382,38 +499,60 @@ export class RoutingPool {
         skippedReasons.push(`#${i + 1}:${st.adapter}:cooldown:${cd.reason}`);
         continue;
       }
-      const budget = this.checkBudget(st, ctx);
-      if (!budget.ok) {
-        skippedReasons.push(`#${i + 1}:${st.adapter}:${budget.reason}`);
-        deferred.push({
-          stageIndex: i,
-          adapter: st.adapter,
-          model: st.model,
-          effort: st.effort,
+      eligible.push({ stageIndex: i, stage: st });
+    }
+
+    if (strategy === "smart" && eligible.length > 0) {
+      const observedTtfts = eligible
+        .map((e) => this.healthStats(e.stage.adapter, e.stage.model, now).ewmaTtftMs)
+        .filter((v): v is number => v !== null)
+        .sort((a, b) => a - b);
+      const poolMedianTtft = observedTtfts.length
+        ? observedTtfts[Math.floor(observedTtfts.length / 2)]
+        : null;
+
+      const scored = eligible.map((e) => ({
+        ...e,
+        score: this.scoreStage(
+          e.stage,
+          e.stageIndex,
+          stages.length,
+          ctx,
+          poolMedianTtft,
+          now,
+        ),
+      }));
+      scored.sort((a, b) =>
+        b.score !== a.score ? b.score - a.score : a.stageIndex - b.stageIndex,
+      );
+      for (const item of scored) {
+        preferred.push({
+          stageIndex: item.stageIndex,
+          adapter: item.stage.adapter,
+          model: item.stage.model,
+          effort: item.stage.effort,
+          score: item.score,
+          ...(skippedReasons.length
+            ? { switchedFrom: skippedReasons.join(",") }
+            : {}),
         });
-        continue;
       }
-      preferred.push({
-        stageIndex: i,
-        adapter: st.adapter,
-        model: st.model,
-        effort: st.effort,
-        ...(skippedReasons.length
-          ? { switchedFrom: skippedReasons.join(",") }
-          : {}),
-      });
+    } else {
+      for (const item of eligible) {
+        preferred.push({
+          stageIndex: item.stageIndex,
+          adapter: item.stage.adapter,
+          model: item.stage.model,
+          effort: item.stage.effort,
+          ...(skippedReasons.length
+            ? { switchedFrom: skippedReasons.join(",") }
+            : {}),
+        });
+      }
     }
 
     if (preferred.length) return preferred;
-    // If all stages were soft-budget-exceeded (none hard-cooled), allow the last
-    // stage only if it has no budget, otherwise fail clearly so budgets are honored.
-    if (deferred.length) {
-      throw new BackendError(
-        "quota_exceeded",
-        "该模型所有路由阶段均已达到设定的预算上限，请在管理台调整预算或添加兜底阶段。",
-        "routing_budget_exhausted",
-      );
-    }
+
     // Every stage is in cooldown or incompatible: prefer the first
     // capability-compatible stage so we never dispatch unsupported media/images.
     const compatIdx = stages.findIndex((s) => this.supportsRequest(s, ctx));
@@ -431,6 +570,7 @@ export class RoutingPool {
 
   snapshot() {
     const now = this.now();
+    this.pruneSticky(now);
     const cooldowns: {
       adapter: string;
       model: string;
@@ -438,6 +578,16 @@ export class RoutingPool {
       until: string;
       remainingMs: number;
     }[] = [];
+    const targetKeys = new Set<string>([
+      ...this.cooldowns.keys(),
+      ...this.telemetry.keys(),
+      ...this.reservedByTarget.keys(),
+    ]);
+    for (const entry of this.stickySessions.values()) {
+      if (entry.adapter && entry.model) {
+        targetKeys.add(this.targetKey(entry.adapter, entry.model));
+      }
+    }
     for (const [key, entry] of this.cooldowns.entries()) {
       if (entry.until <= now) {
         this.cooldowns.delete(key);
@@ -452,6 +602,27 @@ export class RoutingPool {
         remainingMs: entry.until - now,
       });
     }
-    return { cooldowns, stickySessions: this.stickySessions.size };
+    const targets = [...targetKeys].map((key) => {
+      const [adapter, model] = key.split("\0");
+      const stats = this.healthStats(adapter, model, now);
+      const cd = this.getCooldown(adapter, model);
+      return {
+        adapter,
+        model,
+        successRate: Math.round(stats.successRate * 1000) / 10,
+        samples: stats.samples,
+        ewmaTtftMs:
+          stats.ewmaTtftMs !== null ? Math.round(stats.ewmaTtftMs) : null,
+        inFlight: this.reservedByTarget.get(key) ?? 0,
+        activeSticky: this.activeStickyCount(adapter, model),
+        cooldownRemainingMs: cd ? Math.max(0, cd.until - now) : 0,
+        cooldownReason: cd?.reason ?? null,
+      };
+    });
+    return {
+      cooldowns,
+      stickySessions: this.stickySessions.size,
+      targets,
+    };
   }
 }

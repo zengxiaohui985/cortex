@@ -382,20 +382,6 @@ export class RequestStore {
     };
     });
   }
-  todayTokensByAliasBackend(alias: string): Map<string, number> {
-    const today = localDayKey(new Date());
-    const cached = this.cached(`todayTokens:${today}:${alias}`, () => {
-      const rows = this.stmt(
-        "SELECT backend, SUM(total_tokens) AS tokens FROM daily_usage_rollup WHERE day = ? AND alias = ? GROUP BY backend",
-      ).all(today, alias) as { backend: string; tokens: number }[];
-      const map = new Map<string, number>();
-      for (const r of rows) {
-        map.set(r.backend, Number(r.tokens) || 0);
-      }
-      return map;
-    });
-    return new Map(cached);
-  }
   recent() {
     return this.cached("recent", () =>
       this.stmt("SELECT * FROM requests ORDER BY timestamp DESC LIMIT 100").all(),

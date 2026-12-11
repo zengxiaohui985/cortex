@@ -93,6 +93,7 @@ export async function handleChatCompletions(
     let ignoredParameters: string[] = [];
     let reasoningEnabled: boolean | undefined;
     let progressId: string | null = null;
+    let releaseReservation = () => {};
     const backendTimings: Record<string, number> = {};
     const requestShape: Record<string, number> = {};
     let consumed: string | null = null,
@@ -281,17 +282,54 @@ export async function handleChatCompletions(
       if (routeBase.fallbackEnabled) {
         void quotas.report(false).catch(() => {});
       }
+      const totalTextChars = normalized.messages.reduce(
+        (n, m) => n + m.content.length,
+        0,
+      );
       const candidates = routingPool.selectCandidates(alias!, routeBase, {
         sessionKey: poolSessionKey,
         hasImages: normalized.images.length > 0,
         hasMedia: normalized.media.length > 0,
+        hasTools: Array.isArray(value.tools) && value.tools.length > 0,
+        estimatedTokens: Math.ceil(totalTextChars / 3),
         quotaByBackend:
           typeof quotas.cachedSnapshot === "function"
             ? quotas.cachedSnapshot()
             : undefined,
-        todayTokensByBackend: store.todayTokensByAliasBackend(alias!),
+        inFlightByBackend: scheduler.perBackend,
         adapters,
       });
+      let reservedTarget: { adapter: string; model: string } | null = null;
+      const acquireReservation = (adapter: string, model: string) => {
+        if (
+          reservedTarget &&
+          reservedTarget.adapter === adapter &&
+          reservedTarget.model === model
+        )
+          return;
+        if (reservedTarget && typeof routingPool.releaseCandidate === "function") {
+          routingPool.releaseCandidate(
+            reservedTarget.adapter,
+            reservedTarget.model,
+          );
+        }
+        if (typeof routingPool.reserveCandidate === "function") {
+          routingPool.reserveCandidate(adapter, model);
+          reservedTarget = { adapter, model };
+        }
+      };
+      releaseReservation = () => {
+        if (reservedTarget && typeof routingPool.releaseCandidate === "function") {
+          routingPool.releaseCandidate(
+            reservedTarget.adapter,
+            reservedTarget.model,
+          );
+        }
+        reservedTarget = null;
+      };
+      if (routeBase.fallbackEnabled && candidates[0]) {
+        acquireReservation(candidates[0].adapter, candidates[0].model);
+      }
       selected = {
         ...routeBase,
         adapter: candidates[0].adapter,
@@ -529,8 +567,13 @@ export async function handleChatCompletions(
       const queuedAt = Date.now();
       let output!: { content: string; usage: unknown; reasoning?: string };
       let parsed!: { content: string; toolCalls: any[] };
+      try {
       for (let candIdx = 0; candIdx < candidates.length; candIdx++) {
         const cand = candidates[candIdx];
+        const candStarted = Date.now();
+        if (routeBase.fallbackEnabled) {
+          acquireReservation(cand.adapter, cand.model);
+        }
         selected = {
           ...routeBase,
           adapter: cand.adapter,
@@ -881,6 +924,12 @@ export async function handleChatCompletions(
             conversationId,
           );
           if (routeBase.fallbackEnabled) {
+            if (typeof routingPool.recordOutcome === "function") {
+              routingPool.recordOutcome(cand.adapter, cand.model, {
+                ok: true,
+                ttftMs: firstContentMs ?? Math.max(1, Date.now() - candStarted),
+              });
+            }
             routingPool.recordSessionStage(
               poolSessionKey,
               cand.stageIndex,
@@ -894,6 +943,13 @@ export async function handleChatCompletions(
           break;
         } catch (candError) {
           const fo = isFailoverEligibleError(candError);
+          if (
+            routeBase.fallbackEnabled &&
+            fo.eligible &&
+            typeof routingPool.recordOutcome === "function"
+          ) {
+            routingPool.recordOutcome(cand.adapter, cand.model, { ok: false });
+          }
           if (
             routeBase.fallbackEnabled &&
             firstContentMs === null &&
@@ -916,6 +972,9 @@ export async function handleChatCompletions(
           }
           throw candError;
         }
+      }
+      } finally {
+        releaseReservation();
       }
       if (res.destroyed) {
         ledger.finish(consumed);
@@ -1174,6 +1233,7 @@ export async function handleChatCompletions(
         request_id: id,
       });
     } finally {
+      releaseReservation();
       clearTimeout(requestTimer);
     }
 }

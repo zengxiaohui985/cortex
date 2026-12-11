@@ -20,14 +20,8 @@ export const VALID_EFFORTS = [
   "max",
   "ultra",
 ] as const;
-export const VALID_BUDGET_TYPES = [
-  "none",
-  "daily_credits",
-  "min_remaining_credits",
-  "min_remaining_pct",
-  "daily_tokens_wan",
-] as const;
-export type BudgetType = (typeof VALID_BUDGET_TYPES)[number];
+export const VALID_ROUTING_STRATEGIES = ["smart", "ordered"] as const;
+export type RoutingStrategy = (typeof VALID_ROUTING_STRATEGIES)[number];
 export type ProviderConfig = {
   name: string;
   baseUrl: string;
@@ -43,8 +37,6 @@ export type RouteStage = {
   adapter: string;
   model: string;
   effort?: (typeof VALID_EFFORTS)[number];
-  budgetType?: BudgetType;
-  budgetValue?: number;
 };
 export type AliasLimits = {
   context: number;
@@ -215,6 +207,13 @@ export function validateConfig(config: any) {
       typeof r.fallbackEnabled !== "boolean"
     )
       fail("invalid_config", "fallbackEnabled must be a boolean");
+    if (
+      r.routingStrategy !== undefined &&
+      !(VALID_ROUTING_STRATEGIES as readonly string[]).includes(
+        r.routingStrategy,
+      )
+    )
+      fail("invalid_config", "routingStrategy must be smart or ordered");
     if (r.stages !== undefined) {
       if (
         !Array.isArray(r.stages) ||
@@ -237,18 +236,6 @@ export function validateConfig(config: any) {
           !(VALID_EFFORTS as readonly string[]).includes(st.effort)
         )
           fail("invalid_config", "Invalid routing stage reasoning effort");
-        if (
-          st.budgetType !== undefined &&
-          !(VALID_BUDGET_TYPES as readonly string[]).includes(st.budgetType)
-        )
-          fail("invalid_config", "Invalid routing stage budgetType");
-        if (
-          st.budgetValue !== undefined &&
-          (typeof st.budgetValue !== "number" ||
-            !Number.isFinite(st.budgetValue) ||
-            st.budgetValue < 0)
-        )
-          fail("invalid_config", "Invalid routing stage budgetValue");
       }
       if (r.fallbackEnabled) {
         r.adapter = r.stages[0].adapter;

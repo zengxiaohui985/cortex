@@ -108,8 +108,8 @@ test("Invariant 2 (Model Check): RoutingPool never cross-contaminates aliases or
         model: "m1",
         fallbackEnabled: true,
         stages: [
-          { adapter: "codex-client", model: "m1", budgetType: "none" as const },
-          { adapter: "antigravity-client", model: "m2", budgetType: "none" as const },
+          { adapter: "codex-client", model: "m1" },
+          { adapter: "antigravity-client", model: "m2" },
         ],
       };
       const routeB = {
@@ -117,8 +117,8 @@ test("Invariant 2 (Model Check): RoutingPool never cross-contaminates aliases or
         model: "t1",
         fallbackEnabled: true,
         stages: [
-          { adapter: "trae-client", model: "t1", budgetType: "none" as const },
-          { adapter: "workbuddy-client", model: "w2", budgetType: "none" as const },
+          { adapter: "trae-client", model: "t1" },
+          { adapter: "workbuddy-client", model: "w2" },
         ],
       };
 

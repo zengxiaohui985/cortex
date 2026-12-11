@@ -1213,7 +1213,7 @@ test("toolProtocol tolerates harmless trailing text after textClose and streamTo
   }
 });
 
-test("RoutingPool enforces budgets, preserves soft-budget session stickiness, and fails over across backends including ToolLedger", async () => {
+test("RoutingPool ranks smart candidates, preserves session stickiness, and fails over across backends including ToolLedger", async () => {
   const { RoutingPool } = await import("../packages/core/routing-pool.ts");
   const { BackendError } = await import("../packages/backend-adapters/error.ts");
   const pool = new RoutingPool();
@@ -1222,35 +1222,22 @@ test("RoutingPool enforces budgets, preserves soft-budget session stickiness, an
     adapter: "phanthy-client",
     model: "glm-5-pro",
     fallbackEnabled: true,
+    routingStrategy: "smart" as const,
     stages: [
-      {
-        adapter: "phanthy-client",
-        model: "glm-5-pro",
-        budgetType: "daily_credits",
-        budgetValue: 300,
-      },
-      {
-        adapter: "workbuddy-client",
-        model: "glm-5-pro",
-        budgetType: "min_remaining_credits",
-        budgetValue: 100,
-      },
-      {
-        adapter: "phanthy-client",
-        model: "glm-5-pro",
-        budgetType: "none",
-      },
+      { adapter: "phanthy-client", model: "glm-5-pro" },
+      { adapter: "workbuddy-client", model: "glm-5-pro" },
+      { adapter: "trae-client", model: "glm-5-pro" },
     ],
   };
 
-  // Quota shows Phanthy used 320 today (>300 budget) while WorkBuddy has 500 remaining (>100)
+  // Quota shows Phanthy almost depleted (5%) while WorkBuddy has 95% remaining
   const quotaMap = new Map<string, any>([
     [
       "phanthy-client",
       {
         backend: "phanthy-client",
         status: "available",
-        groups: [{ credits: { todayUsedPoints: 320, availablePoints: 1800 }, windows: [] }],
+        groups: [{ credits: { remainingPercent: 5 }, windows: [] }],
       },
     ],
     [
@@ -1258,12 +1245,20 @@ test("RoutingPool enforces budgets, preserves soft-budget session stickiness, an
       {
         backend: "workbuddy-client",
         status: "available",
-        groups: [{ credits: { availablePoints: 500 }, windows: [] }],
+        groups: [{ credits: { remainingPercent: 95 }, windows: [] }],
+      },
+    ],
+    [
+      "trae-client",
+      {
+        backend: "trae-client",
+        status: "available",
+        groups: [{ credits: { remainingPercent: 60 }, windows: [] }],
       },
     ],
   ]);
 
-  // New session skips stage #1 (daily_credits reached) and hits stage #2 WorkBuddy
+  // New session picks WorkBuddy (highest smart score)
   const c1 = pool.selectCandidates("glm-5-pro", route, {
     sessionKey: "u:glm-5-pro:new-sess",
     quotaByBackend: quotaMap,
@@ -1271,8 +1266,11 @@ test("RoutingPool enforces budgets, preserves soft-budget session stickiness, an
   assert.equal(c1[0].adapter, "workbuddy-client");
   assert.equal(c1[0].stageIndex, 1);
 
-  // Ongoing sticky session on stage #1 stays glued to #1 despite soft budget (protects cache!)
-  pool.recordSessionStage("u:glm-5-pro:old-sess", 0);
+  // Ongoing sticky session on stage #1 stays glued to #1 to protect Prompt Cache
+  pool.recordSessionStage("u:glm-5-pro:old-sess", 0, {
+    adapter: "phanthy-client",
+    model: "glm-5-pro",
+  }, "glm-5-pro");
   const cSticky = pool.selectCandidates("glm-5-pro", route, {
     sessionKey: "u:glm-5-pro:old-sess",
     quotaByBackend: quotaMap,
@@ -1281,17 +1279,13 @@ test("RoutingPool enforces budgets, preserves soft-budget session stickiness, an
   assert.equal(cSticky[0].stageIndex, 0);
   assert.equal(cSticky[0].sticky, true);
 
-  // If WorkBuddy also drops below min_remaining_credits (80 <= 100), new session loops back to stage #3 Phanthy fallback!
-  quotaMap.set("workbuddy-client", {
-    backend: "workbuddy-client",
-    status: "available",
-    groups: [{ credits: { availablePoints: 80 }, windows: [] }],
-  });
+  // If WorkBuddy enters cooldown, new session picks Trae next
+  pool.markCooldown("workbuddy-client", "glm-5-pro", "rate_limited", 60_000);
   const c3 = pool.selectCandidates("glm-5-pro", route, {
     sessionKey: "u:glm-5-pro:sess-3",
     quotaByBackend: quotaMap,
   });
-  assert.equal(c3[0].adapter, "phanthy-client");
+  assert.equal(c3[0].adapter, "trae-client");
   assert.equal(c3[0].stageIndex, 2);
 
   // End-to-end gateway failover + cross-backend ToolLedger continuation
@@ -1317,8 +1311,8 @@ test("RoutingPool enforces budgets, preserves soft-budget session stickiness, an
           model: "wb-m1",
           fallbackEnabled: true,
           stages: [
-            { adapter: "workbuddy-client", model: "wb-m1", budgetType: "none" },
-            { adapter: "codex-client", model: "cx-m2", budgetType: "none" },
+            { adapter: "workbuddy-client", model: "wb-m1" },
+            { adapter: "codex-client", model: "cx-m2" },
           ],
           capabilities: { images: true, tools: true, reasoning: true },
         },

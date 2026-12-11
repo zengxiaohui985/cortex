@@ -73,17 +73,15 @@ test("validateConfig accepts clients, providers, and openai:<id> routes while re
         model: "gpt-5.4",
         enabled: true,
         fallbackEnabled: true,
+          routingStrategy: "smart",
         stages: [
           {
             adapter: "codex-client",
             model: "gpt-5.4",
-            budgetType: "daily_tokens_wan",
-            budgetValue: 100,
           },
           {
             adapter: "openai:deepseek",
             model: "deepseek-chat",
-            budgetType: "none",
           },
         ],
       },

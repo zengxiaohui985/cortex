@@ -121,10 +121,6 @@
           <h1 id="pageTitle">概览</h1>
           <p id="pageDescription" class="page-subtitle">实时查看各客户端会员额度卡片、今日用量与缓存命中率</p>
         </div>
-        <div class="top-actions" id="overviewTopActions">
-          <button id="topRefreshQuotas" type="button">↻ 刷新全部额度</button>
-          <button id="topAddMapping" type="button" class="primary">+ 添加模型</button>
-        </div>
       </header>
       <div id="notice" class="notice" role="status" aria-live="polite"></div>
       <section data-panel="overview" aria-labelledby="pageTitle">
@@ -374,10 +370,29 @@
           <div class="panel-head">
             <div>
               <h2>调用记录</h2>
-              <p>仅记录最近 100 条元数据，不保存对话内容与凭据。</p>
+              <p>仅记录元数据、耗时与 Token 统计，提示词与回复正文永不落盘。</p>
             </div>
-            <div class="row">
-              <select id="requestBackend" aria-label="按客户端筛选">
+            <div class="req-filter-bar">
+              <input
+                id="requestSearch"
+                type="search"
+                class="req-search-input"
+                placeholder="搜索模型、渠道或状态…"
+                aria-label="搜索调用记录"
+              />
+              <div class="ua-seg" id="requestStatusSeg" role="tablist" aria-label="按状态筛选">
+                <button type="button" class="active" data-req-status="">全部</button>
+                <button type="button" data-req-status="succeeded">成功</button>
+                <button type="button" data-req-status="failed">失败</button>
+                <button type="button" data-req-status="cancelled">已取消</button>
+              </div>
+              <select id="requestStatus" aria-label="按状态筛选" hidden>
+                <option value="">全部状态</option>
+                <option value="succeeded">成功</option>
+                <option value="failed">失败</option>
+                <option value="cancelled">已取消</option>
+              </select>
+              <select id="requestBackend" class="req-backend-select" aria-label="按客户端筛选">
                 <option value="">全部客户端</option>
                 <option value="antigravity-client">Antigravity</option>
                 <option value="codex-client">Codex</option>
@@ -386,12 +401,6 @@
                 <option value="trae-client">Trae</option>
                 <option value="qoder-client">Qoder</option>
                 <option value="minimax-client">MiniMax Code</option>
-              </select>
-              <select id="requestStatus" aria-label="按状态筛选">
-                <option value="">全部状态</option>
-                <option value="succeeded">成功</option>
-                <option value="failed">失败</option>
-                <option value="cancelled">已取消</option>
               </select>
               <span class="badge" id="logCount">—</span>
             </div>
@@ -573,11 +582,14 @@
       <section data-panel="clients" hidden aria-labelledby="pageTitle">
         <section class="panel" style="margin-top: 0">
           <div class="panel-head">
-            <h2>客户端</h2>
+            <div>
+              <h2>本机 AI 客户端</h2>
+              <p>零配置复用现有登录态，支持跨平台路径覆盖</p>
+            </div>
             <div class="row">
               <span class="badge" id="clientsPlatformBadge">—</span>
               <button id="rescanClients" type="button" class="small">
-                重新扫描
+                ↻ 重新检测
               </button>
             </div>
           </div>
@@ -585,7 +597,10 @@
         </section>
         <section class="panel section-gap">
           <div class="panel-head">
-            <h2>服务商</h2>
+            <div>
+              <h2>OpenAI 兼容服务商</h2>
+              <p>API Key 隔离保存于受权限保护的本地 .env 中，不在页面明文回显</p>
+            </div>
             <button id="addProvider" type="button" class="primary">
               + 添加服务商
             </button>
@@ -798,7 +813,9 @@
           ×
         </button>
       </div>
-      <form id="routeForm" class="stack">
+      <form id="routeForm" class="modal-form">
+        <div class="modal-body">
+          <div class="group-card stack">
         <div class="field">
           <label for="alias">调用名称</label
           ><input
@@ -879,6 +896,7 @@
           </div>
           <div id="routeStageList" class="rp-list"></div>
         </div>
+          </div>
         <details class="dialog-advanced full" id="routeAdvancedDetails">
           <summary>
             <span>高级参数</span>
@@ -1008,11 +1026,15 @@
           </div>
         </details>
         <input id="enabled" type="checkbox" checked hidden />
-        <div class="dialog-actions full">
-          <button id="resetForm" type="button">取消</button>
-          <button class="primary" id="saveMapping" type="submit">
-            保存配置
-          </button>
+        </div>
+        <div class="dialog-actions modal-foot">
+          <span class="modal-foot-hint">支持 ⌘/Ctrl + Enter 快捷保存</span>
+          <div class="row" style="gap: 8px">
+            <button id="resetForm" type="button">取消</button>
+            <button class="primary" id="saveMapping" type="submit">
+              保存配置
+            </button>
+          </div>
         </div>
       </form>
     </dialog>
@@ -1028,7 +1050,9 @@
           ×
         </button>
       </div>
-      <form id="keyForm">
+      <form id="keyForm" class="modal-form">
+        <div class="modal-body">
+          <div class="group-card stack">
         <div class="field">
           <label for="keyName">名称</label
           ><input
@@ -1052,12 +1076,17 @@
             autocomplete="off"
           />
         </div>
-        <p id="keyEditorError" class="error" role="alert"></p>
-        <div class="dialog-actions">
-          <button id="cancelKeyEditor" type="button">取消</button>
-          <button id="saveKey" type="submit" class="primary">
-            创建并显示密钥
-          </button>
+          </div>
+          <p id="keyEditorError" class="error" role="alert"></p>
+        </div>
+        <div class="dialog-actions modal-foot">
+          <span class="modal-foot-hint">密钥仅存于本机 SQLite</span>
+          <div class="row" style="gap: 8px">
+            <button id="cancelKeyEditor" type="button">取消</button>
+            <button id="saveKey" type="submit" class="primary">
+              创建并显示密钥
+            </button>
+          </div>
         </div>
       </form>
     </dialog>
@@ -1073,10 +1102,12 @@
           ×
         </button>
       </div>
-      <p id="keySecretHint"></p>
-      <div class="key-display"><code id="createdKey"></code></div>
-      <p id="keySecretError" class="error" role="alert"></p>
-      <div class="dialog-actions">
+      <div class="modal-body">
+        <p id="keySecretHint"></p>
+        <div class="key-display"><code id="createdKey"></code></div>
+        <p id="keySecretError" class="error" role="alert"></p>
+      </div>
+      <div class="dialog-actions modal-foot">
         <button id="closeKeySecret" type="button">关闭</button>
         <button id="copyCreatedKey" type="button" class="primary">
           复制密钥
@@ -1095,9 +1126,11 @@
           ×
         </button>
       </div>
-      <p id="keyConfirmText"></p>
-      <p id="keyConfirmError" class="error" role="alert"></p>
-      <div class="dialog-actions">
+      <div class="modal-body">
+        <p id="keyConfirmText"></p>
+        <p id="keyConfirmError" class="error" role="alert"></p>
+      </div>
+      <div class="dialog-actions modal-foot">
         <button id="cancelKeyAction" type="button" autofocus>取消</button>
         <button id="confirmKeyAction" type="button" class="danger">确认</button>
       </div>
@@ -1118,7 +1151,9 @@
           ×
         </button>
       </div>
-      <form id="providerForm" class="stack">
+      <form id="providerForm" class="modal-form">
+        <div class="modal-body">
+          <div class="group-card provider-grid">
         <div class="field">
           <label for="providerId">服务商 ID</label
           ><input
@@ -1204,12 +1239,17 @@
             ></label
           >
         </div>
-        <p id="providerDialogError" class="error full" role="alert"></p>
-        <div class="dialog-actions full">
-          <button id="cancelProvider" type="button">取消</button>
-          <button id="saveProvider" type="submit" class="primary">
-            保存服务商
-          </button>
+          </div>
+          <p id="providerDialogError" class="error" role="alert"></p>
+        </div>
+        <div class="dialog-actions modal-foot">
+          <span class="modal-foot-hint">API Key 仅写入受保护的本地 .env</span>
+          <div class="row" style="gap: 8px">
+            <button id="cancelProvider" type="button">取消</button>
+            <button id="saveProvider" type="submit" class="primary">
+              保存服务商
+            </button>
+          </div>
         </div>
       </form>
     </dialog>
@@ -1641,8 +1681,6 @@
         $("pageTitle").textContent = descriptions[view][0];
         if ($("pageDescription"))
           $("pageDescription").textContent = descriptions[view][1];
-        if ($("overviewTopActions"))
-          $("overviewTopActions").hidden = view !== "overview";
         if (view !== "keys") hideKey();
         if (
           snapshot &&
@@ -4690,16 +4728,6 @@
         const kCount = (snapshot?.keys || []).filter((k) => !k.revoked_at).length;
         if (kCount > 0) setBadge("navCountKeys", kCount);
       }
-      if ($("topRefreshQuotas")) {
-        $("topRefreshQuotas").onclick = () => {
-          loadQuotas(true)
-            .then(() => notice("已刷新全部客户端实时额度。"))
-            .catch((e) => notice(e.message, true));
-        };
-      }
-      if ($("topAddMapping")) {
-        $("topAddMapping").onclick = () => $("newMapping")?.click();
-      }
       $("newMapping").onclick = () => {
         resetEditor();
         syncBackendOptions("");
@@ -4716,6 +4744,12 @@
       $("closeRouteDialog").onclick = () => {
         if ($("routeEditorDialog").open) $("routeEditorDialog").close();
       };
+      $("routeEditorDialog").addEventListener("keydown", (e) => {
+        if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+          e.preventDefault();
+          $("routeForm").requestSubmit();
+        }
+      });
       $("routeEditorDialog").addEventListener("click", (e) => {
         if (e.target === $("routeEditorDialog")) $("routeEditorDialog").close();
         const preset = e.target.closest("[data-limit-target]");
@@ -4942,6 +4976,19 @@
         logPage = 1;
         renderLogs();
       };
+      $("requestStatusSeg")
+        ?.querySelectorAll("[data-req-status]")
+        .forEach((btn) => {
+          btn.onclick = () => {
+            const val = btn.dataset.reqStatus || "";
+            $("requestStatus").value = val;
+            $("requestStatusSeg")
+              .querySelectorAll("[data-req-status]")
+              .forEach((b) => b.classList.toggle("active", b === btn));
+            logPage = 1;
+            renderLogs();
+          };
+        });
       window.addEventListener("pagehide", hideKey);
       $("createKey").onclick = () => openKeyEditor();
       $("cancelKeyEditor").onclick = () => $("keyEditor").close();
@@ -5118,12 +5165,40 @@
               headRight.append(authBtn);
             }
           }
-          head.append(text("h3", item.name), headRight);
+          const cid = String(item.id || item.name || "").toLowerCase();
+          const cAvatarMap = {
+            workbuddy: ["W", "#0284c7"],
+            qoder: ["Q", "#6366f1"],
+            trae: ["T", "#059669"],
+            codex: ["C", "#0f172a"],
+            phanthy: ["P", "#9333ea"],
+            antigravity: ["A", "#ea580c"],
+            minimax: ["M", "#db2777"],
+          };
+          const cAvKey = Object.keys(cAvatarMap).find((k) => cid.includes(k));
+          const [cAvChar, cAvBg] = cAvKey
+            ? cAvatarMap[cAvKey]
+            : [(item.name || "?").slice(0, 1).toUpperCase(), "#0284c7"];
+          const cNameWrap = text("div", "", "q-name-wrap");
+          const cAv = text("span", cAvChar, "q-avatar");
+          cAv.style.background = cAvBg;
+          const cMeta = text("div", "", "q-name-meta");
+          cMeta.append(text("h3", item.name));
+          const cSubText =
+            item.source === "override"
+              ? "自定义路径覆盖"
+              : item.source === "auto" || item.source === "env"
+                ? "自动发现 · 登录态有效"
+                : "暂未检测到本机安装";
+          cMeta.append(text("div", cSubText, "q-tier"));
+          cNameWrap.append(cAv, cMeta);
+          head.append(cNameWrap, headRight);
           const pathCode = text(
             "code",
             item.path || "未发现可执行文件或桌面端路径",
             "client-path-code",
           );
+          if (item.path) pathCode.title = item.path;
           const formRow = text("div", "", "client-override-row");
           const input = document.createElement("input");
           input.type = "text";
@@ -5167,7 +5242,13 @@
             };
             formRow.append(clearBtn);
           }
-          card.append(head, pathCode, formRow);
+          const fold = document.createElement("details");
+          fold.className = "client-override-fold";
+          if (item.overridePath) fold.open = true;
+          const sum = document.createElement("summary");
+          sum.textContent = item.overridePath ? "自定义路径（已设置）" : "自定义路径覆盖";
+          fold.append(sum, formRow);
+          card.append(head, pathCode, fold);
           grid.append(card);
         }
 

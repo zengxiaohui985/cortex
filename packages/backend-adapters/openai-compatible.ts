@@ -1,4 +1,5 @@
 import { BackendError, parseRetryAfterMs } from "./error.ts";
+import { CORTEX_HOP_HEADER, buildOutboundHopHeader } from "../core/loop-guard.ts";
 import { normalizeChatUsage, runOpenAISseChat } from "./sse-chat.ts";
 import type { ProviderConfig } from "../core/config.ts";
 
@@ -85,6 +86,7 @@ export class OpenAICompatibleAdapter {
   private authHeaders(): Record<string, string> {
     const headers: Record<string, string> = {
       "content-type": "application/json",
+      [CORTEX_HOP_HEADER]: buildOutboundHopHeader(),
     };
     const key = this.provider.apiKeyEnv
       ? process.env[this.provider.apiKeyEnv]?.trim()

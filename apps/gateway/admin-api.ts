@@ -4,6 +4,7 @@ import { VALID_ADAPTERS } from "../../packages/core/config.ts";
 import { executionPolicies } from "../../packages/core/execution-policy.ts";
 import { failureAdvice } from "../../packages/core/failure-advice.ts";
 import { fail } from "../../packages/core/protocol.ts";
+import { isSelfGatewayUrl } from "../../packages/core/loop-guard.ts";
 import {
   locateClients,
   applyClientOverrides,
@@ -374,6 +375,8 @@ export async function handleAdminApi(
     }
     if (parsed!.protocol !== "http:" && parsed!.protocol !== "https:")
       fail("invalid_request", "Base URL 必须以 http:// 或 https:// 开头");
+    if (isSelfGatewayUrl(baseUrl, configs.value.port))
+      fail("invalid_config", "不能将 Cortex 自身地址配置为上游服务商");
     let apiKey =
       typeof payload?.apiKey === "string" ? payload.apiKey.trim() : "";
     if (!apiKey && typeof payload?.id === "string" && payload.id.trim()) {
@@ -439,6 +442,8 @@ export async function handleAdminApi(
     const name = typeof payload?.name === "string" ? payload.name.trim() : "";
     const baseUrl =
       typeof payload?.baseUrl === "string" ? payload.baseUrl.trim() : "";
+    if (baseUrl && isSelfGatewayUrl(baseUrl, configs.value.port))
+      fail("invalid_config", "不能将 Cortex 自身地址配置为上游服务商");
     const enabled = payload?.enabled !== false;
     const rawModels = Array.isArray(payload?.models)
       ? [

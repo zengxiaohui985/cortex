@@ -144,6 +144,7 @@ export type RoutingContext = {
   quotaByBackend?: Map<string, BackendQuota>;
   inFlightByBackend?: Map<string, number>;
   adapters?: Record<string, any>;
+  excludedAdapters?: ReadonlySet<string>;
 };
 
 const FAILOVER_CODES = new Set([
@@ -834,6 +835,22 @@ export class RoutingPool {
         model: route.model,
         effort: route.effort,
       };
+      if (ctx.excludedAdapters?.has(route.adapter)) {
+        if (traceOut) {
+          traceOut.stickyHit = false;
+          traceOut.candidates = [
+            {
+              stageIndex: 0,
+              adapter: route.adapter,
+              model: route.model,
+              score: null,
+              status: "skipped",
+              reason: "excluded_caller",
+            },
+          ];
+        }
+        return [];
+      }
       if (traceOut) {
         traceOut.stickyHit = false;
         traceOut.candidates = [
@@ -885,6 +902,18 @@ export class RoutingPool {
 
     for (let i = 0; i < stages.length; i++) {
       const st = stages[i];
+      if (ctx.excludedAdapters?.has(st.adapter)) {
+        skippedReasons.push(`#${i + 1}:${st.adapter}:excluded_caller`);
+        traceMap.set(i, {
+          stageIndex: i,
+          adapter: st.adapter,
+          model: st.model,
+          score: null,
+          status: "skipped",
+          reason: "excluded_caller",
+        });
+        continue;
+      }
       if (!this.supportsRequest(st, ctx)) {
         skippedReasons.push(`#${i + 1}:${st.adapter}:capability`);
         traceMap.set(i, {
@@ -1015,17 +1044,24 @@ export class RoutingPool {
     if (preferred.length) {
       result = preferred;
     } else {
-      const compatIdx = stages.findIndex((s) => this.supportsRequest(s, ctx));
-      const fallbackIdx = compatIdx >= 0 ? compatIdx : 0;
-      const fallback = stages[fallbackIdx];
-      result = [
-        {
-          stageIndex: fallbackIdx,
-          adapter: fallback.adapter,
-          model: fallback.model,
-          effort: fallback.effort,
-        },
-      ];
+      const allowedStages = stages
+        .map((s, idx) => ({ s, idx }))
+        .filter(({ s }) => !ctx.excludedAdapters?.has(s.adapter));
+      if (allowedStages.length === 0) {
+        result = [];
+      } else {
+        const compat =
+          allowedStages.find(({ s }) => this.supportsRequest(s, ctx)) ??
+          allowedStages[0];
+        result = [
+          {
+            stageIndex: compat.idx,
+            adapter: compat.s.adapter,
+            model: compat.s.model,
+            effort: compat.s.effort,
+          },
+        ];
+      }
     }
 
     if (traceOut) {

@@ -1008,6 +1008,10 @@
           />
         </div>
         <div class="field section-gap">
+          <label for="keyClient">适用客户端（可选）</label
+          ><select id="keyClient"></select>
+        </div>
+        <div class="field section-gap">
           <label for="keyNote">备注（可选）</label
           ><input
             id="keyNote"
@@ -3097,11 +3101,60 @@
             })
           : "尚未调用";
       }
+      const EXTRA_KEY_CLIENTS = [
+        ["opencode", "OpenCode"],
+        ["claude-code", "Claude Code"],
+        ["cursor", "Cursor"],
+        ["zcode", "ZCode"],
+      ];
+      function keyClientOptions() {
+        const list = [];
+        const seen = new Set();
+        const push = (id, label) => {
+          const cleanId = String(id || "").trim();
+          if (!cleanId || seen.has(cleanId)) return;
+          seen.add(cleanId);
+          list.push([cleanId, label || cleanId]);
+        };
+        const registered = Array.isArray(clientsState?.clients)
+          ? clientsState.clients
+          : [];
+        if (registered.length) {
+          for (const c of registered) {
+            const cid = String(c.id || "").replace(/-client$/, "");
+            push(cid, c.name || c.label || backendLabel(c.id));
+          }
+        } else {
+          for (const [id, label] of BASE_RP_BACKENDS) {
+            push(id.replace(/-client$/, ""), label);
+          }
+        }
+        for (const [id, label] of EXTRA_KEY_CLIENTS) push(id, label);
+        return list;
+      }
+      function keyClientLabel(clientId) {
+        if (!clientId) return "";
+        const found = keyClientOptions().find(([id]) => id === clientId);
+        return found ? found[1] : clientId;
+      }
+      function fillKeyClientSelect(selected = "") {
+        const sel = $("keyClient");
+        if (!sel) return;
+        const opts = [["", "通用 / 不限"], ...keyClientOptions()];
+        if (selected && !opts.some(([id]) => id === selected)) {
+          opts.push([selected, selected]);
+        }
+        sel.innerHTML = opts
+          .map(([id, label]) => `<option value="${esc(id)}">${esc(label)}</option>`)
+          .join("");
+        sel.value = selected || "";
+      }
       function openKeyEditor(key = null) {
         editingKey = key;
         $("keyEditorTitle").textContent = key ? "编辑密钥" : "创建密钥";
         $("saveKey").textContent = key ? "保存修改" : "创建并显示密钥";
         $("keyName").value = key?.name || "";
+        fillKeyClientSelect(key?.clientId || "");
         $("keyNote").value = key?.note || "";
         $("keyEditorError").textContent = "";
         $("keyEditor").showModal();
@@ -3191,6 +3244,8 @@
             controls = document.createElement("div");
           name.append(text("strong", key.name));
           if (key.isDefault) name.append(text("small", "原有默认密钥"));
+          if (key.clientId)
+            name.append(text("small", "适用客户端：" + keyClientLabel(key.clientId)));
           if (key.note) name.append(text("small", key.note));
           controls.className = "row wrap key-actions";
           const add = (label, work, danger = false) => {
@@ -3326,7 +3381,7 @@
                     c.status === "selected"
                       ? "✓ 选中"
                       : c.status === "skipped"
-                        ? `✕ 跳过 (${c.reason || ""}${c.cooldownLeftMs ? " · 剩余 " + Math.ceil(c.cooldownLeftMs / 1000) + "s" : ""})`
+                        ? `✕ 跳过 (${c.reason === "excluded_caller" ? "已跳过调用方自身渠道" : c.reason || ""}${c.cooldownLeftMs ? " · 剩余 " + Math.ceil(c.cooldownLeftMs / 1000) + "s" : ""})`
                         : "候选";
                   const sc = c.score !== null && c.score !== undefined ? `${c.score} 分` : "—";
                   return `<div class="row between" style="font-size:12px; padding:3px 0; border-bottom:1px dashed var(--line)">
@@ -4808,6 +4863,7 @@
         try {
           const data = {
             name: $("keyName").value,
+            clientId: $("keyClient") ? $("keyClient").value : "",
             note: $("keyNote").value,
             ...(editingKey ? { revision: editingKey.revision } : {}),
           };

@@ -14,6 +14,7 @@ import {
   sanitizePublicErrorMessage,
   type DecisionCandidateTrace,
 } from "../../packages/core/routing-pool.ts";
+import { hasSelfHop, resolveExcludedAdapters } from "../../packages/core/loop-guard.ts";
 import {
   privacyMaskingMiddleware,
   runAfterResponse,
@@ -340,6 +341,21 @@ export async function handleChatCompletions(
         candidates: DecisionCandidateTrace[];
         stickyHit: boolean;
       } = { candidates: [], stickyHit: false };
+      if (hasSelfHop(req.headers)) {
+        fail(
+          "routing_loop_blocked",
+          "已拦截循环转发请求：检测到上游代理将请求重新发回了本机 Cortex",
+          "self_hop_detected",
+        );
+      }
+      const excludedAdapters = resolveExcludedAdapters({
+        clientId: requestKey?.clientId,
+        userAgent:
+          typeof req.headers["user-agent"] === "string"
+            ? req.headers["user-agent"]
+            : undefined,
+        registeredAdapters: Object.keys(adapters),
+      });
       const candidates = routingPool.selectCandidates(
         alias!,
         routeBase,
@@ -355,9 +371,35 @@ export async function handleChatCompletions(
           quotaByBackend: quotaSnap,
           inFlightByBackend: scheduler.perBackend,
           adapters,
+          excludedAdapters,
         },
         decisionTrace,
       );
+      if (candidates.length === 0) {
+        routingPool.recordDecision({
+          alias: alias!,
+          strategy:
+            routeBase.fallbackEnabled && routeBase.routingStrategy === "ordered"
+              ? "ordered"
+              : routeBase.fallbackEnabled
+                ? "smart"
+                : "fixed",
+          stickyMode: routeBase.stickyMode ?? "auto",
+          stickyHit: false,
+          chosen: null,
+          candidates: decisionTrace.candidates,
+          failoverTrail: [],
+          ttftMs: null,
+          emittedReasoning: null,
+          cachedInputTokens: null,
+          outcome: "error",
+        });
+        fail(
+          "routing_loop_blocked",
+          "已拦截自调用：当前请求来源渠道已被跳过，请为该模型路由池配置其他可用渠道",
+          "excluded_caller_only",
+        );
+      }
       const failoverTrail: string[] = [];
       const decisionId =
         typeof routingPool.recordDecision === "function"

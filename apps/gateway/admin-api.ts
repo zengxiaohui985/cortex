@@ -84,8 +84,7 @@ export async function handleAdminApi(
 
   const browserSession = req.headers["x-gateway-admin-session"];
   const browserAuthorized =
-    typeof browserSession === "string" &&
-    sameKey(browserSession, adminSession);
+    typeof browserSession === "string" && sameKey(browserSession, adminSession);
   const keyAuthorized =
     options.adminKey &&
     sameKey(req.headers.authorization ?? "", `Bearer ${options.adminKey}`);
@@ -96,12 +95,26 @@ export async function handleAdminApi(
   const method = req.method;
 
   // --- Checkins ---
-  if (path === "/admin/api/checkins" && method === "GET")
+  if (path === "/admin/api/checkins" && method === "GET") {
+    const page = Number(url.searchParams.get("page") ?? 1);
+    const pageSize = Number(url.searchParams.get("pageSize") ?? 10);
+    if (
+      !Number.isSafeInteger(page) ||
+      page < 1 ||
+      ![10, 20, 50].includes(pageSize)
+    )
+      return json(res, 400, {
+        error: { code: "invalid_checkin_pagination", message: "分页参数无效" },
+      });
     return json(
       res,
       200,
-      await checkins.report(url.searchParams.get("refresh") === "1"),
+      await checkins.report(url.searchParams.get("refresh") === "1", {
+        page,
+        pageSize,
+      }),
     );
+  }
   if (path === "/admin/api/checkins/settings" && method === "PUT") {
     try {
       return json(res, 200, checkins.updateSettings(await body(req)));
@@ -141,7 +154,9 @@ export async function handleAdminApi(
   const connectionPayload = () => {
     const address = server.address();
     const port =
-      address && typeof address === "object" ? address.port : configuration.port;
+      address && typeof address === "object"
+        ? address.port
+        : configuration.port;
     const host =
       address && typeof address === "object" ? address.address : "127.0.0.1";
     const localURL = `http://${host === "::1" ? "[::1]" : "127.0.0.1"}:${port}/v1`;
@@ -215,7 +230,8 @@ export async function handleAdminApi(
     return json(res, 200, inferenceKeys.metadata());
   if (path === "/admin/api/key/reveal" && method === "POST") {
     const value = await body(req);
-    if (value?.reveal !== true) fail("invalid_request", "需要明确的查看密钥操作");
+    if (value?.reveal !== true)
+      fail("invalid_request", "需要明确的查看密钥操作");
     return json(res, 200, {
       key: inferenceKeys.reveal(),
       ...inferenceKeys.metadata(),
@@ -254,7 +270,10 @@ export async function handleAdminApi(
           warnings: [],
           versions: {},
         };
-    return json(res, 200, { ...report, release: await getVerification(refresh) });
+    return json(res, 200, {
+      ...report,
+      release: await getVerification(refresh),
+    });
   }
   if (path === "/admin/api/catalog" && method === "GET") {
     return json(
@@ -281,7 +300,9 @@ export async function handleAdminApi(
         : c;
     }),
   });
-  const clientAuthMatch = path.match(/^\/admin\/api\/clients\/([a-z-]+)\/authorize$/);
+  const clientAuthMatch = path.match(
+    /^\/admin\/api\/clients\/([a-z-]+)\/authorize$/,
+  );
   if (clientAuthMatch && method === "POST") {
     const input = await body(req);
     if (input?.confirm !== true)
@@ -321,7 +342,10 @@ export async function handleAdminApi(
       ? payload.revision
       : configs.revision;
     const cleaned: Record<string, { path?: string }> = {};
-    for (const [cid, entry] of Object.entries(payload.clients) as [string, any][]) {
+    for (const [cid, entry] of Object.entries(payload.clients) as [
+      string,
+      any,
+    ][]) {
       const p = typeof entry?.path === "string" ? entry.path.trim() : "";
       if (p) cleaned[cid] = { path: p };
     }
@@ -350,10 +374,12 @@ export async function handleAdminApi(
     }
     if (parsed!.protocol !== "http:" && parsed!.protocol !== "https:")
       fail("invalid_request", "Base URL 必须以 http:// 或 https:// 开头");
-    let apiKey = typeof payload?.apiKey === "string" ? payload.apiKey.trim() : "";
+    let apiKey =
+      typeof payload?.apiKey === "string" ? payload.apiKey.trim() : "";
     if (!apiKey && typeof payload?.id === "string" && payload.id.trim()) {
       const existing = configs.value.providers?.[payload.id.trim()];
-      if (existing?.apiKeyEnv) apiKey = process.env[existing.apiKeyEnv]?.trim() || "";
+      if (existing?.apiKeyEnv)
+        apiKey = process.env[existing.apiKeyEnv]?.trim() || "";
     }
     const headers: Record<string, string> = {};
     if (apiKey) headers.authorization = `Bearer ${apiKey}`;
@@ -366,7 +392,10 @@ export async function handleAdminApi(
         signal: AbortSignal.timeout(8000),
       });
     } catch {
-      fail("upstream_unavailable", "无法连接到服务商 /models 接口，请检查 Base URL 与网络");
+      fail(
+        "upstream_unavailable",
+        "无法连接到服务商 /models 接口，请检查 Base URL 与网络",
+      );
     }
     if (!upstream!.ok) {
       fail(
@@ -384,7 +413,10 @@ export async function handleAdminApi(
       ...new Set<string>(
         rows
           .map((r: any) => (typeof r === "string" ? r : r?.id || r?.name))
-          .filter((x: any): x is string => typeof x === "string" && x.trim().length > 0),
+          .filter(
+            (x: any): x is string =>
+              typeof x === "string" && x.trim().length > 0,
+          ),
       ),
     ].slice(0, 200);
     return json(res, 200, { models });
@@ -419,7 +451,8 @@ export async function handleAdminApi(
         ]
       : null;
     const defaultModel =
-      (typeof payload?.defaultModel === "string" && payload.defaultModel.trim()) ||
+      (typeof payload?.defaultModel === "string" &&
+        payload.defaultModel.trim()) ||
       (rawModels?.length ? rawModels[0] : "");
     const existing = configs.value.providers?.[id];
     const apiKeyEnv =
@@ -457,7 +490,9 @@ export async function handleAdminApi(
     });
   }
   if (path.startsWith("/admin/api/providers/") && method === "DELETE") {
-    const id = decodeURIComponent(path.slice("/admin/api/providers/".length)).trim();
+    const id = decodeURIComponent(
+      path.slice("/admin/api/providers/".length),
+    ).trim();
     const currentProviders = { ...(configs.value.providers ?? {}) };
     if (!Object.hasOwn(currentProviders, id))
       fail("model_unavailable", "未找到对应的直连渠道");

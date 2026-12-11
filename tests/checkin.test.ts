@@ -68,7 +68,12 @@ test("10:00 Beijing default is opt-in and report does not claim or reveal accoun
     const r = await f.service.report();
     assert.equal(r.settings.time, "10:00");
     assert.equal(r.settings.timezone, "Asia/Shanghai");
-    assert.deepEqual(Object.values(r.settings.enabled), [false, false, false]);
+    assert.deepEqual(Object.values(r.settings.enabled), [
+      false,
+      false,
+      false,
+      false,
+    ]);
     await f.service.tick();
     assert.equal(f.claims, 0);
     assert.equal(f.reads, 0);
@@ -477,4 +482,176 @@ test("TRAE migrated device metadata uses the official fallback without persistin
   assert.equal(reads, 1);
   assert.equal(calls, 1);
   assert.ok(!JSON.stringify(result).includes("MIGRATED_OFFICIAL_DEVICE"));
+});
+
+test("official errors remain useful without exposing raw errors or credentials", async () => {
+  assert.equal(
+    contract.failureCode(Error("Daily check-in request failed with HTTP 500.")),
+    "official_server_error",
+  );
+  assert.equal(
+    contract.failureCode(Error("PRIVATE_TOKEN")),
+    "checkin_backend_unavailable",
+  );
+  const f = fixture();
+  try {
+    f.driver.inspect = async () => {
+      throw Error("official_server_error");
+    };
+    const r = await f.service.inspect("minimax-client");
+    assert.equal(r.status, "failed");
+    assert.equal(r.failureCode, "official_server_error");
+    assert.match(r.message!, /官方签到服务异常/);
+    assert.equal(
+      (await f.service.claim("minimax-client")).failureCode,
+      "official_server_error",
+    );
+    assert.equal(f.claims, 0);
+    assert.equal(
+      cleanCheckin(sample({ status: "failed", failureCode: "PRIVATE_TOKEN" }))
+        .failureCode,
+      undefined,
+    );
+  } finally {
+    f.service.stop();
+    f.db.close();
+  }
+});
+
+test("successful claim without an amount remains claimed and later checks preserve the receipt", async () => {
+  const f = fixture();
+  try {
+    f.driver.claim = async () => {
+      f.markClaimed();
+      return sample({ status: "claimed", earnedPoints: null });
+    };
+    await f.service.claim("minimax-client");
+    const first = await f.service.report();
+    assert.equal(first.records[0].status, "claimed");
+    assert.equal(first.records[0].earnedPoints, null);
+    f.setNow(time + 60000);
+    await f.service.claim("minimax-client");
+    const next = await f.service.report();
+    assert.equal(next.records[0].status, "claimed");
+    assert.equal(next.records[0].updatedAt, first.records[0].updatedAt);
+  } finally {
+    f.service.stop();
+    f.db.close();
+  }
+});
+test("checking a previously claimed day does not repeatedly replace the first observed time", async () => {
+  const f = fixture();
+  try {
+    f.markClaimed();
+    await f.service.claim("minimax-client");
+    const before = (await f.service.report()).records[0];
+    f.setNow(time + 60000);
+    await f.service.claim("minimax-client");
+    assert.equal(
+      (await f.service.report()).records[0].updatedAt,
+      before.updatedAt,
+    );
+  } finally {
+    f.service.stop();
+    f.db.close();
+  }
+});
+test("record pagination covers all history beyond 100, clamps pages, and never calls a platform", async () => {
+  const f = fixture();
+  try {
+    const insert = f.db.prepare(
+      "INSERT INTO checkin_tasks VALUES(?,?,?,?,?,?,?,?,?)",
+    );
+    for (let i = 0; i < 125; i++)
+      insert.run(
+        "trae-client",
+        "b".repeat(64),
+        "2026-12-05",
+        "fixture-" + i,
+        "claimed",
+        null,
+        null,
+        "automatic",
+        new Date(time + i).toISOString(),
+      );
+    const first = await f.service.report(false, { page: 1, pageSize: 10 });
+    const second = await f.service.report(false, { page: 2, pageSize: 10 });
+    assert.deepEqual(first.pagination, {
+      page: 1,
+      pageSize: 10,
+      total: 125,
+      totalPages: 13,
+    });
+    assert.equal(first.records.length, 10);
+    assert.notDeepEqual(first.records, second.records);
+    const last = await f.service.report(false, { page: 99, pageSize: 10 });
+    assert.equal(last.pagination.page, 13);
+    assert.equal(last.records.length, 5);
+    assert.equal(f.reads, 0);
+    assert.equal(f.claims, 0);
+    assert.equal(
+      (await f.service.report(false, { page: 3, pageSize: 50 })).records.length,
+      25,
+    );
+    await assert.rejects(f.service.report(false, { page: 0 }));
+    await assert.rejects(f.service.report(false, { pageSize: 11 }));
+    assert.doesNotMatch(JSON.stringify(first), new RegExp("b".repeat(64)));
+  } finally {
+    f.service.stop();
+    f.db.close();
+  }
+});
+
+test("admin record pagination validates input and never refreshes platform status", async () => {
+  const f = fixture(),
+    admin = "owned-pagination-admin-key-00000";
+  const server = createGateway(
+    { port: 18870, aliases: {} },
+    "owned-pagination-inference-key-00000",
+    { adapters: {}, checkins: f.service, adminKey: admin },
+  );
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const base = "http://127.0.0.1:" + (server.address() as any).port,
+    headers = { authorization: "Bearer " + admin };
+  try {
+    for (let i = 0; i < 12; i++)
+      f.db
+        .prepare("INSERT INTO checkin_tasks VALUES(?,?,?,?,?,?,?,?,?)")
+        .run(
+          "trae-client",
+          "c".repeat(64),
+          "2026-12-05",
+          "fixture-" + i,
+          "claimed",
+          null,
+          null,
+          "automatic",
+          new Date(time + i).toISOString(),
+        );
+    const response = await fetch(
+      base + "/admin/api/checkins?page=2&pageSize=10",
+      { headers },
+    );
+    assert.equal(response.status, 200);
+    const report = await response.json();
+    assert.equal(report.pagination.page, 2);
+    assert.equal(report.pagination.total, 12);
+    assert.equal(report.records.length, 2);
+    assert.equal(f.reads, 0);
+    assert.equal(
+      (await fetch(base + "/admin/api/checkins?page=0", { headers })).status,
+      400,
+    );
+    assert.equal(
+      (await fetch(base + "/admin/api/checkins?pageSize=999", { headers }))
+        .status,
+      400,
+    );
+    assert.equal(f.claims, 0);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    f.service.stop();
+    f.db.close();
+  }
 });

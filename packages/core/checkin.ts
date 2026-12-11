@@ -4,6 +4,7 @@ export const checkinPlatforms = {
   "workbuddy-client": "WorkBuddy",
   "trae-client": "TRAE",
   "minimax-client": "MiniMax Code",
+  "qoder-client": "Qoder",
 } as const;
 export type CheckinStatus =
   | "unknown"
@@ -24,6 +25,7 @@ export type CheckinSnapshot = {
   earnedPoints?: number | null;
   expiresAt?: string | null;
   message?: string;
+  failureCode?: string;
 };
 export type CheckinContext = {
   salt: string;
@@ -47,6 +49,14 @@ const messages: Record<string, string> = {
   pending: "前次领取结果待确认，不会重复提交",
   claiming: "正在领取，请稍候",
   unknown: "尚未查询今日签到状态",
+};
+const failureMessages: Record<string, string> = {
+  daily_not_offered: "官方尚未向当前账号提供每日签到活动，稍后自动检查",
+  official_server_error: "官方签到服务异常（HTTP 5xx），稍后自动重试查询",
+  rate_limited: "官方签到接口限流，请稍后重试",
+  login_required: "登录已失效，请在官方客户端或 CLI 重新登录",
+  client_incompatible: "客户端更新后接口已变化，需要更新签到适配",
+  network_error: "无法连接官方签到服务，请检查网络后重试",
 };
 const validPoints = (n: unknown): n is number =>
   typeof n === "number" && Number.isFinite(n) && n >= 0;
@@ -74,7 +84,13 @@ export function cleanCheckin(value: CheckinSnapshot): CheckinSnapshot {
       Number.isFinite(Date.parse(value.expiresAt))
         ? value.expiresAt
         : null,
-    message: messages[value.status],
+    ...(["failed", "unavailable"].includes(value.status) &&
+    Object.hasOwn(failureMessages, value.failureCode ?? "")
+      ? {
+          failureCode: value.failureCode,
+          message: failureMessages[value.failureCode!],
+        }
+      : { message: messages[value.status] }),
   };
 }
 export class CheckinService {
@@ -131,7 +147,25 @@ export class CheckinService {
     );
   }
   settings() {
-    const { salt: _salt, ...publicSettings } = this.rawSettings();
+    const stored = this.rawSettings();
+    // Migrate new platforms while preserving the user's schedule, consent salt and switches.
+    if (
+      Object.keys(checkinPlatforms).some(
+        (id) => typeof stored.enabled[id] !== "boolean",
+      )
+    ) {
+      stored.enabled = Object.fromEntries(
+        Object.keys(checkinPlatforms).map((id) => [
+          id,
+          stored.enabled[id] === true,
+        ]),
+      );
+      stored.revision += 1;
+      this.db
+        .prepare("UPDATE checkin_settings SET value=? WHERE id=1")
+        .run(JSON.stringify(stored));
+    }
+    const { salt: _salt, ...publicSettings } = stored;
     return publicSettings;
   }
   updateSettings(value: any) {
@@ -223,8 +257,8 @@ export class CheckinService {
           else if (value.status === "available") value.status = "pending";
         }
         return this.save(backend, value);
-      } catch {
-        return this.save(backend, this.unavailable(backend));
+      } catch (error) {
+        return this.save(backend, this.failure(backend, error));
       }
     })();
     this.readings.set(backend, work);
@@ -233,6 +267,13 @@ export class CheckinService {
       () => this.readings.delete(backend),
     );
     return work;
+  }
+  private failure(backend: string, error: unknown): CheckinSnapshot {
+    const code = error instanceof Error ? error.message : "";
+    return {
+      ...this.unavailable(backend),
+      ...(Object.hasOwn(failureMessages, code) ? { failureCode: code } : {}),
+    };
   }
   private task(backend: string, v: CheckinSnapshot): any {
     return this.db
@@ -286,8 +327,8 @@ export class CheckinService {
             signal: this.controller.signal,
           }),
         );
-      } catch {
-        return this.save(backend, this.unavailable(backend));
+      } catch (error) {
+        return this.save(backend, this.failure(backend, error));
       }
       if (this.stopped) return current;
       const old = this.task(backend, current);
@@ -295,7 +336,9 @@ export class CheckinService {
         if (old?.status === "claimed") {
           current.earnedPoints = old.earned_points;
           current.expiresAt = old.expires_at;
-        } else this.record(backend, current, "already_claimed", null, source);
+        } else if (!old || old.status !== "already_claimed") {
+          this.record(backend, current, "already_claimed", null, source);
+        }
         return this.save(backend, current);
       }
       if (current.status !== "available") return this.save(backend, current);
@@ -350,9 +393,7 @@ export class CheckinService {
         this.record(
           backend,
           result,
-          result.earnedPoints !== null && result.earnedPoints !== undefined
-            ? "claimed"
-            : "already_claimed",
+          "claimed",
           result.earnedPoints ?? null,
           source,
         );
@@ -393,7 +434,18 @@ export class CheckinService {
     );
     return work;
   }
-  async report(refresh = false) {
+  async report(
+    refresh = false,
+    paging: { page?: number; pageSize?: number } = {},
+  ) {
+    const requestedPage = paging.page ?? 1,
+      pageSize = paging.pageSize ?? 10;
+    if (
+      !Number.isSafeInteger(requestedPage) ||
+      requestedPage < 1 ||
+      ![10, 20, 50].includes(pageSize)
+    )
+      throw Error("invalid_checkin_pagination");
     const entries = await Promise.all(
       Object.entries(checkinPlatforms).map(async ([backend, name]) => {
         const value = refresh
@@ -405,11 +457,18 @@ export class CheckinService {
     );
     const settings = this.settings();
     const day = checkinDay(this.now());
+    const total = (
+      this.db
+        .prepare("SELECT COUNT(*) AS total FROM checkin_tasks")
+        .get() as any
+    ).total as number;
+    const totalPages = Math.max(1, Math.ceil(total / pageSize));
+    const page = Math.min(requestedPage, totalPages);
     const records = this.db
       .prepare(
-        "SELECT backend,day,status,earned_points AS earnedPoints,expires_at AS expiresAt,source,updated_at AS updatedAt FROM checkin_tasks ORDER BY updated_at DESC LIMIT 100",
+        "SELECT backend,day,status,earned_points AS earnedPoints,expires_at AS expiresAt,source,updated_at AS updatedAt FROM checkin_tasks ORDER BY updated_at DESC,backend,day DESC,activity,account LIMIT ? OFFSET ?",
       )
-      .all();
+      .all(pageSize, (page - 1) * pageSize);
     const todayRecords = this.db
       .prepare(
         "SELECT backend,SUM(earned_points) AS points FROM checkin_tasks WHERE day=? AND status='claimed' GROUP BY backend",
@@ -419,6 +478,7 @@ export class CheckinService {
       settings,
       platforms: entries,
       records,
+      pagination: { page, pageSize, total, totalPages },
       todayPoints: todayRecords,
       nextRunAt: this.nextRun(settings.time),
       timezone: "Asia/Shanghai",

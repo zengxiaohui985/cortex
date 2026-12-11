@@ -12,6 +12,7 @@ import {
   workBuddyDormantMessage,
   inspectWorkBuddy,
 } from "../backend-adapters/workbuddy-client.ts";
+import {findInstalledDesktop,readDesktopVersion} from "../backend-adapters/desktop-layout.mjs";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { inspectCodex, sharedCodexServer } from "../backend-adapters/codex.ts";
@@ -59,19 +60,6 @@ export async function installedClientVersions() {
       ],
     },
   ];
-  commands.push({
-    id: "qoder",
-    file: "/usr/bin/plutil",
-    args: [
-      "-extract",
-      "CFBundleShortVersionString",
-      "raw",
-      "-o",
-      "-",
-      (process.env.GATEWAY_QODER_APP || "/Applications/Qoder.app") +
-        "/Contents/Info.plist",
-    ],
-  });
   const versions = Object.fromEntries(
     await Promise.all(
       commands.map(async (c) => {
@@ -93,7 +81,9 @@ export async function installedClientVersions() {
   );
   const trae = await verifyTraeBinary().catch(() => null);
   const minimax = await verifyMiniMaxBinary().catch(() => null);
-  return { ...versions, workbuddy, trae, minimax };
+  let qoder: string|null=null;
+  try{const layout=findInstalledDesktop("qoder");if(layout)qoder=readDesktopVersion(layout);}catch{}
+  return { ...versions, workbuddy, trae, minimax, qoder };
 }
 export type BackendInspection = { loginRequired?: boolean; models: any[] };
 type Check = {

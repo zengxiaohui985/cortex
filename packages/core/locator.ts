@@ -1,3 +1,4 @@
+import {discoverTraeCliWindows,findInstalledDesktop} from "../backend-adapters/desktop-layout.mjs";
 import { existsSync } from "node:fs";
 import { homedir, platform as osPlatform } from "node:os";
 import { delimiter, join } from "node:path";
@@ -18,6 +19,8 @@ export type ClientLocation = {
   envVar: string;
   overridePath: string | null;
   hint: string;
+  desktopPath?: string | null;
+  desktopFound?: boolean;
 };
 
 export type LocateOptions = {
@@ -153,8 +156,8 @@ const CLIENT_SPECS: ClientSpec[] = [
     supportedPlatforms: ["darwin", "win32", "linux"],
     hint: "请自行安装并登录官方 TRAE CLI；Cortex 只发现系统中的 traecli / traex，不附带或安装 CLI。也可手动指定路径。",
     auto(plat, env, exists) {
-      const bins =
-        plat === "win32" ? ["traecli.exe", "traex.exe"] : ["traecli", "traex"];
+      if (plat === "win32") return discoverTraeCliWindows(env, exists);
+      const bins = ["traecli", "traex"];
       const onPath = findOnPath(bins, env, plat, exists);
       if (onPath) return onPath;
       const home = env.HOME || env.USERPROFILE || homedir();
@@ -176,9 +179,10 @@ const CLIENT_SPECS: ClientSpec[] = [
     id: "qoder-client",
     name: "Qoder",
     envVar: "GATEWAY_QODER_APP",
-    supportedPlatforms: ["darwin"],
-    hint: "复用用户安装的 Qoder 桌面客户端和随附运行时，不安装独立 CLI，不向工程复制 SDK。路径应指向 Qoder.app。",
+    supportedPlatforms: ["darwin", "win32"],
+    hint: "复用用户安装的 Qoder 桌面客户端和随附运行时，不安装独立 CLI，不向工程复制 SDK。可指定 Qoder.app、Windows 安装目录或 Qoder.exe。",
     auto(plat, env, exists) {
+      if (plat === "win32") return findInstalledDesktop("qoder", {platform:plat,env,exists})?.root ?? null;
       if (plat !== "darwin") return null;
       for (const app of [
         "/Applications/Qoder.app",
@@ -279,7 +283,7 @@ export function locateClients(
   const env = options.env ?? process.env;
   const exists = options.exists ?? existsSync;
 
-  return CLIENT_SPECS.map((spec) => {
+  return CLIENT_SPECS.map((spec): ClientLocation => {
     const overridePath = overrides?.[spec.id]?.path?.trim() || null;
     const supported = spec.supportedPlatforms.includes(plat);
 
@@ -364,6 +368,11 @@ export function locateClients(
       overridePath: null,
       hint: spec.hint,
     };
+  }).map(client => {
+    if (client.id !== "trae-client") return client;
+    const desktop = findInstalledDesktop("trae", {platform:plat,env,exists});
+    return {...client, desktopFound:!!desktop, desktopPath:desktop?.root ?? null,
+      hint:desktop ? client.hint + " 已发现 TRAE CN 桌面端，可用于独立的签到与积分查询：" + desktop.root : client.hint};
   });
 }
 

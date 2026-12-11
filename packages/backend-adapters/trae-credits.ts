@@ -1,3 +1,4 @@
+import {localClientEnvironment} from "./local-client-files.mjs";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
@@ -20,12 +21,13 @@ export async function readTraeDesktopCredits(run = exec) {
         timeout: 20000,
         maxBuffer: resourceLimits.upstreamBytes,
         // No other client credentials or inference keys are inherited.
-        env: {
+        env: localClientEnvironment({
+          ...(process.env.CORTEX_TRAE_APP?{CORTEX_TRAE_APP:process.env.CORTEX_TRAE_APP}:{}),
           CORTEX_TRAE_CREDITS: "1",
           GATEWAY_UPSTREAM_LIMIT_MIB: String(
             resourceLimits.upstreamBytes / 1024 / 1024,
           ),
-        },
+        }),
       },
     );
     const value = JSON.parse(String(result.stdout));

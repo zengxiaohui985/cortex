@@ -1,3 +1,4 @@
+import {localClientEnvironment} from "./local-client-files.mjs";
 import { execFile } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -9,6 +10,7 @@ import type {
   CheckinDriver,
   CheckinSnapshot,
 } from "../core/checkin.ts";
+import { installedQoderSdk } from "./qoder-sdk.ts";
 import { miniMaxEnvironment } from "./minimax-client.ts";
 import { workBuddyBootstrapEnabled } from "./workbuddy-bootstrap.ts";
 import { WorkBuddyRuntime } from "./workbuddy-client.ts";
@@ -19,16 +21,33 @@ function helper(
   context: CheckinContext,
   env: NodeJS.ProcessEnv,
   cwd?: string,
+  timeout = 40000,
 ): Promise<CheckinSnapshot> {
   return new Promise((resolve, reject) => {
     const child = execFile(
       process.execPath,
       [fileURLToPath(new URL(file, import.meta.url)), ...args],
-      { env, cwd, signal: context.signal, timeout: 40000, maxBuffer: 65536 },
+      { env, cwd, signal: context.signal, timeout, maxBuffer: 65536 },
       (error, stdout) => {
         try {
           const out = JSON.parse(stdout);
-          if (!out.ok || !out.snapshot) throw Error();
+          if (!out.ok || !out.snapshot) {
+            const allowed = [
+              "official_server_error",
+              "rate_limited",
+              "login_required",
+              "client_incompatible",
+              "network_error",
+            ];
+            reject(
+              Error(
+                allowed.includes(out.code)
+                  ? out.code
+                  : "checkin_backend_unavailable",
+              ),
+            );
+            return;
+          }
           resolve(out.snapshot);
         } catch {
           reject(Error("checkin_backend_unavailable"));
@@ -101,7 +120,27 @@ async function trae(action: string, ctx: CheckinContext) {
       expectedDay: ctx.expectedDay,
     },
     ctx,
-    { CORTEX_TRAE_CHECKIN: "1" },
+    localClientEnvironment({ CORTEX_TRAE_CHECKIN: "1", ...(process.env.CORTEX_TRAE_APP?{CORTEX_TRAE_APP:process.env.CORTEX_TRAE_APP}:{}) }),
+  );
+}
+async function qoder(action: string, ctx: CheckinContext) {
+  if (process.env.CORTEX_QODER_CHECKIN !== "1") return unauthorized("qoder");
+  const loc = locateClients().find((x) => x.id === "qoder-client");
+  if (!loc?.path) throw Error("client_not_found");
+  const installation = await installedQoderSdk();
+  return helper(
+    "./qoder-checkin-helper.mjs",
+    [loc.path, installation.worker],
+    {
+      action,
+      salt: ctx.salt,
+      expectedAccount: ctx.expectedAccount,
+      expectedDay: ctx.expectedDay,
+    },
+    ctx,
+    localClientEnvironment({ CORTEX_QODER_CHECKIN: "1" }),
+    undefined,
+    90000,
   );
 }
 export const checkinDrivers: Record<string, CheckinDriver> = Object.fromEntries(
@@ -109,6 +148,7 @@ export const checkinDrivers: Record<string, CheckinDriver> = Object.fromEntries(
     "workbuddy-client": workbuddy,
     "trae-client": trae,
     "minimax-client": minimax,
+    "qoder-client": qoder,
   }).map(([id, run]) => [
     id,
     {

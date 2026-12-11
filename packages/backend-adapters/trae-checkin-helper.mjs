@@ -1,3 +1,5 @@
+import {findInstalledDesktop,desktopDataRoot} from "./desktop-layout.mjs";
+import {assertPrivateOwner,readOwnedPrivateFile} from "./local-client-files.mjs";
 import { readFile, readdir, realpath, stat, open } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, relative, isAbsolute } from "node:path";
@@ -7,7 +9,7 @@ import contract from "./checkin-contract.cjs";
 const base = "https://api.trae.cn/trae/api/v2/ug/checkin_credits/";
 /** Read only the official device-init metadata. New TRAE releases remove the legacy JSON field. */
 export async function readRegisteredTraeDevice(
-  root = join(homedir(), "Library/Application Support/Trae CN/logs"),
+  root = join(desktopDataRoot(), "Trae CN/logs"),
 ) {
   const canonical = await realpath(root);
   const sessions = (await readdir(canonical, { withFileTypes: true }))
@@ -27,6 +29,7 @@ export async function readRegisteredTraeDevice(
     (process.getuid && info.uid !== process.getuid())
   )
     throw Error("device_unavailable");
+  await assertPrivateOwner(file,info);
   const handle = await open(file, "r");
   try {
     const size = 262144;
@@ -51,20 +54,15 @@ export async function queryTraeCheckin(input, io = {}) {
     throw Error("authorization_required");
   if (!["status", "claim"].includes(input?.action))
     throw Error("invalid_operation");
+  const layout=io.layout??findInstalledDesktop("trae");
+  if(!layout)throw Error("client_not_found");
   const read = io.readFile ?? readFile;
-  const state = JSON.parse(
-    await read(
-      join(
-        homedir(),
-        "Library/Application Support/Trae CN/User/globalStorage/storage.json",
-      ),
-      "utf8",
-    ),
-  );
+  const storage=join(layout.data,"User/globalStorage/storage.json");
+  const state=JSON.parse(await (io.readFile?read(storage,"utf8"):readOwnedPrivateFile(storage)));
   const stored = state["iCubeAuthInfo://icube.cloudide"];
   if (typeof stored !== "string") throw Error("login_required");
   const codec = await (io.codec ?? installedTraeStorageCodec)(
-    "/Applications/Trae CN.app",
+    layout.root,
   );
   const login = JSON.parse(await codec.decode(stored));
   if (
@@ -93,7 +91,7 @@ export async function queryTraeCheckin(input, io = {}) {
     throw Error("device_unavailable");
   const product = JSON.parse(
     await read(
-      "/Applications/Trae CN.app/Contents/Resources/app/product.json",
+      layout.product,
       "utf8",
     ),
   );
@@ -166,9 +164,9 @@ if (
     }
     const snapshot = await queryTraeCheckin(JSON.parse(raw));
     output(JSON.stringify({ ok: true, snapshot }) + "\n");
-  } catch {
+  } catch (error) {
     output(
-      JSON.stringify({ ok: false, code: "trae_checkin_unavailable" }) + "\n",
+      JSON.stringify({ ok: false, code: contract.failureCode(error) }) + "\n",
     );
     process.exitCode = 1;
   }

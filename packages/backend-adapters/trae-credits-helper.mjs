@@ -1,5 +1,7 @@
 // Explicitly authorized Trae CN quota reader. Credentials never leave this child
 // except in the Authorization header sent to the one fixed official endpoint.
+import {findInstalledDesktop} from "./desktop-layout.mjs";
+import {readOwnedPrivateFile} from "./local-client-files.mjs";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -63,16 +65,11 @@ export async function queryTraeCredits(io = {}) {
   const read = io.readFile ?? readFile;
   const codecLoader = io.codec ?? installedTraeStorageCodec;
   const request = io.fetch ?? fetch;
-  const app = "/Applications/Trae CN.app";
-  const state = JSON.parse(
-    await read(
-      join(
-        homedir(),
-        "Library/Application Support/Trae CN/User/globalStorage/storage.json",
-      ),
-      "utf8",
-    ),
-  );
+  const layout=io.layout??findInstalledDesktop("trae");
+  if(!layout)throw Error("client_not_found");
+  const app=layout.root;
+  const storage=join(layout.data,"User/globalStorage/storage.json");
+  const state=JSON.parse(await(io.readFile?read(storage,"utf8"):readOwnedPrivateFile(storage)));
   const stored = state[stateKey];
   if (typeof stored !== "string" || !stored)
     throw new Error("Authorized login record unavailable");
@@ -86,7 +83,7 @@ export async function queryTraeCredits(io = {}) {
   )
     throw new Error("Approved personal Trae login unavailable");
   const product = JSON.parse(
-    await read(app + "/Contents/Resources/app/product.json", "utf8"),
+    await read(layout.product, "utf8"),
   );
   const solo = ["SOLO_CN", "SOLO_I18N", "SOLO_CN_ENTERPRISE"].includes(
     product.packageType,

@@ -38,8 +38,21 @@ export async function codeFingerprint(root: string) {
     "scripts",
     "tests",
     "integrations",
-  ])
+  ]) {
+    if (directory === "integrations") {
+      try {
+        await readdir(join(root, directory));
+      } catch (error: any) {
+        if (error?.code !== "ENOENT") throw error;
+        // Optional legacy plugin directory: record its absence so restoring
+        // it or adding code still invalidates an earlier verification.
+        files["integrations/.directory-state"] = hash("absent");
+        continue;
+      }
+      files["integrations/.directory-state"] = hash("present");
+    }
     await walk(directory);
+  }
   for (const f of ["package.json", "package-lock.json", "tsconfig.json"])
     files[f] = hash(await readFile(join(root, f)));
   const sorted = Object.fromEntries(

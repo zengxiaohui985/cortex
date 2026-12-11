@@ -4662,10 +4662,18 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
             '<div style="color:var(--muted);padding:18px 0;">暂无调用记录</div>';
           return;
         }
-        const maxTokens = Math.max(1, ...rows.map((r) => r.tokens));
+        const topRows = rows.slice(0, 10);
+        if (rows.length > 10) {
+          detailMeta.textContent =
+            (uaState.tab === "models" ? "按模型统计" : "按渠道统计") +
+            " · 展示 Top 10（共 " +
+            rows.length +
+            " 项）";
+        }
+        const maxTokens = Math.max(1, ...topRows.map((r) => r.tokens));
         detailBody.innerHTML =
           '<div class="table-wrap"><table class="ua-table ua-rank-table"><thead><tr><th>名称</th><th style="width:36%">占比分布</th><th class="num">Token</th><th class="num">请求数</th><th class="num">缓存命中</th></tr></thead><tbody>' +
-          rows
+          topRows
             .map((r) => {
               const barPct = totalTokens
                 ? Math.max(4, Math.min(100, (r.tokens / maxTokens) * 100))

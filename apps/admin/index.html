@@ -10,7 +10,7 @@
       type="image/png"
       href="/admin/logo-light.png"
     />
-    <link rel="stylesheet" href="/admin/style.css?v=macos-glass-7" />
+    <link rel="stylesheet" href="/admin/style.css?v=macos-glass-8" />
   </head>
   <body>
     <a class="skip" href="#main">跳至主要内容</a>
@@ -155,6 +155,9 @@
             <option value="qoder-client">Qoder</option>
             <option value="minimax-client">MiniMax Code</option>
           </select>
+        </div>
+        <div id="keysTopActions" class="top-actions" hidden>
+          <button id="createKey" class="primary" type="button">+ 创建密钥</button>
         </div>
       </header>
       <div id="notice" class="notice" role="status" aria-live="polite"></div>
@@ -552,12 +555,6 @@
       </section>
       <section data-panel="keys" hidden aria-labelledby="pageTitle">
         <section class="panel">
-          <div class="panel-head">
-            <span class="badge" id="keyCount">—</span>
-            <button id="createKey" class="primary" type="button">
-              + 创建密钥
-            </button>
-          </div>
           <div class="table-scroll">
             <table class="keys-table">
               <thead>
@@ -567,7 +564,7 @@
                   <th>累计调用</th>
                   <th>最近调用</th>
                   <th>状态</th>
-                  <th class="center-col">操作</th>
+                  <th>操作</th>
                 </tr>
               </thead>
               <tbody id="keysList"></tbody>
@@ -1792,6 +1789,8 @@
           $("mappingsTopActions").hidden = view !== "mappings";
         if ($("requestsTopActions"))
           $("requestsTopActions").hidden = view !== "requests";
+        if ($("keysTopActions"))
+          $("keysTopActions").hidden = view !== "keys";
         if (view !== "keys") hideKey();
         if (
           snapshot &&
@@ -3351,18 +3350,17 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
             actions = document.createElement("td"),
             controls = document.createElement("div");
           name.append(text("strong", key.name));
-          if (key.isDefault || key.clientId || key.note) {
+          if (key.clientId || key.note) {
             const metaLine = text("div", "", "key-meta-line");
             if (key.clientId) {
               metaLine.append(
                 badge("适用客户端：" + keyClientLabel(key.clientId), "info"),
               );
             }
-            if (key.isDefault) metaLine.append(badge("默认密钥", ""));
             if (key.note) metaLine.append(text("span", key.note, "muted"));
             name.append(metaLine);
           }
-          controls.className = "row wrap key-actions";
+          controls.className = "row wrap key-actions key-actions-left";
           const add = (label, work, danger = false) => {
             const b = text("button", label, danger ? "small danger" : "small");
             b.type = "button";
@@ -3384,35 +3382,32 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
                   ),
                 ),
               );
-            add(key.status === "active" ? "停用" : "启用", (b) =>
-              busy(b, async () => {
-                await api(`keys/${key.id}`, {
-                  method: "PATCH",
-                  body: JSON.stringify({
-                    revision: key.revision,
-                    enabled: key.status !== "active",
-                  }),
-                });
-                await refresh();
-                notice("密钥状态已更新。");
-              }),
-            );
-            add("重新生成", () => confirmKeyAction(key, "rotate"));
-            add("永久作废", () => confirmKeyAction(key, "revoke"), true);
-          } else controls.append(text("span", "已作废", "muted"));
-          actions.className = "center-col";
+            add("撤销", () => confirmKeyAction(key, "revoke"), true);
+          } else controls.append(text("span", "已撤销", "muted"));
           actions.append(controls);
           const code = document.createElement("td");
           code.className = "mono";
           code.append(text("code", key.preview));
           const usageCol = document.createElement("td");
           usageCol.className = "mono nowrap";
+          const compactTok = (n) => {
+            if (n == null || n === 0) return "0";
+            if (n >= 1e6) return (n / 1e6).toFixed(1).replace(/\.0$/, "") + "M";
+            if (n >= 1e3) return (n / 1e3).toFixed(1).replace(/\.0$/, "") + "K";
+            return String(n);
+          };
           usageCol.textContent =
             (key.requestCount || 0) +
             " 次 · " +
-            (key.tokens?.total == null ? "0" : tokens(key.tokens.total));
-          if (key.tokens?.cached != null) {
-            usageCol.title = "缓存 Token：" + tokens(key.tokens.cached);
+            compactTok(key.tokens?.total);
+          if (key.tokens?.total != null) {
+            usageCol.title =
+              "累计 " +
+              tokens(key.tokens.total) +
+              " Token" +
+              (key.tokens?.cached != null
+                ? " · 缓存 " + tokens(key.tokens.cached)
+                : "");
           }
           const lastCol = text("td", keyTime(key.lastUsedAt), "muted nowrap");
           const status = document.createElement("td");

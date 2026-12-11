@@ -632,6 +632,7 @@
               </button>
               <button type="button" data-agent="opencode">OpenCode</button>
               <button type="button" data-agent="claude">Claude Code</button>
+              <button type="button" data-agent="codex">Codex</button>
               <button type="button" data-agent="curl">cURL 测试</button>
             </div>
             <select
@@ -698,6 +699,23 @@
             </div>
             <div class="code-panel">
               <pre id="claudeConfig">正在生成…</pre>
+            </div>
+          </div>
+          <div id="codexGuidePane" hidden>
+            <div class="connect-sub-bar">
+              <label for="codexModel">默认模型</label>
+              <select id="codexModel"></select>
+              <button
+                id="copyCodexConfig"
+                type="button"
+                class="small"
+                style="margin-left: auto"
+              >
+                复制配置
+              </button>
+            </div>
+            <div class="code-panel">
+              <pre id="codexConfig">正在生成…</pre>
             </div>
           </div>
           <div id="curlGuidePane" hidden>
@@ -1169,6 +1187,10 @@
     </dialog>
     <script>
       const $ = (id) => document.getElementById(id);
+      const esc = (v) =>
+        String(v ?? "").replace(/[&<>"']/g, (ch) =>
+          ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch],
+        );
       const adminSession = "__GATEWAY_ADMIN_SESSION__";
       let snapshot = null,
         stats = {},
@@ -3487,32 +3509,36 @@
           },
         };
         $("opencodeConfig").textContent = JSON.stringify(data, null, 2);
-        const claudeSel = $("claudeModel");
-        if (claudeSel) {
-          const prevClaude = claudeSel.value;
-          claudeSel.replaceChildren();
-          for (const [name] of enabledAliases) {
-            const opt = document.createElement("option");
-            opt.value = name;
-            opt.textContent = name;
-            claudeSel.append(opt);
-          }
-          if (enabledAliases.some(([n]) => n === prevClaude)) {
-            claudeSel.value = prevClaude;
-          } else if (enabledAliases.length) {
-            claudeSel.value = enabledAliases[0][0];
-          }
+        const claudeAlias = syncSelect("claudeModel");
+        if ($("claudeConfig")) {
           const rootBase = apiBase.replace(/\/v1\/?$/, "");
-          const cm = claudeSel.value || "your-model";
-          if ($("claudeConfig")) {
-            $("claudeConfig").textContent = [
-              "# Anthropic Messages 原生兼容入口 (/v1/messages)",
-              "export ANTHROPIC_BASE_URL=" + rootBase,
-              'export ANTHROPIC_AUTH_TOKEN="<替换为你的调用密钥>"',
-              "export ANTHROPIC_MODEL=" + cm,
-              "claude",
-            ].join("\n");
-          }
+          const cm = claudeAlias || "your-model";
+          $("claudeConfig").textContent = [
+            "# Anthropic Messages 原生兼容入口 (/v1/messages)",
+            "export ANTHROPIC_BASE_URL=" + rootBase,
+            'export ANTHROPIC_AUTH_TOKEN="<替换为你的调用密钥>"',
+            "export ANTHROPIC_MODEL=" + cm,
+            "claude",
+          ].join("\n");
+        }
+        const codexAlias = syncSelect("codexModel");
+        if ($("codexConfig")) {
+          const xm = codexAlias || "your-model";
+          $("codexConfig").textContent = [
+            "# 1. 写入 ~/.codex/config.toml（OpenAI Responses 原生兼容入口 /v1/responses）",
+            'model_provider = "cortex"',
+            'model = "' + xm + '"',
+            "",
+            "[model_providers.cortex]",
+            'name = "Cortex"',
+            'base_url = "' + apiBase + '"',
+            'env_key = "CORTEX_API_KEY"',
+            'wire_api = "responses"',
+            "",
+            "# 2. 在终端设置调用密钥后启动 Codex",
+            'export CORTEX_API_KEY="<替换为你的调用密钥>"',
+            "codex",
+          ].join("\n");
         }
         if ($("curlConfig")) {
           const targetModel = curlAlias || "your-model";
@@ -4641,6 +4667,7 @@
         $("genericGuidePane").hidden = tab !== "generic";
         $("opencodeGuidePane").hidden = tab !== "opencode";
         if ($("claudeGuidePane")) $("claudeGuidePane").hidden = tab !== "claude";
+        if ($("codexGuidePane")) $("codexGuidePane").hidden = tab !== "codex";
         $("curlGuidePane").hidden = tab !== "curl";
       });
       $("copyLocalApi")?.addEventListener("click", () =>
@@ -4714,6 +4741,13 @@
         }),
       );
       $("claudeModel")?.addEventListener("change", () => renderGuide());
+      $("codexModel")?.addEventListener("change", () => renderGuide());
+      $("copyCodexConfig")?.addEventListener("click", () =>
+        busy($("copyCodexConfig"), async () => {
+          await copy($("codexConfig").textContent);
+          notice("已复制 Codex 配置。");
+        }),
+      );
       $("copyClaudeConfig")?.addEventListener("click", () =>
         busy($("copyClaudeConfig"), async () => {
           await copy($("claudeConfig").textContent);

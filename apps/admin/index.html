@@ -311,30 +311,28 @@
       <section data-panel="mappings" hidden aria-labelledby="pageTitle">
         <div class="panel">
           <div class="panel-head">
-            <h2>模型列表</h2>
-            <div class="row">
-              <div class="filter-pills" id="routeBackendFilters">
-                <button
-                  type="button"
-                  class="filter-pill active"
-                  data-backend=""
-                >
-                  全部
-                </button>
-              </div>
-              <button id="newMapping" type="button" class="primary">
-                + 添加模型
+            <div class="filter-pills" id="routeBackendFilters">
+              <button
+                type="button"
+                class="filter-pill active"
+                data-backend=""
+              >
+                全部
               </button>
             </div>
+            <button id="newMapping" type="button" class="primary">
+              + 添加模型
+            </button>
           </div>
           <div class="scroll">
-            <table>
+            <table class="routes-table">
               <thead>
                 <tr>
-                  <th>调用名称 / 调用模型</th>
-                  <th class="center-col">路由策略</th>
+                  <th>调用名称</th>
+                  <th>路由策略</th>
+                  <th>路由池 / 上游线路</th>
                   <th>上下文 / 输出</th>
-                  <th class="center-col">支持的功能</th>
+                  <th>状态</th>
                   <th class="center-col">操作</th>
                 </tr>
               </thead>
@@ -378,17 +376,13 @@
       </section>
       <section data-panel="requests" hidden aria-labelledby="pageTitle">
         <section class="panel">
-          <div class="panel-head">
-            <div>
-              <h2>调用记录</h2>
-              <p>仅记录元数据、耗时与 Token 统计，提示词与回复正文永不落盘。</p>
-            </div>
+          <div class="panel-head req-panel-head">
             <div class="req-filter-bar">
               <input
                 id="requestSearch"
                 type="search"
                 class="req-search-input"
-                placeholder="搜索模型、渠道或状态…"
+                placeholder="搜索模型、渠道或密钥…"
                 aria-label="搜索调用记录"
               />
               <div class="ua-seg" id="requestStatusSeg" role="tablist" aria-label="按状态筛选">
@@ -413,18 +407,21 @@
                 <option value="qoder-client">Qoder</option>
                 <option value="minimax-client">MiniMax Code</option>
               </select>
-              <span class="badge" id="logCount">—</span>
             </div>
+            <span class="badge" id="logCount">—</span>
           </div>
           <div class="scroll">
-            <table>
+            <table class="req-table">
               <thead>
                 <tr>
                   <th>时间</th>
-                  <th>调用名称 / 客户端</th>
+                  <th>模型别名</th>
+                  <th>命中渠道</th>
                   <th>状态</th>
-                  <th>耗时（网关 / 思考 / 总计）</th>
-                  <th>Token / 缓存占比</th>
+                  <th>TTFT / 总耗时</th>
+                  <th>输入 / 输出 Token</th>
+                  <th>缓存</th>
+                  <th>密钥</th>
                 </tr>
               </thead>
               <tbody id="requests"></tbody>
@@ -886,26 +883,26 @@
             <datalist id="providerModelDatalist"></datalist>
           </div>
         </div>
-        <div id="routingPoolBox" class="field full" hidden>
-          <div class="field-label-row" style="margin-bottom: 8px">
-            <span class="field-label">匹配方式</span>
-            <select id="routingStrategy" aria-label="匹配方式" style="width: auto; min-width: 170px; padding: 4px 10px; font-size: 12.5px">
+        <div id="routingPoolBox" class="field full stack" hidden>
+          <div class="field">
+            <div class="field-label-row">
+              <label for="routingStrategy">匹配方式</label>
+              <span id="routingStrategyHint" class="muted" style="font-size: 11.5px">后台默认启用自适应缓存亲和</span>
+            </div>
+            <select id="routingStrategy" aria-label="匹配方式">
               <option value="smart">智能择优（推荐）</option>
               <option value="ordered">固定顺序</option>
             </select>
           </div>
-          <div class="field-label-row">
-            <span class="field-label"
-              >路由池
-              <span id="routingStrategyHint" class="muted" style="font-weight: 400; font-size: 11.5px"
-                >· 首轮按健康度/延迟/余量/并发自动择优，同会话粘性复用，异常自动降级</span
-              ></span
-            >
-            <button type="button" class="inline-action-btn" id="addRouteStage">
-              + 添加线路
-            </button>
+          <div class="field">
+            <div class="field-label-row">
+              <span class="field-label">路由池</span>
+              <button type="button" class="small" id="addRouteStage">
+                + 添加线路
+              </button>
+            </div>
+            <div id="routeStageList" class="rp-list"></div>
           </div>
-          <div id="routeStageList" class="rp-list"></div>
         </div>
           </div>
         <details class="dialog-advanced full" id="routeAdvancedDetails">
@@ -2248,93 +2245,117 @@
         const pageItems = paged.items;
         const tbody = $("requests");
         tbody.replaceChildren();
+        const fmtSec = (ms) => {
+          if (ms == null || !Number.isFinite(Number(ms))) return "—";
+          const n = Number(ms);
+          return n < 1000 ? Math.round(n) + "ms" : (n / 1000).toFixed(2).replace(/\.00$/, ".0") + "s";
+        };
+        const fmtCompact = (n) => {
+          if (n == null || !Number.isFinite(Number(n))) return "—";
+          const v = Number(n);
+          if (v >= 1_000_000) return (v / 1_000_000).toFixed(2) + "M";
+          if (v >= 1000) return (v / 1000).toFixed(1) + "K";
+          return String(Math.round(v));
+        };
         for (const q of pageItems) {
-          const row = document.createElement("tr"),
-            model = document.createElement("td");
-          model.append(
-            text("code", q.alias || "—"),
-            text("small", backendLabel(q.backend)),
-            text("small", "密钥：" + (q.key_name || "默认（历史）")),
+          const row = document.createElement("tr");
+          const timeTd = text(
+            "td",
+            new Date(q.timestamp).toLocaleString("zh-CN", {
+              month: "2-digit",
+              day: "2-digit",
+              hour: "2-digit",
+              minute: "2-digit",
+              second: "2-digit",
+              hour12: false,
+            }),
+            "mono",
           );
-          const status = statusCell(q);
+          const aliasTd = document.createElement("td");
+          aliasTd.append(text("strong", q.alias || "—", "mono"));
+          const channelTd = text("td", backendLabel(q.backend) || "—");
+
+          const statusTd = document.createElement("td");
+          const sLabel =
+            q.status === "succeeded"
+              ? "成功"
+              : q.status === "cancelled"
+                ? "已取消"
+                : "失败";
+          const sTone =
+            q.status === "succeeded"
+              ? "good"
+              : q.status === "cancelled"
+                ? "warn"
+                : "bad";
+          const sBadge = badge(sLabel, sTone);
+          const issue = requestIssue(q);
           let ignored = [];
           try {
             ignored = JSON.parse(q.ignored_parameters || "[]");
           } catch {}
-          if (ignored.length)
-            status.append(text("small", "未生效的参数：" + ignored.join(", ")));
-          const timing = document.createElement("td");
-          timing.append(text("strong", duration(q.duration_ms)));
-          try {
-            const stages = JSON.parse(q.backend_timings || "{}");
-            const gwMs =
-              stages.turn_ack_ms ??
-              stages.session_ready_ms ??
-              stages.model_ready_ms;
-            const parts = [];
-            if (gwMs != null) parts.push("网关 " + duration(gwMs));
-            parts.push(
-              "思考 " +
-                (q.first_reasoning_ms != null
-                  ? duration(q.first_reasoning_ms)
-                  : "—"),
-            );
-            parts.push(
-              "首果 " +
-                (q.first_content_ms != null
-                  ? duration(q.first_content_ms)
-                  : "—"),
-            );
-            timing.append(text("small", parts.join(" · ")));
-            const shape = JSON.parse(q.request_shape || "{}");
-            if (shape.images_received > shape.images_forwarded)
-              timing.append(
-                text(
-                  "small",
-                  "图片去重：" +
-                    shape.images_received +
-                    " → " +
-                    shape.images_forwarded,
-                ),
-              );
-          } catch {}
-          const usageTd = tokenCell(q);
+          const tipParts = [];
+          if (issue) tipParts.push(issue);
+          if (ignored.length) tipParts.push("未生效的参数：" + ignored.join(", "));
+          if (tipParts.length) sBadge.title = tipParts.join(" · ");
+          statusTd.append(sBadge);
+
+          const ttftMs = q.first_content_ms ?? q.first_reasoning_ms ?? null;
+          const timingTd = text(
+            "td",
+            fmtSec(ttftMs) + " / " + fmtSec(q.duration_ms),
+            "mono",
+          );
+          const timingTips = [];
+          if (q.first_reasoning_ms != null) timingTips.push("思考首字 " + duration(q.first_reasoning_ms));
+          if (q.first_content_ms != null) timingTips.push("正文首字 " + duration(q.first_content_ms));
+          if (q.duration_ms != null) timingTips.push("总计 " + duration(q.duration_ms));
+          if (timingTips.length) timingTd.title = timingTips.join(" · ");
+
+          const tokTd = text(
+            "td",
+            q.input_tokens != null || q.output_tokens != null
+              ? fmtCompact(q.input_tokens) + " / " + fmtCompact(q.output_tokens)
+              : "—",
+            "mono",
+          );
+          if (q.input_tokens != null || q.output_tokens != null) {
+            tokTd.title =
+              "输入 " +
+              (q.input_tokens ?? "—").toLocaleString("zh-CN") +
+              " · 输出 " +
+              (q.output_tokens ?? "—").toLocaleString("zh-CN");
+          }
+
+          const cacheTd = document.createElement("td");
           if (
             q.cached_input_tokens != null &&
             q.input_tokens != null &&
             q.input_tokens > 0
           ) {
-            const pct = (q.cached_input_tokens / q.input_tokens) * 100;
-            const tag = badge(
-              "缓存 " + pct.toFixed(1) + "%",
-              pct >= 50 ? "good" : "",
-            );
-            tag.style.marginTop = "4px";
-            usageTd.append(tag);
+            const pct = Math.round((q.cached_input_tokens / q.input_tokens) * 100);
+            cacheTd.append(badge(pct + "%", pct > 0 ? "info" : ""));
+          } else {
+            cacheTd.append(badge("—"));
           }
+
+          const keyTd = text("td", q.key_name || "默认密钥");
           row.append(
-            text(
-              "td",
-              new Date(q.timestamp).toLocaleString("zh-CN", {
-                month: "2-digit",
-                day: "2-digit",
-                hour: "2-digit",
-                minute: "2-digit",
-                second: "2-digit",
-                hour12: false,
-              }),
-            ),
-            model,
-            status,
-            timing,
-            usageTd,
+            timeTd,
+            aliasTd,
+            channelTd,
+            statusTd,
+            timingTd,
+            tokTd,
+            cacheTd,
+            keyTd,
           );
           tbody.append(row);
         }
         if (!filtered.length) {
           const row = document.createElement("tr"),
             cell = text("td", "没有匹配的记录", "empty");
-          cell.colSpan = 5;
+          cell.colSpan = 8;
           row.append(cell);
           tbody.append(row);
         }
@@ -2374,47 +2395,51 @@
               : backendLabel(r.adapter) +
                 " · " +
                 (modelDisplayName(r.adapter, r.model) || "未配置");
-          target.append(text("code", alias), text("small", chainSummary));
-          const strategyCell = text("td", "", "capacity-cell center-col");
+          target.append(text("strong", alias, "mono"));
+          target.title = chainSummary;
+          const strategyCell = text("td", "", "capacity-cell");
           if (r.fallbackEnabled) {
             const stratLabel =
-              r.routingStrategy === "ordered" ? "智能路由 · 顺序" : "智能路由";
-            strategyCell.append(badge(stratLabel, "good"));
-            if (Array.isArray(r.stages) && r.stages.length > 1)
-              strategyCell.append(text("small", `${r.stages.length} 条线路`));
+              r.routingStrategy === "ordered" ? "固定顺序" : "智能择优";
+            strategyCell.append(badge(stratLabel, "info"));
           } else {
             strategyCell.append(badge("固定路由"));
           }
-          const caps = text("td", "", "center-col");
+          const poolCell = document.createElement("td");
+          const poolTags = text("div", "", "tags");
+          if (r.fallbackEnabled && Array.isArray(r.stages) && r.stages.length) {
+            for (const bName of uniqueBackends) {
+              poolTags.append(badge(bName));
+            }
+          } else {
+            const fixedTag = badge(backendLabel(r.adapter));
+            if (r.model) fixedTag.title = modelDisplayName(r.adapter, r.model);
+            poolTags.append(fixedTag);
+          }
+          poolCell.append(poolTags);
+
           const limits = limitsForRoute(r);
-          const capacity = text("td", "", "capacity-cell");
-          const ctxEl = text("strong", formatTokenLimit(limits.limit.context));
-          ctxEl.title = limits.limit.context.toLocaleString() + " Token";
-          const outEl = text(
-            "small",
-            limits.limit.output > 0
-              ? "输出 " + formatTokenLimit(limits.limit.output)
-              : "输出 不限",
+          const capacity = text(
+            "td",
+            formatTokenLimit(limits.limit.context) +
+              " / " +
+              (limits.limit.output > 0
+                ? formatTokenLimit(limits.limit.output)
+                : "不限"),
+            "capacity-cell mono",
           );
-          if (limits.limit.output > 0)
-            outEl.title = limits.limit.output.toLocaleString() + " Token";
-          capacity.append(ctxEl, outEl);
-          const tags = text("div", "", "tags");
-          tags.append(
+          capacity.title =
+            "上下文 " +
+            limits.limit.context.toLocaleString() +
+            " · 输出 " +
+            (limits.limit.output > 0
+              ? limits.limit.output.toLocaleString()
+              : "不限");
+
+          const statusCellEl = document.createElement("td");
+          statusCellEl.append(
             badge(r.enabled ? "已启用" : "已停用", r.enabled ? "good" : ""),
           );
-          for (const [flag, label] of [
-            ["images", "图片"],
-            ["tools", "工具"],
-            ["reasoning", "摘要"],
-          ])
-            if (
-              flag === "reasoning"
-                ? r.capabilities?.reasoning !== false
-                : r.capabilities?.[flag]
-            )
-              tags.append(badge(label));
-          caps.append(tags);
           const actions = text("div", "", "actions"),
             toggle = text("button", r.enabled ? "停用" : "启用", "small"),
             edit = text("button", "编辑", "small"),
@@ -2478,7 +2503,7 @@
           actions.append(toggle, edit, remove);
           const actionCell = text("td", "", "center-col");
           actionCell.append(actions);
-          row.append(target, strategyCell, capacity, caps, actionCell);
+row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
           tbody.append(row);
         }
         if (!entries.length) {

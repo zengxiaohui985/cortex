@@ -39,6 +39,14 @@
 
 ---
 
+## 系统架构
+
+<p align="center">
+  <img src="docs/assets/architecture.svg" alt="Cortex 系统架构图" width="100%" />
+</p>
+
+---
+
 ## 支持的渠道与协议
 
 ### 上游渠道

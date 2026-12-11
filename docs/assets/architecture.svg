@@ -1,0 +1,284 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="820" viewBox="0 0 1440 820">
+  <defs>
+    <style>
+      .font { font-family: "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+      .mono { font-family: "Noto Sans Mono CJK SC", "SFMono-Regular", Consolas, Menlo, monospace; }
+      .title { font-size: 26px; font-weight: 700; fill: #0f172a; }
+      .subtitle { font-size: 14px; font-weight: 500; fill: #64748b; }
+      .col-title { font-size: 13px; font-weight: 700; fill: #475569; letter-spacing: 0.6px; }
+      .card-title { font-size: 15px; font-weight: 700; fill: #0f172a; }
+      .card-sub { font-size: 12.5px; font-weight: 400; fill: #475569; }
+      .badge-text { font-size: 11.5px; font-weight: 600; }
+      .ep-text { font-size: 12px; font-weight: 600; fill: #0369a1; }
+      .ep-sub { font-size: 11px; font-weight: 500; fill: #64748b; }
+      .gw-title { font-size: 16px; font-weight: 700; fill: #0c4a6e; }
+      .gw-sub { font-size: 12px; font-weight: 500; fill: #0369a1; }
+      .chip-text { font-size: 12px; font-weight: 600; fill: #334155; }
+      .small-note { font-size: 11.5px; font-weight: 500; fill: #64748b; }
+    </style>
+
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#f8fafc"/>
+      <stop offset="100%" stop-color="#f1f5f9"/>
+    </linearGradient>
+
+    <linearGradient id="gwHeaderGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#e0f2fe"/>
+      <stop offset="100%" stop-color="#eef2ff"/>
+    </linearGradient>
+
+    <filter id="shadowSm" x="-4%" y="-4%" width="108%" height="114%">
+      <feDropShadow dx="0" dy="2" stdDeviation="4" flood-color="#0f172a" flood-opacity="0.06"/>
+    </filter>
+
+    <filter id="shadowMd" x="-3%" y="-3%" width="106%" height="110%">
+      <feDropShadow dx="0" dy="6" stdDeviation="12" flood-color="#0f172a" flood-opacity="0.07"/>
+    </filter>
+
+    <marker id="arrowBlue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#0284c7"/>
+    </marker>
+    <marker id="arrowIndigo" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#4f46e5"/>
+    </marker>
+    <marker id="arrowSlate" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#64748b"/>
+    </marker>
+  </defs>
+
+  <!-- Background -->
+  <rect width="1440" height="820" fill="url(#bgGrad)"/>
+
+  <!-- Header -->
+  <g transform="translate(48, 36)">
+    <rect x="0" y="2" width="6" height="44" rx="3" fill="#0284c7"/>
+    <text x="20" y="25" class="font title">Cortex 系统架构图</text>
+    <text x="20" y="47" class="font subtitle">多端归一，智路由你 · 本地优先的多协议 AI 网关（默认监听 127.0.0.1:18870）</text>
+    <rect x="1158" y="8" width="186" height="32" rx="16" fill="#ffffff" stroke="#cbd5e1" stroke-width="1"/>
+    <circle cx="1178" cy="24" r="5" fill="#10b981"/>
+    <text x="1191" y="29" class="font small-note" fill="#334155">Node.js ≥ 22.18 · 零构建</text>
+  </g>
+
+  <!-- ==================== LEFT COLUMN: CLIENTS ==================== -->
+  <g transform="translate(48, 118)">
+    <text x="4" y="18" class="font col-title">下游调用方</text>
+
+    <!-- Client 1 -->
+    <g transform="translate(0, 34)" filter="url(#shadowSm)">
+      <rect width="268" height="122" rx="14" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.2"/>
+      <rect x="16" y="16" width="116" height="22" rx="11" fill="#e0f2fe"/>
+      <text x="26" y="31" class="mono badge-text" fill="#0369a1">OpenAI Chat</text>
+      <text x="16" y="64" class="font card-title">OpenCode / ZCode</text>
+      <text x="16" y="86" class="font card-sub">以及任意支持 OpenAI 协议</text>
+      <text x="16" y="105" class="font card-sub">的桌面或 IDE 客户端</text>
+    </g>
+
+    <!-- Client 2 -->
+    <g transform="translate(0, 180)" filter="url(#shadowSm)">
+      <rect width="268" height="122" rx="14" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.2"/>
+      <rect x="16" y="16" width="132" height="22" rx="11" fill="#ede9fe"/>
+      <text x="26" y="31" class="mono badge-text" fill="#5b21b6">Responses API</text>
+      <text x="16" y="64" class="font card-title">Codex CLI</text>
+      <text x="16" y="86" class="font card-sub">原生接入 wire_api = responses</text>
+      <text x="16" y="105" class="font card-sub">复用统一路由池与配额</text>
+    </g>
+
+    <!-- Client 3 -->
+    <g transform="translate(0, 326)" filter="url(#shadowSm)">
+      <rect width="268" height="122" rx="14" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.2"/>
+      <rect x="16" y="16" width="128" height="22" rx="11" fill="#fef3c7"/>
+      <text x="26" y="31" class="mono badge-text" fill="#b45309">Anthropic API</text>
+      <text x="16" y="64" class="font card-title">Claude Code</text>
+      <text x="16" y="86" class="font card-sub">支持 x-api-key 与思考流式</text>
+      <text x="16" y="105" class="font card-sub">环境变量一键接入</text>
+    </g>
+
+    <!-- Local User Browser -->
+    <g transform="translate(0, 494)" filter="url(#shadowSm)">
+      <rect width="268" height="134" rx="14" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2" stroke-dasharray="5 4"/>
+      <rect x="16" y="16" width="96" height="22" rx="11" fill="#f1f5f9"/>
+      <text x="26" y="31" class="font badge-text" fill="#334155">本机浏览器</text>
+      <text x="16" y="64" class="font card-title">管理控制台</text>
+      <text x="16" y="86" class="mono card-sub" fill="#0284c7">127.0.0.1:18870/admin</text>
+      <text x="16" y="108" class="font card-sub">仅本机免密直达 · 浅/深色主题</text>
+    </g>
+  </g>
+
+  <!-- ==================== CENTER COLUMN: CORTEX GATEWAY ==================== -->
+  <g transform="translate(384, 118)">
+    <text x="4" y="18" class="font col-title">CORTEX 本机网关核心</text>
+
+    <g transform="translate(0, 34)" filter="url(#shadowMd)">
+      <rect width="664" height="594" rx="18" fill="#ffffff" stroke="#bae6fd" stroke-width="1.6"/>
+      <!-- Gateway Header Band -->
+      <path d="M 18 0 H 646 A 18 18 0 0 1 664 18 V 52 H 0 V 18 A 18 18 0 0 1 18 0 Z" fill="url(#gwHeaderGrad)"/>
+      <text x="22" y="32" class="font gw-title">Cortex Gateway · 统一调度与协议层</text>
+      <text x="458" y="31" class="mono gw-sub">http://127.0.0.1:18870</text>
+
+      <!-- Layer 1: Multi-protocol Entry + IR -->
+      <g transform="translate(22, 70)">
+        <text x="0" y="14" class="font badge-text" fill="#0369a1">1. 多协议入口 &amp; 协议无关中间表示（IR）</text>
+        <g transform="translate(0, 24)">
+          <rect width="198" height="58" rx="10" fill="#f0f9ff" stroke="#bae6fd" stroke-width="1"/>
+          <text x="12" y="25" class="mono ep-text">/v1/chat/completions</text>
+          <text x="12" y="45" class="font ep-sub">OpenAI Chat · Bearer 鉴权</text>
+        </g>
+        <g transform="translate(211, 24)">
+          <rect width="198" height="58" rx="10" fill="#f5f3ff" stroke="#ddd6fe" stroke-width="1"/>
+          <text x="12" y="25" class="mono ep-text" fill="#6d28d9">/v1/responses</text>
+          <text x="12" y="45" class="font ep-sub">OpenAI Responses · SSE 翻译</text>
+        </g>
+        <g transform="translate(422, 24)">
+          <rect width="198" height="58" rx="10" fill="#fffbeb" stroke="#fde68a" stroke-width="1"/>
+          <text x="12" y="25" class="mono ep-text" fill="#b45309">/v1/messages</text>
+          <text x="12" y="45" class="font ep-sub">Anthropic · x-api-key 兼容</text>
+        </g>
+      </g>
+
+      <!-- Down arrow 1->2 -->
+      <line x1="332" y1="156" x2="332" y2="180" stroke="#0284c7" stroke-width="1.8" marker-end="url(#arrowBlue)"/>
+
+      <!-- Layer 2: Privacy Masking Middleware -->
+      <g transform="translate(22, 184)">
+        <rect width="620" height="86" rx="12" fill="#ecfdf5" stroke="#a7f3d0" stroke-width="1.2"/>
+        <rect x="14" y="13" width="166" height="22" rx="11" fill="#d1fae5"/>
+        <text x="24" y="28" class="font badge-text" fill="#047857">2. 本地隐私脱敏中间件</text>
+        <text x="192" y="28" class="font small-note" fill="#065f46">默认关闭 · 控制台一键开关</text>
+        <text x="14" y="53" class="font card-sub" fill="#065f46">• 发出前：API Key / PEM 私钥 / 邮箱 / 手机号 → 拟真本地假数据（如 user1@example.com）</text>
+        <text x="14" y="73" class="font card-sub" fill="#065f46">• 返回时：流式思考过程（Thought）、正文回复与工具参数均自动无感还原</text>
+      </g>
+
+      <!-- Down arrow 2->3 -->
+      <line x1="332" y1="274" x2="332" y2="298" stroke="#0284c7" stroke-width="1.8" marker-end="url(#arrowBlue)"/>
+
+      <!-- Layer 3: Smart Routing Pool & Resilience -->
+      <g transform="translate(22, 302)">
+        <!-- Left Box: Routing Pool -->
+        <rect width="302" height="148" rx="12" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.2"/>
+        <rect x="14" y="14" width="128" height="22" rx="11" fill="#e0e7ff"/>
+        <text x="24" y="29" class="font badge-text" fill="#3730a3">3. 智能路由池</text>
+        <text x="14" y="57" class="font card-sub" fill="#1e293b">• 模式：智能择优（推荐） / 固定顺序</text>
+        <text x="14" y="79" class="font card-sub" fill="#1e293b">• 综合打分：健康度 · TTFT · 余量 · 并发</text>
+        <text x="14" y="101" class="font card-sub" fill="#1e293b">• 临期优先：优先消耗即将重置的额度包</text>
+        <text x="14" y="123" class="font card-sub" fill="#1e293b">• 思考强度适配：自动对齐渠道支持档位</text>
+
+        <!-- Right Box: Failover & Cache Affinity -->
+        <g transform="translate(318, 0)">
+          <rect width="302" height="148" rx="12" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.2"/>
+          <rect x="14" y="14" width="146" height="22" rx="11" fill="#fce7f3"/>
+          <text x="24" y="29" class="font badge-text" fill="#9d174d">4. 分级容灾与缓存亲和</text>
+          <text x="14" y="57" class="font card-sub" fill="#1e293b">• 4 档冷却：额度耗尽 / 限额 / 429 / 瞬时</text>
+          <text x="14" y="79" class="font card-sub" fill="#1e293b">• 精准恢复：解析 Retry-After 与 resetsAt</text>
+          <text x="14" y="101" class="font card-sub" fill="#1e293b">• 未就绪切流：客户端未启动自动无缝切换</text>
+          <text x="14" y="123" class="font card-sub" fill="#1e293b">• 缓存亲和：按 Prompt Cache 命中动态保持</text>
+        </g>
+      </g>
+
+      <!-- Dashed telemetry arrow 3->4 -->
+      <line x1="332" y1="454" x2="332" y2="480" stroke="#64748b" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#arrowSlate)"/>
+
+      <!-- Layer 4: Admin & Storage -->
+      <g transform="translate(22, 484)">
+        <rect width="620" height="88" rx="12" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="1.2"/>
+        <text x="16" y="26" class="font badge-text" fill="#334155">5. 可观测性、本机控制台（/admin）与本地存储</text>
+        <g transform="translate(16, 40)">
+          <rect width="140" height="32" rx="8" fill="#ffffff" stroke="#e2e8f0"/>
+          <text x="14" y="20" class="font chip-text">实时路由决策流水</text>
+        </g>
+        <g transform="translate(166, 40)">
+          <rect width="140" height="32" rx="8" fill="#ffffff" stroke="#e2e8f0"/>
+          <text x="14" y="20" class="font chip-text">额度与 53 周热力图</text>
+        </g>
+        <g transform="translate(316, 40)">
+          <rect width="128" height="32" rx="8" fill="#ffffff" stroke="#e2e8f0"/>
+          <text x="14" y="20" class="font chip-text">每日签到与密钥</text>
+        </g>
+        <g transform="translate(454, 40)">
+          <rect width="150" height="32" rx="8" fill="#ffffff" stroke="#e2e8f0"/>
+          <text x="14" y="20" class="font chip-text">SQLite（正文不落盘）</text>
+        </g>
+      </g>
+    </g>
+  </g>
+
+  <!-- ==================== RIGHT COLUMN: UPSTREAMS ==================== -->
+  <g transform="translate(1116, 118)">
+    <text x="4" y="18" class="font col-title">上游渠道</text>
+
+    <!-- Local Clients -->
+    <g transform="translate(0, 34)" filter="url(#shadowSm)">
+      <rect width="276" height="332" rx="14" fill="#ffffff" stroke="#c7d2fe" stroke-width="1.4"/>
+      <rect x="16" y="16" width="124" height="22" rx="11" fill="#e0e7ff"/>
+      <text x="26" y="31" class="font badge-text" fill="#3730a3">本机 AI 客户端</text>
+      <text x="16" y="62" class="font card-title">零配置自动发现连接</text>
+      <text x="16" y="82" class="font small-note">复用本地登录态 · 跨平台适配</text>
+
+      <!-- Chips Grid -->
+      <g transform="translate(16, 102)">
+        <rect x="0" y="0" width="116" height="34" rx="8" fill="#f8fafc" stroke="#e2e8f0"/>
+        <text x="14" y="22" class="font chip-text">Codex</text>
+
+        <rect x="128" y="0" width="116" height="34" rx="8" fill="#f8fafc" stroke="#e2e8f0"/>
+        <text x="142" y="22" class="font chip-text">Antigravity</text>
+
+        <rect x="0" y="46" width="116" height="34" rx="8" fill="#f8fafc" stroke="#e2e8f0"/>
+        <text x="14" y="68" class="font chip-text">TRAE</text>
+
+        <rect x="128" y="46" width="116" height="34" rx="8" fill="#f8fafc" stroke="#e2e8f0"/>
+        <text x="142" y="68" class="font chip-text">WorkBuddy</text>
+
+        <rect x="0" y="92" width="116" height="34" rx="8" fill="#f8fafc" stroke="#e2e8f0"/>
+        <text x="14" y="114" class="font chip-text">PhanthyWork</text>
+
+        <rect x="128" y="92" width="116" height="34" rx="8" fill="#f8fafc" stroke="#e2e8f0"/>
+        <text x="142" y="114" class="font chip-text">Qoder</text>
+
+        <rect x="0" y="138" width="244" height="34" rx="8" fill="#f8fafc" stroke="#e2e8f0"/>
+        <text x="14" y="160" class="font chip-text">MiniMax Code</text>
+      </g>
+
+      <text x="16" y="308" class="font small-note">支持额度读取与每日签到</text>
+    </g>
+
+    <!-- OpenAI Compatible Providers -->
+    <g transform="translate(0, 392)" filter="url(#shadowSm)">
+      <rect width="276" height="236" rx="14" fill="#ffffff" stroke="#bae6fd" stroke-width="1.4"/>
+      <rect x="16" y="16" width="144" height="22" rx="11" fill="#e0f2fe"/>
+      <text x="26" y="31" class="font badge-text" fill="#0369a1">OpenAI 兼容服务商</text>
+      <text x="16" y="62" class="font card-title">云端与本地自托管 API</text>
+      <text x="16" y="82" class="font small-note">API Key 隔离存于受保护的 .env</text>
+
+      <g transform="translate(16, 102)">
+        <rect x="0" y="0" width="116" height="34" rx="8" fill="#f8fafc" stroke="#e2e8f0"/>
+        <text x="14" y="22" class="font chip-text">DeepSeek</text>
+
+        <rect x="128" y="0" width="116" height="34" rx="8" fill="#f8fafc" stroke="#e2e8f0"/>
+        <text x="142" y="22" class="font chip-text">OpenRouter</text>
+
+        <rect x="0" y="46" width="116" height="34" rx="8" fill="#f8fafc" stroke="#e2e8f0"/>
+        <text x="14" y="68" class="font chip-text">硅基流动</text>
+
+        <rect x="128" y="46" width="116" height="34" rx="8" fill="#f8fafc" stroke="#e2e8f0"/>
+        <text x="142" y="68" class="font chip-text">Ollama / vLLM</text>
+      </g>
+
+      <text x="16" y="212" class="font small-note">支持任意 /v1 端点一键拉取模型</text>
+    </g>
+  </g>
+
+  <!-- ==================== CONNECTORS ==================== -->
+  <!-- Clients -> Gateway -->
+  <path d="M 316 213 C 352 213, 352 276, 382 276" fill="none" stroke="#0284c7" stroke-width="2" marker-end="url(#arrowBlue)"/>
+  <path d="M 316 359 C 352 359, 352 276, 382 276" fill="none" stroke="#4f46e5" stroke-width="2" marker-end="url(#arrowIndigo)"/>
+  <path d="M 316 505 C 356 505, 356 276, 382 276" fill="none" stroke="#0284c7" stroke-width="2" marker-end="url(#arrowBlue)"/>
+
+  <!-- Browser -> Admin -->
+  <path d="M 316 680 H 382" fill="none" stroke="#64748b" stroke-width="1.8" stroke-dasharray="5 4" marker-end="url(#arrowSlate)"/>
+
+  <!-- Gateway -> Upstreams -->
+  <path d="M 1048 492 C 1082 492, 1082 320, 1114 320" fill="none" stroke="#4f46e5" stroke-width="2.2" marker-end="url(#arrowIndigo)"/>
+  <path d="M 1048 530 C 1082 530, 1082 628, 1114 628" fill="none" stroke="#0284c7" stroke-width="2.2" marker-end="url(#arrowBlue)"/>
+
+  <!-- Footer -->
+  <text x="48" y="792" class="font small-note">Cortex · 所有对话正文、凭据与脱敏映射均仅留存在本机内存中，绝不落盘或外泄</text>
+</svg>

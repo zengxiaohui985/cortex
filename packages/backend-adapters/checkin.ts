@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { locateClients } from "../core/locator.ts";
+import { buildIsolatedHelperEnv } from "../core/platform.ts";
 import type {
   CheckinContext,
   CheckinDriver,
@@ -24,7 +25,14 @@ function helper(
     const child = execFile(
       process.execPath,
       [fileURLToPath(new URL(file, import.meta.url)), ...args],
-      { env, cwd, signal: context.signal, timeout: 40000, maxBuffer: 65536 },
+      {
+        env,
+        cwd,
+        signal: context.signal,
+        timeout: 40000,
+        maxBuffer: 65536,
+        windowsHide: true,
+      },
       (error, stdout) => {
         try {
           const out = JSON.parse(stdout);
@@ -101,7 +109,10 @@ async function trae(action: string, ctx: CheckinContext) {
       expectedDay: ctx.expectedDay,
     },
     ctx,
-    { CORTEX_TRAE_CHECKIN: "1" },
+    buildIsolatedHelperEnv({
+      CORTEX_TRAE_CHECKIN: "1",
+      CORTEX_TRAE_APP: process.env.CORTEX_TRAE_APP,
+    }),
   );
 }
 export const checkinDrivers: Record<string, CheckinDriver> = Object.fromEntries(

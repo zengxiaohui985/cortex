@@ -1,9 +1,14 @@
 import { existsSync } from "node:fs";
 import { homedir, platform as osPlatform } from "node:os";
 import { delimiter, join } from "node:path";
+import { desktopAppCandidates } from "./platform.ts";
 
 export type ClientDiscoverySource =
-  "override" | "env" | "auto" | "not_found" | "unsupported_platform";
+  | "override"
+  | "env"
+  | "auto"
+  | "not_found"
+  | "unsupported_platform";
 
 export type ClientOverrideConfig = Record<string, { path?: string }>;
 
@@ -48,7 +53,17 @@ function findOnPath(
   return null;
 }
 
-type ClientSpec = {
+function firstExisting(
+  candidates: string[],
+  exists: (p: string) => boolean,
+): string | null {
+  for (const p of candidates) {
+    if (exists(p)) return p;
+  }
+  return null;
+}
+
+export type ClientSpec = {
   id: string;
   name: string;
   envVar: string;
@@ -116,7 +131,8 @@ const CLIENT_SPECS: ClientSpec[] = [
           "/opt/homebrew/bin/codex",
           "/usr/local/bin/codex",
         ];
-        for (const p of known) if (exists(p)) return p;
+        const hit = firstExisting(known, exists);
+        if (hit) return hit;
         return findOnPath(["codex"], env, plat, exists);
       }
       if (plat === "win32") {
@@ -133,8 +149,7 @@ const CLIENT_SPECS: ClientSpec[] = [
           localApp && join(localApp, "Programs", "Codex", "codex.exe"),
           appData && join(appData, "npm", "codex.cmd"),
         ].filter(Boolean) as string[];
-        for (const p of known) if (exists(p)) return p;
-        return null;
+        return firstExisting(known, exists);
       }
       const fromPath = findOnPath(["codex"], env, plat, exists);
       if (fromPath) return fromPath;
@@ -142,8 +157,7 @@ const CLIENT_SPECS: ClientSpec[] = [
         "/usr/local/bin/codex",
         join(homedir(), ".local", "bin", "codex"),
       ];
-      for (const p of known) if (exists(p)) return p;
-      return null;
+      return firstExisting(known, exists);
     },
   },
   {
@@ -154,16 +168,32 @@ const CLIENT_SPECS: ClientSpec[] = [
     hint: "请自行安装并登录官方 TRAE CLI；Cortex 只发现系统中的 traecli / traex，不附带或安装 CLI。也可手动指定路径。",
     auto(plat, env, exists) {
       const bins =
-        plat === "win32" ? ["traecli.exe", "traex.exe"] : ["traecli", "traex"];
+        plat === "win32"
+          ? ["traecli.exe", "traex.exe", "traecli.cmd", "traex.cmd"]
+          : ["traecli", "traex"];
       const onPath = findOnPath(bins, env, plat, exists);
       if (onPath) return onPath;
       const home = env.HOME || env.USERPROFILE || homedir();
-      for (const dir of [
-        "/opt/homebrew/bin",
-        "/usr/local/bin",
-        join(home, ".local", "bin"),
-        join(home, ".trae", "bin"),
-      ]) {
+      const extraDirs =
+        plat === "win32"
+          ? [
+              join(home, ".trae", "bin"),
+              join(home, ".local", "bin"),
+              ...(env.APPDATA ? [join(env.APPDATA, "npm")] : []),
+              ...(env.LOCALAPPDATA
+                ? [
+                    join(env.LOCALAPPDATA, "Programs", "Trae CN", "bin"),
+                    join(env.LOCALAPPDATA, "Programs", "Trae", "bin"),
+                  ]
+                : []),
+            ]
+          : [
+              "/opt/homebrew/bin",
+              "/usr/local/bin",
+              join(home, ".local", "bin"),
+              join(home, ".trae", "bin"),
+            ];
+      for (const dir of extraDirs) {
         for (const name of bins) {
           const candidate = join(dir, name);
           if (exists(candidate)) return candidate;
@@ -176,95 +206,89 @@ const CLIENT_SPECS: ClientSpec[] = [
     id: "qoder-client",
     name: "Qoder",
     envVar: "GATEWAY_QODER_APP",
-    supportedPlatforms: ["darwin"],
-    hint: "复用用户安装的 Qoder 桌面客户端和随附运行时，不安装独立 CLI，不向工程复制 SDK。路径应指向 Qoder.app。",
+    supportedPlatforms: ["darwin", "win32"],
+    hint: "复用用户安装的 Qoder 桌面客户端和随附运行时，不安装独立 CLI，不向工程复制 SDK。路径应指向 Qoder.app（macOS）或 Qoder.exe（Windows）。",
     auto(plat, env, exists) {
-      if (plat !== "darwin") return null;
-      for (const app of [
-        "/Applications/Qoder.app",
-        join(env.HOME || homedir(), "Applications", "Qoder.app"),
-      ]) {
-        if (exists(app)) return app;
-      }
-      return null;
+      return firstExisting(
+        desktopAppCandidates(
+          {
+            darwin: ["/Applications/Qoder.app"],
+            win32: { appDirs: ["Qoder"], exes: ["Qoder.exe"] },
+          },
+          { platform: plat, env },
+        ),
+        exists,
+      );
     },
   },
   {
     id: "antigravity-client",
     name: "Antigravity",
     envVar: "CORTEX_ANTIGRAVITY_BIN",
-    supportedPlatforms: ["darwin"],
+    supportedPlatforms: ["darwin", "win32"],
     hint: "启动本机 Antigravity 桌面客户端即可自动发现本地语言服务。",
     auto(plat, env, exists) {
-      if (plat === "darwin") {
-        const known = [
-          "/Applications/Antigravity.app/Contents/Resources/bin/language_server",
-          "/Applications/Antigravity.app",
-        ];
-        for (const p of known) if (exists(p)) return p;
-      }
-      if (plat === "win32" && env.LOCALAPPDATA) {
-        const p = join(
-          env.LOCALAPPDATA,
-          "Programs",
-          "Antigravity",
-          "Antigravity.exe",
-        );
-        if (exists(p)) return p;
-      }
-      if (plat === "linux") {
-        for (const p of [
-          "/usr/bin/antigravity",
-          "/opt/Antigravity/antigravity",
-        ]) {
-          if (exists(p)) return p;
-        }
-      }
-      return null;
+      return firstExisting(
+        desktopAppCandidates(
+          {
+            darwin: [
+              "/Applications/Antigravity.app/Contents/Resources/bin/language_server",
+              "/Applications/Antigravity.app",
+            ],
+            win32: { appDirs: ["Antigravity"], exes: ["Antigravity.exe"] },
+            linux: ["/usr/bin/antigravity", "/opt/Antigravity/antigravity"],
+          },
+          { platform: plat, env },
+        ),
+        exists,
+      );
     },
   },
   {
     id: "workbuddy-client",
     name: "WorkBuddy",
     envVar: "CORTEX_WORKBUDDY_APP",
-    supportedPlatforms: ["darwin"],
+    supportedPlatforms: ["darwin", "win32"],
     hint: "启动并登录 WorkBuddy；允许官方登录初始化后，Cortex 自动启动独立执行器，无需先在客户端聊天。",
     auto(plat, env, exists) {
-      if (plat === "darwin" && exists("/Applications/WorkBuddy.app")) {
-        return "/Applications/WorkBuddy.app";
-      }
-      if (plat === "win32" && env.LOCALAPPDATA) {
-        const p = join(
-          env.LOCALAPPDATA,
-          "Programs",
-          "WorkBuddy",
-          "WorkBuddy.exe",
-        );
-        if (exists(p)) return p;
-      }
-      return null;
+      return firstExisting(
+        desktopAppCandidates(
+          {
+            darwin: ["/Applications/WorkBuddy.app"],
+            win32: {
+              appDirs: ["WorkBuddy"],
+              exes: ["WorkBuddy.exe", "WorkBuddy-app.exe"],
+            },
+          },
+          { platform: plat, env },
+        ),
+        exists,
+      );
     },
   },
   {
     id: "phanthy-client",
     name: "PhanthyWork",
     envVar: "CORTEX_PHANTHY_APP",
-    supportedPlatforms: ["darwin"],
+    supportedPlatforms: ["darwin", "win32"],
     hint: "启动本机 PhanthyWork / Aether 桌面端并登录账号即可自动接入。",
     auto(plat, env, exists) {
-      if (plat === "darwin") {
-        for (const p of [
-          "/Applications/Aether.app",
-          "/Applications/PhanthyWork.app",
-        ]) {
-          if (exists(p)) return p;
-        }
-      }
-      if (plat === "win32" && env.LOCALAPPDATA) {
-        const p = join(env.LOCALAPPDATA, "Programs", "Aether", "Aether.exe");
-        if (exists(p)) return p;
-      }
-      return null;
+      return firstExisting(
+        desktopAppCandidates(
+          {
+            darwin: [
+              "/Applications/Aether.app",
+              "/Applications/PhanthyWork.app",
+            ],
+            win32: {
+              appDirs: ["Aether", "PhanthyWork"],
+              exes: ["Aether.exe", "PhanthyWork.exe"],
+            },
+          },
+          { platform: plat, env },
+        ),
+        exists,
+      );
     },
   },
 ];
@@ -370,16 +394,8 @@ export function locateClients(
 export function applyClientOverrides(
   overrides: ClientOverrideConfig = {},
 ): void {
-  const mappings: Array<[string, string]> = [
-    ["codex-client", "CODEX_BIN"],
-    ["trae-client", "CORTEX_TRAE_CLI"],
-    ["qoder-client", "GATEWAY_QODER_APP"],
-    ["minimax-client", "CORTEX_MINIMAX_CLI"],
-    ["antigravity-client", "CORTEX_ANTIGRAVITY_BIN"],
-    ["workbuddy-client", "CORTEX_WORKBUDDY_APP"],
-    ["phanthy-client", "CORTEX_PHANTHY_APP"],
-  ];
-  for (const [id, envVar] of mappings) {
+  for (const spec of CLIENT_SPECS) {
+    const { id, envVar } = spec;
     if (!originalEnvValues.has(envVar)) {
       originalEnvValues.set(envVar, process.env[envVar]);
     }

@@ -1,13 +1,17 @@
 import { readFile, readdir, realpath, stat, open } from "node:fs/promises";
-import { homedir } from "node:os";
 import { join, relative, isAbsolute } from "node:path";
 import { pathToFileURL } from "node:url";
 import { installedTraeStorageCodec } from "./trae-storage-codec.mjs";
+import {
+  findTraeDataDir,
+  findTraeDesktopApp,
+  resolveElectronResourcesDir,
+} from "./platform-helpers.mjs";
 import contract from "./checkin-contract.cjs";
 const base = "https://api.trae.cn/trae/api/v2/ug/checkin_credits/";
 /** Read only the official device-init metadata. New TRAE releases remove the legacy JSON field. */
 export async function readRegisteredTraeDevice(
-  root = join(homedir(), "Library/Application Support/Trae CN/logs"),
+  root = join(findTraeDataDir(), "logs"),
 ) {
   const canonical = await realpath(root);
   const sessions = (await readdir(canonical, { withFileTypes: true }))
@@ -52,20 +56,16 @@ export async function queryTraeCheckin(input, io = {}) {
   if (!["status", "claim"].includes(input?.action))
     throw Error("invalid_operation");
   const read = io.readFile ?? readFile;
+  const plat = io.platform ?? process.platform;
+  const app = io.app ?? findTraeDesktopApp({ platform: plat, env: io.env });
+  const dataDir =
+    io.dataDir ?? findTraeDataDir({ platform: plat, env: io.env });
   const state = JSON.parse(
-    await read(
-      join(
-        homedir(),
-        "Library/Application Support/Trae CN/User/globalStorage/storage.json",
-      ),
-      "utf8",
-    ),
+    await read(join(dataDir, "User", "globalStorage", "storage.json"), "utf8"),
   );
   const stored = state["iCubeAuthInfo://icube.cloudide"];
   if (typeof stored !== "string") throw Error("login_required");
-  const codec = await (io.codec ?? installedTraeStorageCodec)(
-    "/Applications/Trae CN.app",
-  );
+  const codec = await (io.codec ?? installedTraeStorageCodec)(app, plat);
   const login = JSON.parse(await codec.decode(stored));
   if (
     login?.account?.scope !== "marscode" ||
@@ -83,7 +83,8 @@ export async function queryTraeCheckin(input, io = {}) {
   // Prefer the legacy registration if present; otherwise use the ID actually
   // reported by the current official SDK initialization. Never register a new ID.
   const device =
-    state.device_id ?? (await (io.deviceId ?? readRegisteredTraeDevice)());
+    state.device_id ??
+    (await (io.deviceId ?? (() => readRegisteredTraeDevice(join(dataDir, "logs"))))());
   if (
     typeof device !== "string" ||
     !device ||
@@ -91,11 +92,9 @@ export async function queryTraeCheckin(input, io = {}) {
     /[\r\n]/.test(device)
   )
     throw Error("device_unavailable");
+  const resourcesDir = resolveElectronResourcesDir(app, plat);
   const product = JSON.parse(
-    await read(
-      "/Applications/Trae CN.app/Contents/Resources/app/product.json",
-      "utf8",
-    ),
+    await read(join(resourcesDir, "app", "product.json"), "utf8"),
   );
   const solo = ["SOLO_CN", "SOLO_I18N", "SOLO_CN_ENTERPRISE"].includes(
     product.packageType,

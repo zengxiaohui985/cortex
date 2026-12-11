@@ -1,4 +1,5 @@
 import { locateClients, type LocateOptions } from "../core/locator.ts";
+import { resolveCliSpawn } from "../core/platform.ts";
 import { spawn, execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { stat, realpath } from "node:fs/promises";
@@ -83,7 +84,12 @@ export class TraeRpc extends CodexRpc {
           )
         )
           delete env[k];
-      return spawnProcess(binary, traeArgs, { ...options, env });
+      const target = resolveCliSpawn(binary, traeArgs, { env });
+      return spawnProcess(target.command, target.args, {
+        ...options,
+        env,
+        windowsHide: true,
+      });
     }) as typeof spawn);
     let listener: (m: any) => void = () => {};
     Object.defineProperty(this, "onEvent", {

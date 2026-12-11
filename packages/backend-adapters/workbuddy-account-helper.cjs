@@ -160,12 +160,16 @@ async function accountUsage(operation = "credits", input = {}) {
   storage = new Storage();
   storage.logger = quiet;
   storage.productManager = productManager;
+  const appDataRoot =
+    process.platform === "win32"
+      ? process.env.APPDATA || path.join(os.homedir(), "AppData", "Roaming")
+      : path.join(os.homedir(), "Library/Application Support");
   storage.filePathService = {
     sharedDataPath: path.join(
-      os.homedir(),
-      "Library/Application Support",
+      appDataRoot,
       require(path.join(root, "dev-env-override.js"))._i,
-      "Data/Public",
+      "Data",
+      "Public",
     ),
   };
   // Official restore can otherwise schedule migration; this reader never writes.

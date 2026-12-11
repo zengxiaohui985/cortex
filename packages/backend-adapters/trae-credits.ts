@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
+import { buildIsolatedHelperEnv } from "../core/platform.ts";
 import { resourceLimits } from "../core/resource-limits.ts";
 import { BackendError } from "./error.ts";
 const exec = promisify(execFile);
@@ -19,13 +20,15 @@ export async function readTraeDesktopCredits(run = exec) {
       {
         timeout: 20000,
         maxBuffer: resourceLimits.upstreamBytes,
-        // No other client credentials or inference keys are inherited.
-        env: {
+        // Preserve OS runtime paths (e.g. Windows APPDATA/LOCALAPPDATA) while
+        // never inheriting other client credentials or inference keys.
+        env: buildIsolatedHelperEnv({
           CORTEX_TRAE_CREDITS: "1",
+          CORTEX_TRAE_APP: process.env.CORTEX_TRAE_APP,
           GATEWAY_UPSTREAM_LIMIT_MIB: String(
             resourceLimits.upstreamBytes / 1024 / 1024,
           ),
-        },
+        }),
       },
     );
     const value = JSON.parse(String(result.stdout));

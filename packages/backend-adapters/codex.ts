@@ -10,6 +10,8 @@ import {
   messageHash,
 } from "../core/session-cache.ts";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { locateClients } from "../core/locator.ts";
+import { resolveCliSpawn } from "../core/platform.ts";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -144,9 +146,16 @@ export class CodexRpc {
     delete env.GATEWAY_API_KEY;
     delete env.GATEWAY_ADMIN_KEY;
     delete env.ANTIGRAVITY_SERVER_CSRF_TOKEN;
-    this.child = spawnProcess(process.env.CODEX_BIN || "codex", args, {
+    const configured = process.env.CODEX_BIN?.trim();
+    const detected = configured
+      ? configured
+      : (locateClients().find((c) => c.id === "codex-client" && c.found)?.path ??
+        "codex");
+    const target = resolveCliSpawn(detected, args, { env });
+    this.child = spawnProcess(target.command, target.args, {
       stdio: ["pipe", "pipe", "pipe"],
       env,
+      windowsHide: true,
     });
     this.child.stderr.resume();
     const onChildError = () => {

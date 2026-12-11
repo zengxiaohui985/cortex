@@ -1,15 +1,19 @@
 import { readFile } from "node:fs/promises";
 import { webcrypto } from "node:crypto";
+import { join } from "node:path";
 import vm from "node:vm";
+import {
+  findTraeDesktopApp,
+  resolveElectronResourcesDir,
+} from "./platform-helpers.mjs";
 
 /** Only the installed application's pure byteCrypto module is evaluated. */
 export async function installedTraeStorageCodec(
-  app = "/Applications/Trae CN.app",
+  app = findTraeDesktopApp(),
+  platform = process.platform,
 ) {
-  const source = await readFile(
-    app + "/Contents/Resources/app/out/main.js",
-    "utf8",
-  );
+  const resourcesDir = resolveElectronResourcesDir(app, platform);
+  const source = await readFile(join(resourcesDir, "app", "out", "main.js"), "utf8");
   const marker = source.indexOf('"out-build/vs/base/common/byteCrypto.js"');
   const start = source.lastIndexOf("async function UT(", marker);
   const end = source.indexOf("),wU,WT,yU,Qfe=b", marker) + 1;

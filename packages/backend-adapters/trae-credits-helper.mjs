@@ -1,10 +1,14 @@
 // Explicitly authorized Trae CN quota reader. Credentials never leave this child
 // except in the Authorization header sent to the one fixed official endpoint.
 import { readFile } from "node:fs/promises";
-import { homedir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { installedTraeStorageCodec } from "./trae-storage-codec.mjs";
+import {
+  findTraeDataDir,
+  findTraeDesktopApp,
+  resolveElectronResourcesDir,
+} from "./platform-helpers.mjs";
 import { resourceLimits } from "../core/resource-limits.ts";
 
 export const traeCreditEndpoint =
@@ -63,20 +67,17 @@ export async function queryTraeCredits(io = {}) {
   const read = io.readFile ?? readFile;
   const codecLoader = io.codec ?? installedTraeStorageCodec;
   const request = io.fetch ?? fetch;
-  const app = "/Applications/Trae CN.app";
+  const plat = io.platform ?? process.platform;
+  const app = io.app ?? findTraeDesktopApp({ platform: plat, env: io.env });
+  const dataDir =
+    io.dataDir ?? findTraeDataDir({ platform: plat, env: io.env });
   const state = JSON.parse(
-    await read(
-      join(
-        homedir(),
-        "Library/Application Support/Trae CN/User/globalStorage/storage.json",
-      ),
-      "utf8",
-    ),
+    await read(join(dataDir, "User", "globalStorage", "storage.json"), "utf8"),
   );
   const stored = state[stateKey];
   if (typeof stored !== "string" || !stored)
     throw new Error("Authorized login record unavailable");
-  const codec = await codecLoader(app);
+  const codec = await codecLoader(app, plat);
   const login = JSON.parse(await codec.decode(stored));
   if (
     login?.account?.scope !== "marscode" ||
@@ -85,8 +86,9 @@ export async function queryTraeCredits(io = {}) {
     /[\r\n]/.test(login.token)
   )
     throw new Error("Approved personal Trae login unavailable");
+  const resourcesDir = resolveElectronResourcesDir(app, plat);
   const product = JSON.parse(
-    await read(app + "/Contents/Resources/app/product.json", "utf8"),
+    await read(join(resourcesDir, "app", "product.json"), "utf8"),
   );
   const solo = ["SOLO_CN", "SOLO_I18N", "SOLO_CN_ENTERPRISE"].includes(
     product.packageType,

@@ -122,7 +122,6 @@
           <p id="pageDescription" class="page-subtitle">实时查看各客户端会员额度卡片、今日用量与缓存命中率</p>
         </div>
         <div id="mappingsTopActions" class="top-actions" hidden>
-          <button id="refreshDecisions" type="button" class="small">↻ 刷新决策</button>
           <button id="newMapping" type="button" class="primary">+ 添加模型</button>
         </div>
         <div id="requestsTopActions" class="top-actions req-top-actions" hidden>
@@ -402,7 +401,7 @@
                 记录最近 50 次请求的候选打分、冷却跳过、缓存粘性与思考强度适配过程
               </p>
             </div>
-            <span class="badge">点击展开打分明细</span>
+            <button id="refreshDecisions" type="button" class="small">↻ 刷新决策</button>
           </div>
           <div id="routingDecisionsList" style="display: flex; flex-direction: column; gap: 8px">
             <div class="muted" style="font-size: 12.5px">暂无路由决策记录，发起对话后将自动显示。</div>

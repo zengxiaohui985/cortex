@@ -4665,7 +4665,7 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
         const topRows = rows.slice(0, 10);
         if (rows.length > 10) {
           detailMeta.textContent =
-            (uaState.tab === "models" ? "按模型统计" : "按渠道统计") +
+            (uaTab === "models" ? "按模型统计" : "按渠道统计") +
             " · 展示 Top 10（共 " +
             rows.length +
             " 项）";

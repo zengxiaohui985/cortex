@@ -11,6 +11,7 @@ import type {
   CheckinSnapshot,
 } from "../core/checkin.ts";
 import { miniMaxEnvironment } from "./minimax-client.ts";
+import { readLobsterAIDesktopVersion } from "./lobsterai-client.ts";
 import { installedQoderSdk } from "./qoder-sdk.ts";
 import { workBuddyBootstrapEnabled } from "./workbuddy-bootstrap.ts";
 import { WorkBuddyRuntime } from "./workbuddy-client.ts";
@@ -143,6 +144,7 @@ async function lobsterai(action: string, ctx: CheckinContext) {
   if (process.env.CORTEX_LOBSTERAI_CHECKIN !== "1") {
     return unauthorized("lobsterai");
   }
+  const appVersion = await readLobsterAIDesktopVersion().catch(() => null);
   return helper(
     "./lobsterai-checkin-helper.mjs",
     [],
@@ -151,6 +153,7 @@ async function lobsterai(action: string, ctx: CheckinContext) {
       salt: ctx.salt,
       expectedAccount: ctx.expectedAccount,
       expectedDay: ctx.expectedDay,
+      ...(appVersion ? { appVersion } : {}),
     },
     ctx,
     buildIsolatedHelperEnv({

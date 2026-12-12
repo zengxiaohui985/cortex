@@ -1,5 +1,8 @@
 import { createHmac, randomUUID } from "node:crypto";
+import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { desktopDataRoot } from "./desktop-layout.mjs";
+import { readOwnedPrivateFile } from "./local-client-files.mjs";
 import { readLobsterAIAccessToken } from "./lobsterai-inspect-helper.mjs";
 
 const LOBSTERAI_API_ORIGIN = "https://lobsterai-server.youdao.com";
@@ -160,9 +163,10 @@ function validateSlot(res) {
   const activityCode =
     typeof activity.activityCode === "string" ? activity.activityCode : "";
   const configRevision = positiveInt(activity.configRevision);
+  const placement = activity.placement ?? data.placement;
   if (
     activity.activityType !== "daily_check_in" ||
-    activity.placement !== "desktop_sidebar" ||
+    placement !== "desktop_sidebar" ||
     activity.templateKey !== "native_daily_check_in_v1" ||
     !ACTIVITY_CODE_RE.test(activityCode) ||
     !configRevision
@@ -179,14 +183,32 @@ async function fetchContext(headers, activityCode, configRevision, fetchImpl) {
   return apiRequest(url, { method: "GET", headers }, fetchImpl);
 }
 
+function hasCheckInAction(actions) {
+  if (!Array.isArray(actions)) return true;
+  return actions.some(
+    (a) =>
+      a === "check_in" ||
+      (isRecord(a) && (a.actionId === "check_in" || a.id === "check_in")),
+  );
+}
+
 function parseContext(res, expectedCode, expectedRevision) {
   if (!res.ok || !isRecord(res.payload) || res.payload.code !== 0) return null;
   const data = res.payload.data;
   if (!isRecord(data)) return null;
-  if (
-    data.activityCode !== expectedCode ||
-    positiveInt(data.configRevision) !== expectedRevision
-  ) {
+  const returnedCode =
+    typeof data.activityCode === "string"
+      ? data.activityCode
+      : typeof data.activity?.activityCode === "string"
+        ? data.activity.activityCode
+        : null;
+  const returnedRevision =
+    positiveInt(data.configRevision) ??
+    positiveInt(data.activity?.configRevision);
+  if (returnedCode !== null && returnedCode !== expectedCode) {
+    return null;
+  }
+  if (returnedRevision !== null && returnedRevision !== expectedRevision) {
     return null;
   }
   if (data.authenticated === false) {
@@ -203,6 +225,7 @@ function parseContext(res, expectedCode, expectedRevision) {
     nonNegativePoints(reward.credits) ??
     nonNegativePoints(data.creditsPerCheckIn);
   const earnedPoints =
+    nonNegativePoints(state.claimedCredits) ??
     nonNegativePoints(state.claimedCreditsToday) ??
     nonNegativePoints(state.earnedCredits) ??
     nonNegativePoints(state.creditsGranted);
@@ -210,8 +233,16 @@ function parseContext(res, expectedCode, expectedRevision) {
     typeof state.expiresAt === "string" && Number.isFinite(Date.parse(state.expiresAt))
       ? state.expiresAt
       : null;
+  const claimedToday = state.claimedToday === true;
+  const completed = state.completed === true;
+  const canClaim =
+    !claimedToday &&
+    !completed &&
+    (!Array.isArray(data.actions) || hasCheckInAction(data.actions));
   return {
-    claimedToday: state.claimedToday === true,
+    claimedToday,
+    completed,
+    canClaim,
     expectedPoints,
     earnedPoints,
     expiresAt,
@@ -225,10 +256,27 @@ export async function runLobsterAICheckin(input = {}, deps = {}) {
   const day = todayBeijing(now);
   const salt = String(input.salt || "");
   const platform = input.platform ?? process.platform;
-  const appVersion =
+  let appVersion =
     typeof input.appVersion === "string" && input.appVersion.trim()
       ? input.appVersion.trim().slice(0, 64)
-      : "0.0.0";
+      : "";
+  if (!appVersion) {
+    try {
+      const dataDir =
+        input.dataDir || join(desktopDataRoot(platform, deps.env ?? process.env), "LobsterAI");
+      const rawState = await readOwnedPrivateFile(
+        join(dataDir, "dsh-profile", "loopback-state.json"),
+        262144,
+      );
+      const parsedState = JSON.parse(rawState);
+      if (typeof parsedState?.appVersion === "string" && parsedState.appVersion.trim()) {
+        appVersion = parsedState.appVersion.trim().slice(0, 64);
+      }
+    } catch {
+      // Ignore fallback read errors.
+    }
+  }
+  if (!appVersion) appVersion = "0.0.0";
 
   let tokenResult;
   if (typeof deps.readToken === "function") {
@@ -400,6 +448,20 @@ export async function runLobsterAICheckin(input = {}, deps = {}) {
         expectedPoints: ctx.expectedPoints,
         earnedPoints: ctx.earnedPoints,
         expiresAt: ctx.expiresAt,
+      },
+    };
+  }
+
+  if (!ctx.canClaim) {
+    return {
+      ok: true,
+      snapshot: {
+        account,
+        day,
+        activity: slot.activityCode,
+        status: "unavailable",
+        expectedPoints: ctx.expectedPoints,
+        failureCode: "daily_not_offered",
       },
     };
   }

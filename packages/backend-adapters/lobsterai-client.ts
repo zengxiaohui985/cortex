@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { posix, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -359,10 +359,32 @@ export async function readLobsterAIDesktopVersion(
 ): Promise<string | null> {
   try {
     const state = await readLobsterAILoopbackState(options);
-    return state.appVersion;
+    if (state.appVersion) return state.appVersion;
   } catch {
-    return null;
+    // Fall through to installed bundle metadata.
   }
+  try {
+    const platform = options.platform ?? process.platform;
+    if (platform === "darwin") {
+      const exe = findLobsterAIExecutable(options);
+      if (exe) {
+        const appIdx = exe.indexOf(".app/");
+        if (appIdx > 0) {
+          const plistPath = posix.join(exe.slice(0, appIdx + 4), "Contents/Info.plist");
+          const plist = readFileSync(plistPath, "utf8");
+          const m = plist.match(
+            /<key>CFBundleShortVersionString<\/key>\s*<string>([^<]+)<\/string>/,
+          );
+          if (m?.[1] && /^[\w.+-]{1,64}$/.test(m[1].trim())) {
+            return m[1].trim();
+          }
+        }
+      }
+    }
+  } catch {
+    // Ignore metadata fallback errors.
+  }
+  return null;
 }
 
 export function resolveLobsterAIThinkingOptions(

@@ -3,6 +3,10 @@ import {
   inspectMiniMax,
   verifyMiniMaxBinary,
 } from "../backend-adapters/minimax-client.ts";
+import {
+  inspectLobsterAI,
+  readLobsterAIDesktopVersion,
+} from "../backend-adapters/lobsterai-client.ts";
 import { inspectQoder } from "../backend-adapters/qoder-client.ts";
 import {
   inspectTrae,
@@ -82,9 +86,10 @@ export async function installedClientVersions() {
   );
   const trae = await verifyTraeBinary().catch(() => null);
   const minimax = await verifyMiniMaxBinary().catch(() => null);
+  const lobsterai = await readLobsterAIDesktopVersion().catch(() => null);
   let qoder: string|null=null;
   try{const layout=findInstalledDesktop("qoder");if(layout)qoder=readDesktopVersion(layout);}catch{}
-  return { ...versions, workbuddy, trae, minimax, qoder };
+  return { ...versions, workbuddy, trae, minimax, qoder, lobsterai };
 }
 export type BackendInspection = { loginRequired?: boolean; models: any[] };
 type Check = {
@@ -131,6 +136,7 @@ export class ReadinessService {
       "trae-client": () => inspectTrae(options.useSharedPool === true),
       "qoder-client": () => inspectQoder(),
       "minimax-client": (refresh = false) => inspectMiniMax(refresh),
+      "lobsterai-client": (refresh = false) => inspectLobsterAI(refresh),
       "antigravity-client": async (refresh = false) => ({
         models: await antigravityModels(undefined, refresh),
       }),

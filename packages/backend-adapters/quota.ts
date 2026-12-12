@@ -1,5 +1,6 @@
 import { miniMaxClient } from "./minimax-client.ts";
-import { miniMaxCreditQuota } from "../core/quota.ts";
+import { lobsterAIClient } from "./lobsterai-client.ts";
+import { miniMaxCreditQuota, lobsterAICreditQuota } from "../core/quota.ts";
 import { qoderClient } from "./qoder-client.ts";
 import { qoderCreditQuota, traeCreditQuota } from "../core/quota.ts";
 import { readTraeDesktopCredits } from "./trae-credits.ts";
@@ -216,4 +217,9 @@ export async function readQoderQuota(client = qoderClient) {
 /** Official CLI runtime performs authentication; no credential files are decoded by Cortex. */
 export async function readMiniMaxQuota(client = miniMaxClient) {
   return miniMaxCreditQuota(await client.inspect(true));
+}
+
+/** Isolated read-only helper queries cloud profile summary without exposing tokens. */
+export async function readLobsterAIQuota(client = lobsterAIClient) {
+  return lobsterAICreditQuota(await client.credits(true));
 }

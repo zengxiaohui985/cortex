@@ -35,6 +35,11 @@ export const executionPolicies = {
     isolation: "process",
     source: "official_desktop_bundled_worker_per_conversation",
   },
+  "lobsterai-client": {
+    concurrency: "global",
+    isolation: "request",
+    source: "official_desktop_token_proxy",
+  },
 } as const;
 export function executionBackendLimits() {
   return Object.fromEntries(

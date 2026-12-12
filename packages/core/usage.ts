@@ -13,6 +13,7 @@ export type TokenUsage = {
     | "trae-client"
     | "qoder-client"
     | "minimax-client"
+    | "lobsterai-client"
     | "upstream";
 };
 const count = (v: unknown): number | null => {

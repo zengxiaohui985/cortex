@@ -10,6 +10,7 @@ import {
   applyClientOverrides,
 } from "../../packages/core/locator.ts";
 import { miniMaxClient } from "../../packages/backend-adapters/minimax-client.ts";
+import { lobsterAIClient } from "../../packages/backend-adapters/lobsterai-client.ts";
 
 export type AdminApiDeps = {
   server: Server;
@@ -288,6 +289,7 @@ export async function handleAdminApi(
   const CLIENT_AUTH_ENV: Record<string, string> = {
     "trae-client": "CORTEX_TRAE_CHECKIN",
     "workbuddy-client": "CORTEX_WORKBUDDY_BOOTSTRAP_CONSENT",
+    "lobsterai-client": "CORTEX_LOBSTERAI_CHECKIN",
   };
   const clientsPayload = () => ({
     revision: configs.revision,
@@ -354,7 +356,9 @@ export async function handleAdminApi(
     if (!options.adapters) {
       applyClientOverrides(configs.value.clients);
       miniMaxClient.invalidate();
+      lobsterAIClient.invalidate();
       readiness?.invalidate("minimax-client");
+      readiness?.invalidate("lobsterai-client");
     }
     return json(res, 200, clientsPayload());
   }

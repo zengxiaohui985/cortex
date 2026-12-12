@@ -153,6 +153,7 @@
             <option value="trae-client">Trae</option>
             <option value="qoder-client">Qoder</option>
             <option value="minimax-client">MiniMax Code</option>
+            <option value="lobsterai-client">LobsterAI</option>
           </select>
         </div>
         <div id="keysTopActions" class="top-actions" hidden>
@@ -1550,6 +1551,7 @@
             phanthy: ["P", "#9333ea"],
             antigravity: ["A", "#ea580c"],
             minimax: ["M", "#db2777"],
+            lobsterai: ["L", "#e11d48"],
           };
           const ckAvKey = Object.keys(ckAvatarMap).find((k) => ckId.includes(k));
           const [ckAvChar, ckAvBg] = ckAvKey
@@ -2017,6 +2019,7 @@
             "trae-client": "Trae",
             "qoder-client": "Qoder",
             "minimax-client": "MiniMax Code",
+            "lobsterai-client": "LobsterAI",
           }[id] ||
           id ||
           "—"
@@ -2050,6 +2053,7 @@
             "trae-client",
             "qoder-client",
             "minimax-client",
+            "lobsterai-client",
           ]) {
             const count = Object.values(snapshot?.config.aliases || {}).filter(
               (r) => r.adapter === backend && r.enabled,
@@ -2171,6 +2175,14 @@
           minimax_turn_failed: "MiniMax 未完整结束回答，本轮未自动重发。",
           minimax_native_tool_blocked:
             "MiniMax 本地工具调用已阻止，工具应由调用方客户端执行。",
+          lobsterai_unavailable:
+            "LobsterAI 本地 Token Proxy 不可用，请确认官方桌面客户端已启动并登录。",
+          lobsterai_login_required:
+            "请先在 LobsterAI 官方桌面客户端登录账号。",
+          lobsterai_catalog_unavailable:
+            "LobsterAI 云端模型目录暂不可用，请检查登录和网络状态。",
+          lobsterai_rejected:
+            "LobsterAI 请求被拒绝，未自动重发。",
           qoder_unavailable:
             "Qoder 客户端运行时不可用，请检查用户安装的官方客户端与登录状态。",
           qoder_login_required: "Qoder 运行时需要官方登录。",
@@ -2804,6 +2816,7 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
             "phanthy-client",
             "trae-client",
             "minimax-client",
+            "lobsterai-client",
           ].includes(backend),
           m = selectedModel();
         const currentEffort = preferredEffort ?? $("effort").value;
@@ -2853,6 +2866,7 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
         ["trae-client", "Trae"],
         ["qoder-client", "Qoder"],
         ["minimax-client", "MiniMax Code"],
+        ["lobsterai-client", "LobsterAI"],
       ];
       let RP_BACKENDS = [];
       function discoveredLocalBackends() {
@@ -3713,6 +3727,7 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
               "phanthy-client",
               "trae-client",
               "minimax-client",
+              "lobsterai-client",
             ].includes(r.adapter),
             images = !!r.capabilities?.images,
             summary = r.capabilities?.reasoning !== false;
@@ -3854,6 +3869,7 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
             "trae-client": "trae",
             "qoder-client": "qoder",
             "minimax-client": "minimax",
+            "lobsterai-client": "lobsterai",
           }[backend.backend];
           row.append(
             text("td", backendLabel(backend.backend)),
@@ -3947,8 +3963,9 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
         const group = text("div", "", "quota-window quota-credit-body");
         const qoder = credits.source === "qoder";
         const minimax = credits.source === "minimax";
+        const lobsterai = credits.source === "lobsterai";
         const displayPoints = (value) =>
-          points(value, qoder || minimax ? "Credits" : "分", minimax ? 6 : 2);
+          points(value, qoder || minimax || lobsterai ? "Credits" : "分", minimax ? 6 : 2);
         const head = text("div", "", "quota-window-head");
         const amountText =
           credits.unlimited === true
@@ -4125,6 +4142,7 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
               phanthy: ["P", "#9333ea"],
               antigravity: ["A", "#ea580c"],
               minimax: ["M", "#db2777"],
+              lobsterai: ["L", "#e11d48"],
             };
             const avKey = Object.keys(avatarMap).find((k) => bid.includes(k));
             const [avChar, avBg] = avKey
@@ -4337,6 +4355,7 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
         if (b === "trae-client") return "Trae";
         if (b === "qoder-client") return "Qoder";
         if (b === "minimax-client") return "MiniMax Code";
+        if (b === "lobsterai-client") return "LobsterAI";
         return b || "";
       }
       async function loadUsageAnalytics() {
@@ -4890,6 +4909,7 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
               "phanthy-client",
               "trae-client",
               "minimax-client",
+              "lobsterai-client",
             ].includes(route.adapter) ||
               isProviderBackend(route.adapter)) &&
             $("effort").value
@@ -5403,6 +5423,7 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
             phanthy: ["P", "#9333ea"],
             antigravity: ["A", "#ea580c"],
             minimax: ["M", "#db2777"],
+            lobsterai: ["L", "#e11d48"],
           };
           const cAvKey = Object.keys(cAvatarMap).find((k) => cid.includes(k));
           const [cAvChar, cAvBg] = cAvKey

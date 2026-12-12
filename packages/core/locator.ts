@@ -296,6 +296,28 @@ const CLIENT_SPECS: ClientSpec[] = [
       );
     },
   },
+  {
+    id: "lobsterai-client",
+    name: "LobsterAI",
+    envVar: "CORTEX_LOBSTERAI_APP",
+    supportedPlatforms: ["darwin", "win32"],
+    hint: "启动并登录本机 LobsterAI 桌面客户端，Cortex 会通过本机 Token Proxy 安全发现并接入（支持 macOS 与 Windows）。",
+    auto(plat, env, exists) {
+      return firstExisting(
+        desktopAppCandidates(
+          {
+            darwin: ["/Applications/LobsterAI.app"],
+            win32: {
+              appDirs: ["LobsterAI"],
+              exes: ["LobsterAI.exe"],
+            },
+          },
+          { platform: plat, env },
+        ),
+        exists,
+      );
+    },
+  },
 ];
 
 export const CLIENT_IDS = CLIENT_SPECS.map((s) => s.id);

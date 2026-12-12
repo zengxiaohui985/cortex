@@ -289,6 +289,7 @@ export async function handleAdminApi(
   const CLIENT_AUTH_ENV: Record<string, string> = {
     "trae-client": "CORTEX_TRAE_CHECKIN",
     "workbuddy-client": "CORTEX_WORKBUDDY_BOOTSTRAP_CONSENT",
+    "lobsterai-client": "CORTEX_LOBSTERAI_CHECKIN",
   };
   const clientsPayload = () => ({
     revision: configs.revision,

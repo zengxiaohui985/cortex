@@ -1240,6 +1240,7 @@ test("Review #6 (P1-6): OpenCode tool definitions reuse single ACP process acros
   assert.equal(seenPrompts[1].includes("turn 2"), true);
   assert.equal(seenPrompts[1].includes(p2.textOpen), true);
   assert.match(seenPrompts[1], /<gateway_context_[a-f0-9]+>/);
+  assert.ok(seenPrompts[1].includes("Native/built-in CLI tools are disabled"));
 
   // Re-login / client invalidation rebuilds process
   fakeClient.invalidate();

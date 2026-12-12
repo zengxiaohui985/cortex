@@ -269,7 +269,9 @@ export class DoubaoAdapter {
         reusing && entry ? core.slice(entry.hashes.length) : messages;
       const prompt = formatModelPrompt(
         turnMessages,
-        "",
+        options.responseProtocol
+          ? "\nNote: Native/built-in CLI tools are disabled; emit external client calls only via <gateway_result_...>."
+          : "",
         options.responseProtocol,
       );
 

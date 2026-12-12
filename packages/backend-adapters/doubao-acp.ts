@@ -328,7 +328,7 @@ export class DoubaoAcpSession {
     const env = buildDoubaoEnv(options.env);
     const resolved = resolveCliSpawn(
       options.binary,
-      ["acp", "serve", "-C", cwd, "--permission-mode", "plan"],
+      ["acp", "serve", "-C", cwd, "--permission-mode", "default"],
       { env },
     );
 
@@ -750,7 +750,7 @@ export class DoubaoAcpSession {
       "session/set_mode",
       {
         sessionId: this.sessionId,
-        modeId: "plan",
+        modeId: "default",
       },
       20000,
       signal,

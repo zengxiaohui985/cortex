@@ -139,12 +139,33 @@ async function qoder(action: string, ctx: CheckinContext) {
     90000,
   );
 }
+async function lobsterai(action: string, ctx: CheckinContext) {
+  if (process.env.CORTEX_LOBSTERAI_CHECKIN !== "1") {
+    return unauthorized("lobsterai");
+  }
+  return helper(
+    "./lobsterai-checkin-helper.mjs",
+    [],
+    {
+      action,
+      salt: ctx.salt,
+      expectedAccount: ctx.expectedAccount,
+      expectedDay: ctx.expectedDay,
+    },
+    ctx,
+    buildIsolatedHelperEnv({
+      CORTEX_LOBSTERAI_CHECKIN: "1",
+      CORTEX_LOBSTERAI_APP: process.env.CORTEX_LOBSTERAI_APP,
+    }),
+  );
+}
 export const checkinDrivers: Record<string, CheckinDriver> = Object.fromEntries(
   Object.entries({
     "workbuddy-client": workbuddy,
     "trae-client": trae,
     "minimax-client": minimax,
     "qoder-client": qoder,
+    "lobsterai-client": lobsterai,
   }).map(([id, run]) => [
     id,
     {

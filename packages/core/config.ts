@@ -9,6 +9,7 @@ export const VALID_ADAPTERS = [
   "trae-client",
   "qoder-client",
   "minimax-client",
+  "lobsterai-client",
 ] as const;
 export const VALID_EFFORTS = [
   "none",

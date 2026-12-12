@@ -73,6 +73,7 @@ test("10:00 Beijing default is opt-in and report does not claim or reveal accoun
       false,
       false,
       false,
+      false,
     ]);
     await f.service.tick();
     assert.equal(f.claims, 0);

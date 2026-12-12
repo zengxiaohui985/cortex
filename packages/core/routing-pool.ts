@@ -174,6 +174,10 @@ const FAILOVER_CODES = new Set([
   "minimax_unavailable",
   "minimax_login_required",
   "minimax_process_failed",
+  "lobsterai_unavailable",
+  "lobsterai_login_required",
+  "lobsterai_catalog_unavailable",
+  "lobsterai_connection_failed",
   "qoder_unavailable",
   "qoder_login_required",
   "qoder_catalog_unavailable",
@@ -205,6 +209,8 @@ const PER_REQUEST_FAILOVER_CODES = new Set([
   "trae_turn_failed",
   "minimax_turn_failed",
   "minimax_native_tool_blocked",
+  "lobsterai_stream_error",
+  "lobsterai_rejected",
 ]);
 
 const TELEMETRY_WINDOW_MS = 15 * 60_000;

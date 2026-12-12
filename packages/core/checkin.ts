@@ -5,6 +5,7 @@ export const checkinPlatforms = {
   "trae-client": "TRAE",
   "minimax-client": "MiniMax Code",
   "qoder-client": "Qoder",
+  "lobsterai-client": "LobsterAI",
 } as const;
 export type CheckinStatus =
   | "unknown"

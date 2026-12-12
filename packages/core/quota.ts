@@ -18,7 +18,7 @@ export type QuotaGroup = {
     balancePoints: number | null;
     reservedPoints: number | null;
     updatedAt: string | null;
-    source?: "workbuddy" | "qoder" | "trae" | "minimax";
+    source?: "workbuddy" | "qoder" | "trae" | "minimax" | "lobsterai";
     unit?: string;
     remainingPercent?: number | null;
     totalPoints?: number | null;
@@ -500,6 +500,66 @@ export function miniMaxCreditQuota(value: any): QuotaData {
   };
 }
 
+export function lobsterAICreditQuota(value: any): QuotaData {
+  if (value?.loginRequired || !record(value?.credits)) return { groups: [] };
+  const points = (v: unknown): number | null => {
+    if (typeof v === "string" && /^\d+(?:\.\d+)?$/.test(v.trim())) v = Number(v.trim());
+    return typeof v === "number" &&
+      Number.isFinite(v) &&
+      v >= 0 &&
+      v <= Number.MAX_SAFE_INTEGER
+      ? v
+      : null;
+  };
+  const total = points(value.credits.totalCreditsRemaining);
+  if (total === null) return { groups: [] };
+  const items = Array.isArray(value.credits.creditItems)
+    ? value.credits.creditItems
+    : [];
+  const breakdown = items
+    .filter((item: any) => record(item))
+    .slice(0, 64)
+    .map((item: any) => {
+      const remaining = points(item.creditsRemaining);
+      if (remaining === null) return null;
+      return {
+        name: label(item.label ?? item.type, "积分"),
+        availablePoints: remaining,
+        totalPoints: null,
+        // Preserve raw expiresAt string verbatim without assuming UTC.
+        expiresAt:
+          typeof item.expiresAt === "string" && item.expiresAt.trim()
+            ? item.expiresAt.trim().slice(0, 80)
+            : null,
+      };
+    })
+    .filter(Boolean) as {
+    name: string;
+    availablePoints: number | null;
+    totalPoints: number | null;
+    expiresAt?: string | null;
+  }[];
+  return {
+    groups: [
+      {
+        id: "lobsterai-account",
+        name: "账号积分",
+        plan: null,
+        windows: [],
+        credits: {
+          source: "lobsterai",
+          unit: "Credits",
+          availablePoints: total,
+          balancePoints: total,
+          reservedPoints: null,
+          updatedAt: resetTime(value.checkedAt),
+          breakdown,
+        },
+      },
+    ],
+  };
+}
+
 export class QuotaService {
   private cache = new Map<string, { until: number; value: BackendQuota }>();
   private pending = new Map<string, Promise<BackendQuota>>();
@@ -564,6 +624,7 @@ export class QuotaService {
       this.read("trae-client", "Trae", force),
       this.read("qoder-client", "Qoder", force),
       this.read("minimax-client", "MiniMax Code", force),
+      this.read("lobsterai-client", "LobsterAI", force),
     ]);
     return { inferencePerformed: false, refreshAfterMs: 60000, backends };
   }

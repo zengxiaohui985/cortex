@@ -18,6 +18,8 @@ import {
   miniMaxModels,
   miniMaxClient,
 } from "../../packages/backend-adapters/minimax-client.ts";
+import { LobsterAIAdapter } from "../../packages/backend-adapters/lobsterai.ts";
+import { lobsterAIModels } from "../../packages/backend-adapters/lobsterai-client.ts";
 import { QoderAdapter } from "../../packages/backend-adapters/qoder.ts";
 import {
   qoderModels,
@@ -52,6 +54,7 @@ import {
   readTraeQuota,
   readQoderQuota,
   readMiniMaxQuota,
+  readLobsterAIQuota,
 } from "../../packages/backend-adapters/quota.ts";
 import { releaseVerification } from "../../packages/core/release.ts";
 import { aliasModelLimits } from "../../packages/core/model-limits.ts";
@@ -95,6 +98,7 @@ const defaultAdapters: Record<string, any> = {
   "workbuddy-client": new WorkBuddyAdapter(undefined, { reuseSessions: true }),
   "trae-client": new TraeAdapter(),
   "qoder-client": new QoderAdapter(),
+  "lobsterai-client": new LobsterAIAdapter(),
 };
 export function createGateway(
   configuration: any,
@@ -131,6 +135,7 @@ export function createGateway(
           traeModels(),
           qoderModels(),
           miniMaxModels(),
+          lobsterAIModels(),
           ...providerEntries.map(([pid, p]) => {
             const adapter = adapters[`openai:${pid}`];
             if (!p.enabled || !adapter?.listModels) return Promise.resolve([]);
@@ -145,6 +150,7 @@ export function createGateway(
           "trae-client",
           "qoder-client",
           "minimax-client",
+          "lobsterai-client",
           ...providerEntries.map(([pid]) => `openai:${pid}`),
         ];
         return Object.fromEntries(
@@ -232,6 +238,7 @@ export function createGateway(
             "trae-client": readTraeQuota,
             "qoder-client": readQoderQuota,
             "minimax-client": readMiniMaxQuota,
+            "lobsterai-client": readLobsterAIQuota,
           },
     );
   const checkins =

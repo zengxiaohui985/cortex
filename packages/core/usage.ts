@@ -14,6 +14,7 @@ export type TokenUsage = {
     | "qoder-client"
     | "minimax-client"
     | "lobsterai-client"
+    | "doubao-client"
     | "upstream";
 };
 const count = (v: unknown): number | null => {

@@ -527,6 +527,7 @@ export async function handleChatCompletions(
           "trae-client",
           "minimax-client",
           "lobsterai-client",
+          "doubao-client",
         ].includes(adapter) || adapter.startsWith("openai:");
       let effort = value.reasoning_effort ?? selected.effort;
       if (

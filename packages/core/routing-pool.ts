@@ -178,6 +178,10 @@ const FAILOVER_CODES = new Set([
   "lobsterai_login_required",
   "lobsterai_catalog_unavailable",
   "lobsterai_connection_failed",
+  "doubao_unavailable",
+  "doubao_login_required",
+  "doubao_catalog_unavailable",
+  "doubao_disconnected",
   "qoder_unavailable",
   "qoder_login_required",
   "qoder_catalog_unavailable",
@@ -211,6 +215,8 @@ const PER_REQUEST_FAILOVER_CODES = new Set([
   "minimax_native_tool_blocked",
   "lobsterai_stream_error",
   "lobsterai_rejected",
+  "doubao_turn_failed",
+  "doubao_native_tool_blocked",
 ]);
 
 const TELEMETRY_WINDOW_MS = 15 * 60_000;

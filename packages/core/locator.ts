@@ -318,6 +318,52 @@ const CLIENT_SPECS: ClientSpec[] = [
       );
     },
   },
+  {
+    id: "doubao-client",
+    name: "豆包 CLI",
+    envVar: "CORTEX_DOUBAO_CLI",
+    supportedPlatforms: ["darwin", "win32", "linux"],
+    hint: "自行安装官方 @bytedance/doubao-cli 并运行 doubao login 扫码登录；支持 PATH 中的 doubao，也可手动指定可执行文件路径。",
+    auto(plat, env, exists) {
+      if (plat === "win32") {
+        const fromPath = findOnPath(
+          ["doubao.cmd", "doubao.exe", "doubao"],
+          env,
+          plat,
+          exists,
+        );
+        if (fromPath) return fromPath;
+        const appData = env.APPDATA || "";
+        const localApp = env.LOCALAPPDATA || "";
+        const known = [
+          appData && join(appData, "npm", "doubao.cmd"),
+          appData && join(appData, "npm", "doubao.exe"),
+          localApp && join(localApp, "Programs", "doubao", "doubao.exe"),
+        ].filter(Boolean) as string[];
+        return firstExisting(known, exists);
+      }
+      const fromPath = findOnPath(["doubao"], env, plat, exists);
+      if (fromPath) return fromPath;
+      const home = env.HOME || homedir();
+      const dirs =
+        plat === "darwin"
+          ? [
+              "/opt/homebrew/bin",
+              "/usr/local/bin",
+              join(home, ".npm-global", "bin"),
+              join(home, ".local", "bin"),
+            ]
+          : [
+              "/usr/local/bin",
+              join(home, ".npm-global", "bin"),
+              join(home, ".local", "bin"),
+            ];
+      return firstExisting(
+        dirs.map((d) => join(d, "doubao")),
+        exists,
+      );
+    },
+  },
 ];
 
 export const CLIENT_IDS = CLIENT_SPECS.map((s) => s.id);

@@ -20,6 +20,8 @@ import {
 } from "../../packages/backend-adapters/minimax-client.ts";
 import { LobsterAIAdapter } from "../../packages/backend-adapters/lobsterai.ts";
 import { lobsterAIModels } from "../../packages/backend-adapters/lobsterai-client.ts";
+import { DoubaoAdapter } from "../../packages/backend-adapters/doubao.ts";
+import { doubaoModels } from "../../packages/backend-adapters/doubao-client.ts";
 import { QoderAdapter } from "../../packages/backend-adapters/qoder.ts";
 import {
   qoderModels,
@@ -99,6 +101,7 @@ const defaultAdapters: Record<string, any> = {
   "trae-client": new TraeAdapter(),
   "qoder-client": new QoderAdapter(),
   "lobsterai-client": new LobsterAIAdapter(),
+  "doubao-client": new DoubaoAdapter(),
 };
 export function createGateway(
   configuration: any,
@@ -136,6 +139,7 @@ export function createGateway(
           qoderModels(),
           miniMaxModels(),
           lobsterAIModels(),
+          doubaoModels(),
           ...providerEntries.map(([pid, p]) => {
             const adapter = adapters[`openai:${pid}`];
             if (!p.enabled || !adapter?.listModels) return Promise.resolve([]);
@@ -151,6 +155,7 @@ export function createGateway(
           "qoder-client",
           "minimax-client",
           "lobsterai-client",
+          "doubao-client",
           ...providerEntries.map(([pid]) => `openai:${pid}`),
         ];
         return Object.fromEntries(
@@ -598,6 +603,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       void disposeQoderSessions();
       void miniMaxClient.dispose();
       (defaultAdapters["minimax-client"] as MiniMaxAdapter).dispose();
+      void (defaultAdapters["doubao-client"] as DoubaoAdapter).dispose();
       server.close(() => {
         store.close();
       });

@@ -95,7 +95,7 @@ export function failureAdvice(
     };
   if (
     code === "upstream_timeout" ||
-    ["codex_disconnected", "trae_disconnected"].includes(code)
+    ["codex_disconnected", "trae_disconnected", "doubao_disconnected"].includes(code)
   )
     return {
       action: "new_message",

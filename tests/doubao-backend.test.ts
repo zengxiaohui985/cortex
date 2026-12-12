@@ -1004,11 +1004,11 @@ test("Review #4 (P1-4): real JPEG /9j/ passes validation, paths/URLs rejected, u
       }),
     (e: any) => e?.code === "unsupported_image",
   );
-  // Explicit effort on image batch rejected before spawn
+  // Unsupported effort on image batch rejected before spawn
   await assert.rejects(
     () =>
       adapter.complete("5101", [{ role: "user", content: "看图" }], undefined, {
-        effort: "high",
+        effort: "unsupported_effort",
         images: [{ mimeType: "image/png", base64: VALID_PNG_BASE64 }],
       }),
     (e: any) => e?.code === "unsupported_parameter",
@@ -1399,7 +1399,9 @@ test("T09: admin /admin/api/clients exposes doubao-client one-click authorizatio
   const dir = await mkdtemp(join(tmpdir(), "doubao-auth-api-"));
   const envPath = join(dir, ".env");
   const prevExec = process.env.CORTEX_DOUBAO_EXECUTION;
+  const prevImg = process.env.CORTEX_DOUBAO_IMAGE;
   delete process.env.CORTEX_DOUBAO_EXECUTION;
+  delete process.env.CORTEX_DOUBAO_IMAGE;
 
   const store = new RequestStore(join(dir, "db.sqlite"));
   const key = "gateway-test-key-0123456789abcdef";
@@ -1463,12 +1465,124 @@ test("T09: admin /admin/api/clients exposes doubao-client one-click authorizatio
     assert.equal(after.authRequired, true);
     assert.equal(after.authorized, true);
     assert.equal(process.env.CORTEX_DOUBAO_EXECUTION, "1");
+    assert.equal(process.env.CORTEX_DOUBAO_IMAGE, "1");
     assert.match(readFileSync(envPath, "utf8"), /CORTEX_DOUBAO_EXECUTION=1/);
+    assert.match(readFileSync(envPath, "utf8"), /CORTEX_DOUBAO_IMAGE=1/);
   } finally {
     if (prevExec === undefined) delete process.env.CORTEX_DOUBAO_EXECUTION;
     else process.env.CORTEX_DOUBAO_EXECUTION = prevExec;
+    if (prevImg === undefined) delete process.env.CORTEX_DOUBAO_IMAGE;
+    else process.env.CORTEX_DOUBAO_IMAGE = prevImg;
     server.close();
     store.close();
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test("T10: DoubaoAdapter recovers once from native_tool_blocked when responseProtocol is active, and forwards effort to image batch", async () => {
+  const tools = compileTools([
+    {
+      type: "function",
+      function: {
+        name: "read_file",
+        description: "Read a file",
+        parameters: {
+          type: "object",
+          properties: { file_path: { type: "string" } },
+          required: ["file_path"],
+        },
+      },
+    },
+  ]);
+  const proto = toolProtocol(tools, "auto", true)!;
+
+  let acpCalls = 0;
+  let capturedPrompts: string[] = [];
+  let imageEffortArg: string | null = null;
+  const adapter = new DoubaoAdapter(makeFakeClient({ imageEnabled: true }), {
+    allowExecution: true,
+    allowImageExecution: true,
+    spawnFn: (_cmd, args) => {
+      if (args.includes("--output-format")) {
+        const idx = args.indexOf("--effort");
+        imageEffortArg = idx >= 0 ? args[idx + 1] : null;
+        const proc = createFakeAcpProcess();
+        setImmediate(() => {
+          proc._stdout.write(
+            JSON.stringify({
+              type: "result",
+              subtype: "success",
+              is_error: false,
+              result: { type: "text", content: "image ok" },
+            }) + "\n",
+          );
+          proc._exitNow(0);
+        });
+        return proc;
+      }
+      return createFakeAcpProcess((frame, proc) => {
+        if (defaultAcpHandshake(frame, proc)) return;
+        if (frame.method === "session/prompt") {
+          acpCalls++;
+          const text = String(frame.params?.prompt?.[0]?.text ?? "");
+          capturedPrompts.push(text);
+          if (acpCalls === 1) {
+            sendJson(proc, {
+              jsonrpc: "2.0",
+              method: "session/update",
+              params: {
+                sessionId: "fixture-A",
+                update: { sessionUpdate: "tool_call", name: "Read" },
+              },
+            });
+            return;
+          }
+          const m = text.match(/<(gateway_text_[a-f0-9]+)>/);
+          sendJson(proc, {
+            jsonrpc: "2.0",
+            method: "session/update",
+            params: {
+              sessionId: "fixture-A",
+              update: {
+                sessionUpdate: "agent_message_chunk",
+                content: { type: "text", text: `<${m![1]}>recovered</${m![1]}>` },
+              },
+            },
+          });
+          sendJson(proc, {
+            jsonrpc: "2.0",
+            id: frame.id,
+            result: { stopReason: "end_turn" },
+          });
+        }
+      });
+    },
+  });
+
+  const out = await adapter.complete(
+    "5101",
+    [
+      { role: "system", content: proto.prefixInstruction },
+      { role: "user", content: "inspect file" },
+      { role: "system", content: proto.instruction },
+    ],
+    undefined,
+    { execution: { sessionId: "rec-1", kind: "normal" }, responseProtocol: proto },
+  );
+  assert.equal(acpCalls, 2);
+  assert.equal(proto.parse(out.content).content, "recovered");
+  assert.ok(capturedPrompts[1].includes("CRITICAL CORRECTION"));
+
+  const imgOut = await adapter.complete(
+    "5101",
+    [{ role: "user", content: "describe" }],
+    undefined,
+    {
+      effort: "high",
+      images: [{ mimeType: "image/png", base64: VALID_PNG_BASE64 }],
+    },
+  );
+  assert.equal(imgOut.content, "image ok");
+  assert.equal(imageEffortArg, "high");
+  await adapter.dispose();
 });

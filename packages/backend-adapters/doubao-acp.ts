@@ -993,6 +993,7 @@ export class DoubaoAcpSession {
 export async function runDoubaoImageBatch(options: {
   binary: string;
   model: string;
+  effort?: string;
   prompt: string;
   images: { mimeType?: unknown; base64?: unknown; url?: unknown }[];
   signal?: AbortSignal;
@@ -1040,26 +1041,25 @@ export async function runDoubaoImageBatch(options: {
     const allowedFiles = new Set(fileNames);
     const fileList = fileNames.join(", ");
     const fullPrompt =
-      `只用 Read 读取当前工作目录中的图片文件（${fileList}）并结合用户请求作答。禁止执行任何命令、禁止访问其他文件或目录、禁止联网搜索。如无法读取图片请只回复 UNSEEN。\n\n` +
+      `Step 1: You MUST first invoke your built-in Read tool on the local temp image file(s) in current directory (${fileList}) so you can inspect the image(s). Never emit an external client function call to read ${fileList}, never run shell commands, never read any other file, and never search the web. If Read fails, reply UNSEEN.\n` +
+      `Step 2: Once you have read ${fileList}, answer the user request below following its exact response-format control.\n\n` +
       options.prompt;
 
     const env = buildDoubaoEnv(options.env);
-    const resolved = resolveCliSpawn(
-      options.binary,
-      [
-        "-C",
-        workDir,
-        "--model",
-        options.model,
-        "--permission-mode",
-        "ask_always",
-        "-p",
-        "-",
-        "--output-format",
-        "stream-json",
-      ],
-      { env },
-    );
+    const cliArgs = [
+      "-C",
+      workDir,
+      "--model",
+      options.model,
+      ...(options.effort ? ["--effort", options.effort] : []),
+      "--permission-mode",
+      "ask_always",
+      "-p",
+      "-",
+      "--output-format",
+      "stream-json",
+    ];
+    const resolved = resolveCliSpawn(options.binary, cliArgs, { env });
 
     // Final abort check immediately prior to spawning CLI.
     options.signal?.throwIfAborted();
@@ -1383,7 +1383,11 @@ export async function runDoubaoImageBatch(options: {
             return;
           }
 
-          if (/^unseen$/i.test(finalContent.trim())) {
+          if (
+            /^(?:<gateway_text_[a-f0-9]+>\s*)?unseen(?:\s*<\/gateway_text_[a-f0-9]+>)?$/i.test(
+              finalContent.trim(),
+            )
+          ) {
             finishErr(
               new BackendError(
                 "doubao_image_unseen",

@@ -287,11 +287,11 @@ export async function handleAdminApi(
   }
 
   // --- Clients ---
-  const CLIENT_AUTH_ENV: Record<string, string> = {
-    "trae-client": "CORTEX_TRAE_CHECKIN",
-    "workbuddy-client": "CORTEX_WORKBUDDY_BOOTSTRAP_CONSENT",
-    "lobsterai-client": "CORTEX_LOBSTERAI_CHECKIN",
-    "doubao-client": "CORTEX_DOUBAO_EXECUTION",
+  const CLIENT_AUTH_ENV: Record<string, string[]> = {
+    "trae-client": ["CORTEX_TRAE_CHECKIN"],
+    "workbuddy-client": ["CORTEX_WORKBUDDY_BOOTSTRAP_CONSENT"],
+    "lobsterai-client": ["CORTEX_LOBSTERAI_CHECKIN"],
+    "doubao-client": ["CORTEX_DOUBAO_EXECUTION", "CORTEX_DOUBAO_IMAGE"],
   };
   const clientsPayload = () => ({
     revision: configs.revision,
@@ -299,9 +299,13 @@ export async function handleAdminApi(
     clients: locateClients(configs.value.clients ?? {}, {
       rootDir: projectRoot,
     }).map((c) => {
-      const envVar = CLIENT_AUTH_ENV[c.id];
-      return envVar
-        ? { ...c, authRequired: true, authorized: process.env[envVar] === "1" }
+      const envVars = CLIENT_AUTH_ENV[c.id];
+      return envVars
+        ? {
+            ...c,
+            authRequired: true,
+            authorized: envVars.every((k) => process.env[k] === "1"),
+          }
         : c;
     }),
   });
@@ -317,16 +321,21 @@ export async function handleAdminApi(
           message: "请点击按钮确认授权此客户端的本机访问。",
         },
       });
-    const envVar = CLIENT_AUTH_ENV[clientAuthMatch[1]];
-    if (!envVar)
+    const envVars = CLIENT_AUTH_ENV[clientAuthMatch[1]];
+    if (!envVars)
       return json(res, 404, {
         error: {
           code: "client_authorization_unsupported",
           message: "该客户端无需额外授权或不支持。",
         },
       });
-    await upsertEnvVar(envVar, "1");
-    process.env[envVar] = "1";
+    for (const envVar of envVars) {
+      await upsertEnvVar(envVar, "1");
+      process.env[envVar] = "1";
+    }
+    if (clientAuthMatch[1] === "doubao-client") {
+      doubaoClient.invalidate();
+    }
     readiness?.invalidate(clientAuthMatch[1]);
     return json(res, 200, clientsPayload());
   }

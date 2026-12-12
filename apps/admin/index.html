@@ -2825,8 +2825,8 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
                   ? (clientsState?.clients || []).find(
                       (c) => c.id === "doubao-client",
                     )?.authorized
-                    ? "（已授权文本执行；识图批处理需另设 CORTEX_DOUBAO_IMAGE=1）"
-                    : "（未授权文本执行，请先在「渠道管理 → 客户端」点击「一键授权」）"
+                    ? "（已授权文本与识图执行）"
+                    : "（未授权执行，请先在「渠道管理 → 客户端」点击「一键授权」）"
                   : "")
             : catalogPromise
               ? "读取中…"

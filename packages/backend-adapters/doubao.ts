@@ -187,17 +187,11 @@ export class DoubaoAdapter {
           "catalog_image_unsupported",
         );
       }
-      if (options.effort !== undefined) {
-        throw new BackendError(
-          "unsupported_parameter",
-          "豆包 CLI 识图批处理暂不支持指定思考强度（effort），请移除 effort 后重试。",
-          "doubao_image_effort_unsupported",
-        );
-      }
       const prompt = formatModelPrompt(messages, "", options.responseProtocol);
       return runDoubaoImageBatch({
         binary,
         model,
+        effort: options.effort,
         prompt,
         images: options.images,
         signal,
@@ -223,94 +217,120 @@ export class DoubaoAdapter {
     const key = sessionKeyFromExecution(options.execution);
     const clientGeneration = this.client.generation ?? 0;
 
-    let entry: SessionEntry | undefined;
-    let session: DoubaoAcpSession | undefined;
-    let clean = false;
+    const maxAttempts = options.responseProtocol ? 2 : 1;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      let entry: SessionEntry | undefined;
+      let session: DoubaoAcpSession | undefined;
+      let clean = false;
+      let exposedOutput = false;
 
-    try {
-      if (key) {
-        entry = this.idle.take(key);
-        if (
-          entry &&
-          (entry.session.closed ||
-            entry.binary !== binary ||
-            entry.clientGeneration !== clientGeneration ||
-            entry.model !== model ||
-            entry.effort !== options.effort ||
-            entry.prefix !== prefix ||
-            options.responseProtocol?.repair ||
-            !isStrictPrefix(entry.hashes, hashes))
-        ) {
-          await entry.session.close();
-          entry = undefined;
+      try {
+        if (key) {
+          entry = this.idle.take(key);
+          if (
+            entry &&
+            (attempt > 0 ||
+              entry.session.closed ||
+              entry.binary !== binary ||
+              entry.clientGeneration !== clientGeneration ||
+              entry.model !== model ||
+              entry.effort !== options.effort ||
+              entry.prefix !== prefix ||
+              options.responseProtocol?.repair ||
+              !isStrictPrefix(entry.hashes, hashes))
+          ) {
+            await entry.session.close();
+            entry = undefined;
+          }
         }
-      }
 
-      const reusing = Boolean(entry);
-      if (reusing) this.sessionReuses++;
-      else this.sessionMisses++;
+        const reusing = Boolean(entry);
+        if (reusing) this.sessionReuses++;
+        else this.sessionMisses++;
 
-      signal?.throwIfAborted();
-      session =
-        entry?.session ??
-        (await DoubaoAcpSession.open({
-          binary,
-          model,
-          effort: options.effort,
-          env,
-          spawnFn: this.spawnFn,
+        signal?.throwIfAborted();
+        session =
+          entry?.session ??
+          (await DoubaoAcpSession.open({
+            binary,
+            model,
+            effort: options.effort,
+            env,
+            spawnFn: this.spawnFn,
+            onStage: options.onStage,
+            signal,
+            killGraceMs: this.killGraceMs,
+          }));
+        this.active.add(session);
+
+        const turnMessages =
+          reusing && entry ? core.slice(entry.hashes.length) : messages;
+        const note = options.responseProtocol
+          ? attempt > 0
+            ? "\nCRITICAL CORRECTION: Your previous attempt was aborted because it invoked a built-in CLI tool. Built-in CLI tools (Read, Bash, Write, Edit, Glob, Grep, etc.) are strictly disabled. Emit ONLY <gateway_result_...> JSON for client tools or <gateway_text_...> plain text."
+            : "\nNote: Native/built-in CLI tools are disabled; emit external client calls only via <gateway_result_...>."
+          : "";
+        const prompt = formatModelPrompt(
+          turnMessages,
+          note,
+          options.responseProtocol,
+        );
+
+        const result = await session.prompt(prompt, signal, {
+          onDelta: (chunk) => {
+            exposedOutput = true;
+            options.onDelta?.(chunk);
+          },
+          onReasoning: (chunk) => {
+            exposedOutput = true;
+            options.onReasoning?.(chunk);
+          },
           onStage: options.onStage,
-          signal,
-          killGraceMs: this.killGraceMs,
-        }));
-      this.active.add(session);
+          reasoningSummary: options.reasoningSummary,
+        });
 
-      const turnMessages =
-        reusing && entry ? core.slice(entry.hashes.length) : messages;
-      const prompt = formatModelPrompt(
-        turnMessages,
-        options.responseProtocol
-          ? "\nNote: Native/built-in CLI tools are disabled; emit external client calls only via <gateway_result_...>."
-          : "",
-        options.responseProtocol,
-      );
+        clean = true;
+        if (key && !session.closed) {
+          const assistantHash = messageHash({
+            role: "assistant",
+            content: result.content,
+          });
+          this.idle.park(key, {
+            session,
+            binary,
+            clientGeneration,
+            model,
+            effort: options.effort,
+            prefix,
+            hashes: [...hashes, assistantHash],
+          });
+        }
 
-      const result = await session.prompt(prompt, signal, {
-        onDelta: options.onDelta,
-        onReasoning: options.onReasoning,
-        onStage: options.onStage,
-        reasoningSummary: options.reasoningSummary,
-      });
-
-      clean = true;
-      if (key && !session.closed) {
-        const assistantHash = messageHash({
-          role: "assistant",
+        return {
           content: result.content,
-        });
-        this.idle.park(key, {
-          session,
-          binary,
-          clientGeneration,
-          model,
-          effort: options.effort,
-          prefix,
-          hashes: [...hashes, assistantHash],
-        });
-      }
-
-      return {
-        content: result.content,
-        reasoning: result.reasoning,
-        usage: null,
-      };
-    } finally {
-      if (session) {
-        this.active.delete(session);
-        if (!clean || !key) {
-          await session.close();
+          reasoning: result.reasoning,
+          usage: null,
+        };
+      } catch (err: any) {
+        const canRecoverToolBlock =
+          attempt + 1 < maxAttempts &&
+          !exposedOutput &&
+          !signal?.aborted &&
+          err instanceof BackendError &&
+          err.code === "doubao_native_tool_blocked";
+        if (canRecoverToolBlock) {
+          continue;
+        }
+        throw err;
+      } finally {
+        if (session) {
+          this.active.delete(session);
+          if (!clean || !key) {
+            await session.close();
+          }
         }
       }
     }
+    throw new BackendError("doubao_turn_failed", "豆包 CLI 未能完成本轮请求。");
   }
 }

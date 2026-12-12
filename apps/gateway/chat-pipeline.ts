@@ -1008,6 +1008,7 @@ export async function handleChatCompletions(
                   const correctionDelayMs = 250;
                   const canRepair =
                     attempt === 0 &&
+                    selected.adapter !== "doubao-client" &&
                     !nativeTools &&
                     protocol &&
                     (!res.headersSent ||
@@ -1076,6 +1077,20 @@ export async function handleChatCompletions(
             { content: parsed.content, toolCalls: parsed.toolCalls },
             conversationId,
           );
+          if (typeof adapters[selected.adapter]?.commitSessionHistory === "function") {
+            const canonicalAssistant: any = {
+              role: "assistant",
+              content: parsed.content,
+              ...(parsed.toolCalls.length ? { tool_calls: parsed.toolCalls } : {}),
+            };
+            adapters[selected.adapter].commitSessionHistory(
+              {
+                sessionId: conversationId,
+                kind: execution!.kind,
+              },
+              canonicalAssistant,
+            );
+          }
           const observedTtft =
             firstContentMs ?? Math.max(1, Date.now() - candStarted);
           const observedReasoning = Boolean(reasoningText || output.reasoning);
@@ -1143,6 +1158,7 @@ export async function handleChatCompletions(
           if (
             routeBase.fallbackEnabled &&
             firstContentMs === null &&
+            firstReasoningMs === null &&
             !cancel.signal.aborted &&
             candIdx + 1 < candidates.length &&
             fo.eligible

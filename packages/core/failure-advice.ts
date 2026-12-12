@@ -93,6 +93,30 @@ export function failureAdvice(
           ? "等待原请求结束，避免并发提交同一工具结果。"
           : "停止重试原工具轮次，基于已有结果发送新消息继续；不要重复已完成的操作。",
     };
+  if (code === "doubao_execution_disabled")
+    return {
+      action: "check_doubao_isolation",
+      message:
+        "豆包 CLI 文本执行默认关闭（待确认本机内置工具已彻底禁用）。开发期仅开放发现与目录展示；确认隔离条件后设置 CORTEX_DOUBAO_EXECUTION=1 启用。",
+    };
+  if (code === "doubao_image_disabled")
+    return {
+      action: "check_doubao_image_isolation",
+      message:
+        "豆包 CLI 识图批处理默认关闭（待单独验证受限只读方案）。确认隔离条件后设置 CORTEX_DOUBAO_IMAGE=1 启用。",
+    };
+  if (code === "doubao_native_tool_blocked")
+    return {
+      action: "inspect_security_abort",
+      message:
+        "检测到豆包 CLI 尝试执行或请求未授权本机工具，已同步中止本轮且未自动切换其他渠道。",
+    };
+  if (code === "doubao_image_unseen")
+    return {
+      action: "retry_image_input",
+      message:
+        "豆包 CLI 无法读取或识别所提供的图片（返回 UNSEEN），请检查图片格式与模型能力。",
+    };
   if (
     code === "upstream_timeout" ||
     ["codex_disconnected", "trae_disconnected", "doubao_disconnected"].includes(code)

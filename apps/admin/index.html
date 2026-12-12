@@ -2735,7 +2735,7 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
         return [
           ...new Set(
             (m?.reasoningEfforts || [])
-              .map((e) => e.reasoningEffort)
+              .map((e) => (typeof e === "string" ? e : e?.reasoningEffort))
               .filter(Boolean),
           ),
         ];
@@ -2815,7 +2815,9 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
               (backend === "workbuddy-client" &&
               items.some((m) => m.catalogSource === "desktop_export")
                 ? "（桌面目录；WorkBuddy 已打开，后台模型服务尚未就绪）"
-                : "")
+                : backend === "doubao-client"
+                  ? "（开发期默认关闭真实执行与识图，需确认本机工具隔离后启用）"
+                  : "")
             : catalogPromise
               ? "读取中…"
               : "";

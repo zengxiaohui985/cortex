@@ -181,7 +181,6 @@ const FAILOVER_CODES = new Set([
   "doubao_unavailable",
   "doubao_login_required",
   "doubao_catalog_unavailable",
-  "doubao_disconnected",
   "qoder_unavailable",
   "qoder_login_required",
   "qoder_catalog_unavailable",
@@ -215,8 +214,6 @@ const PER_REQUEST_FAILOVER_CODES = new Set([
   "minimax_native_tool_blocked",
   "lobsterai_stream_error",
   "lobsterai_rejected",
-  "doubao_turn_failed",
-  "doubao_native_tool_blocked",
 ]);
 
 const TELEMETRY_WINDOW_MS = 15 * 60_000;
@@ -246,9 +243,19 @@ function boundByReset(
   return Math.min(defaultMs, Math.max(MIN_RETRY_AFTER_MS, untilReset));
 }
 
+const DOUBAO_NO_FAILOVER_CODES = new Set([
+  "doubao_disconnected",
+  "doubao_turn_failed",
+  "doubao_native_tool_blocked",
+  "doubao_image_unseen",
+  "doubao_execution_disabled",
+  "doubao_image_disabled",
+]);
+
 export function isFailoverEligibleError(
   error: unknown,
   options: {
+    adapter?: string;
     consecutiveFailures?: number;
     resetsAtMs?: number | null;
     now?: number;
@@ -261,6 +268,23 @@ export function isFailoverEligibleError(
 } {
   if (!(error instanceof BackendError)) {
     return { eligible: false, cooldownMs: 0, reason: "" };
+  }
+  // Security aborts, post-submission disconnects/timeouts, and format errors on Doubao
+  // must never silently failover to another channel.
+  if (
+    DOUBAO_NO_FAILOVER_CODES.has(error.code) ||
+    error.reason === "doubao_rpc_timeout" ||
+    error.reason === "doubao_image_timeout" ||
+    (options.adapter === "doubao-client" &&
+      (error.code === "upstream_timeout" ||
+        error.code === "invalid_tool_response" ||
+        error.code === "invalid_upstream_response"))
+  ) {
+    return {
+      eligible: false,
+      cooldownMs: 0,
+      reason: error.reason || error.code,
+    };
   }
   const now = options.now ?? Date.now();
 
@@ -563,6 +587,7 @@ export class RoutingPool {
   ) {
     const now = this.now();
     return isFailoverEligibleError(error, {
+      adapter,
       consecutiveFailures: this.getConsecutiveFailures(adapter, model),
       resetsAtMs: readEarliestResetMs(quota, now),
       now,

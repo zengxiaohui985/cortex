@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { chmod, mkdtemp, open, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join, resolve as resolvePath } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { resolveCliSpawn } from "../core/platform.ts";
 import { resourceLimits } from "../core/resource-limits.ts";
@@ -36,6 +36,7 @@ type PendingRpc = {
 const MAX_STDERR_BYTES = 16384;
 const MAX_FRAME_BYTES = 4 * 1024 * 1024;
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
+const MAX_IMAGE_DIMENSION = 16384;
 
 function defaultSpawn(
   command: string,
@@ -52,9 +53,9 @@ function defaultSpawn(
 
 function detectImageSignature(
   buf: Buffer,
-): { mimeType: string; ext: string } | null {
+): { mimeType: string; ext: string; width?: number; height?: number } | null {
   if (buf.length < 12) return null;
-  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  // PNG: 89 50 4E 47 0D 0A 1A 0A (IHDR width/height at offset 16..24)
   if (
     buf[0] === 0x89 &&
     buf[1] === 0x50 &&
@@ -65,11 +66,39 @@ function detectImageSignature(
     buf[6] === 0x1a &&
     buf[7] === 0x0a
   ) {
-    return { mimeType: "image/png", ext: "png" };
+    const width = buf.length >= 24 ? buf.readUInt32BE(16) : undefined;
+    const height = buf.length >= 24 ? buf.readUInt32BE(20) : undefined;
+    return { mimeType: "image/png", ext: "png", width, height };
   }
   // JPEG: FF D8 FF
   if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
-    return { mimeType: "image/jpeg", ext: "jpg" };
+    let width: number | undefined;
+    let height: number | undefined;
+    let offset = 2;
+    while (offset + 4 <= buf.length) {
+      if (buf[offset] !== 0xff) break;
+      const marker = buf[offset + 1];
+      offset += 2;
+      if (marker === 0xd9 || marker === 0xda) break;
+      if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue;
+      if (offset + 2 > buf.length) break;
+      const segLen = buf.readUInt16BE(offset);
+      if (segLen < 2 || offset + segLen > buf.length) break;
+      if (
+        (marker >= 0xc0 && marker <= 0xc3) ||
+        (marker >= 0xc5 && marker <= 0xc7) ||
+        (marker >= 0xc9 && marker <= 0xcb) ||
+        (marker >= 0xcd && marker <= 0xcf)
+      ) {
+        if (offset + 7 <= buf.length) {
+          height = buf.readUInt16BE(offset + 3);
+          width = buf.readUInt16BE(offset + 5);
+        }
+        break;
+      }
+      offset += segLen;
+    }
+    return { mimeType: "image/jpeg", ext: "jpg", width, height };
   }
   // WEBP: RIFF....WEBP
   if (
@@ -81,7 +110,9 @@ function detectImageSignature(
   // GIF: GIF87a / GIF89a
   const gif = buf.subarray(0, 6).toString("ascii");
   if (gif === "GIF87a" || gif === "GIF89a") {
-    return { mimeType: "image/gif", ext: "gif" };
+    const width = buf.length >= 10 ? buf.readUInt16LE(6) : undefined;
+    const height = buf.length >= 10 ? buf.readUInt16LE(8) : undefined;
+    return { mimeType: "image/gif", ext: "gif", width, height };
   }
   return null;
 }
@@ -105,12 +136,21 @@ export function validateAndDecodeImage(input: {
       "doubao_image_invalid",
     );
   }
-  const raw = input.base64.trim();
-  if (/^(?:https?:|file:|\/|[a-zA-Z]:\\)/i.test(raw)) {
+  const raw = input.base64.trim().replace(/\s+/g, "");
+  // Reject URL schemes, UNC paths, and Windows drive paths.
+  // Do NOT reject a leading '/' because valid JPEG base64 begins with '/9j/'.
+  if (/^(?:https?:|file:|data:|\/\/|[a-zA-Z]:\\)/i.test(raw)) {
     throw new BackendError(
       "unsupported_image",
       "图片字段不允许使用 URL 或本地文件路径。",
       "doubao_image_path_rejected",
+    );
+  }
+  if (!/^[A-Za-z0-9+/=]+$/.test(raw)) {
+    throw new BackendError(
+      "unsupported_image",
+      "图片字段包含非法 Base64 字符（不允许传入文件路径或非标准编码）。",
+      "doubao_image_invalid",
     );
   }
   const buffer = Buffer.from(raw, "base64");
@@ -129,8 +169,23 @@ export function validateAndDecodeImage(input: {
       "doubao_image_signature_invalid",
     );
   }
+  if (
+    (detected.width !== undefined &&
+      (detected.width <= 0 || detected.width > MAX_IMAGE_DIMENSION)) ||
+    (detected.height !== undefined &&
+      (detected.height <= 0 || detected.height > MAX_IMAGE_DIMENSION))
+  ) {
+    throw new BackendError(
+      "unsupported_image",
+      "图片尺寸超出本机安全限制。",
+      "doubao_image_dimensions_invalid",
+    );
+  }
   if (typeof input.mimeType === "string" && input.mimeType.trim()) {
-    const declared = input.mimeType.trim().toLowerCase().replace("image/jpg", "image/jpeg");
+    const declared = input.mimeType
+      .trim()
+      .toLowerCase()
+      .replace("image/jpg", "image/jpeg");
     if (declared !== detected.mimeType) {
       throw new BackendError(
         "unsupported_image",
@@ -142,11 +197,35 @@ export function validateAndDecodeImage(input: {
   return { buffer, mimeType: detected.mimeType, ext: detected.ext };
 }
 
+function abortReasonToError(signal: AbortSignal, fallbackMessage: string): Error {
+  return signal.reason instanceof BackendError
+    ? signal.reason
+    : new BackendError("request_cancelled", fallbackMessage);
+}
+
+function isAllowedBatchReadPath(
+  rawPath: unknown,
+  workDir: string,
+  allowedFileNames: Set<string>,
+): boolean {
+  if (typeof rawPath !== "string" || !rawPath.trim()) return false;
+  const trimmed = rawPath.trim();
+  if (allowedFileNames.has(trimmed)) return true;
+  const resolvedWork = resolvePath(workDir);
+  const resolvedTarget = resolvePath(workDir, trimmed);
+  const base = basename(resolvedTarget);
+  return (
+    allowedFileNames.has(base) &&
+    resolvedTarget === resolvePath(resolvedWork, base)
+  );
+}
+
 export class DoubaoAcpSession {
   readonly model: string;
   readonly effort: string | undefined;
   private proc: ChildProcess;
   private cwd: string;
+  private killGraceMs: number;
   private sessionId = "";
   private nextId = 1;
   private pending = new Map<number, PendingRpc>();
@@ -154,14 +233,18 @@ export class DoubaoAcpSession {
   private lineBuf = "";
   private stderrBuf = "";
   private _closed = false;
+  private _exited = false;
+  private _cleanupPending = false;
+  private closePromise: Promise<void> | null = null;
   private exited: Promise<void>;
   private activeTurn: {
+    aborted: boolean;
     content: string;
     reasoning: string;
     contentBytes: number;
     reasoningBytes: number;
     hooks: DoubaoAcpHooks;
-    onSecurityViolation: (err: BackendError) => void;
+    onAbortTurn: (err: Error, sendCancel?: boolean) => void;
     firstBodyEmitted: boolean;
     firstSummaryEmitted: boolean;
   } | null = null;
@@ -172,38 +255,53 @@ export class DoubaoAcpSession {
     cwd: string,
     model: string,
     effort: string | undefined,
+    killGraceMs = 1500,
   ) {
     this.proc = proc;
     this.cwd = cwd;
     this.model = model;
     this.effort = effort;
+    this.killGraceMs = killGraceMs;
 
     this.exited = new Promise((resolve) => {
       const done = () => {
+        if (this._exited) return;
+        this._exited = true;
         this._closed = true;
-        this.rejectAll(
-          new BackendError(
-            "doubao_disconnected",
-            "豆包 CLI 进程已退出，本轮未自动重发。",
-            "doubao_process_exit",
-          ),
+        const disconnectErr = new BackendError(
+          "doubao_disconnected",
+          "豆包 CLI 进程已退出，本轮未自动重发。",
+          "doubao_process_exit",
         );
+        if (this.activeTurn && !this.activeTurn.aborted) {
+          this.activeTurn.onAbortTurn(disconnectErr, false);
+        }
+        this.rejectAll(disconnectErr);
         resolve();
       };
       proc.once("exit", done);
       proc.once("error", done);
     });
 
+    // Guard stdin against uncaught async EPIPE / write errors.
+    proc.stdin?.on("error", () => {});
+
     proc.stdout?.on("data", (chunk: Buffer) => this.onStdoutChunk(chunk));
     proc.stderr?.on("data", (chunk: Buffer) => {
       if (this.stderrBuf.length < MAX_STDERR_BYTES) {
-        this.stderrBuf += chunk.toString("utf8").slice(0, MAX_STDERR_BYTES - this.stderrBuf.length);
+        this.stderrBuf += chunk
+          .toString("utf8")
+          .slice(0, MAX_STDERR_BYTES - this.stderrBuf.length);
       }
     });
   }
 
   get closed(): boolean {
     return this._closed;
+  }
+
+  get cleanupPending(): boolean {
+    return this._cleanupPending;
   }
 
   static async open(options: {
@@ -214,29 +312,74 @@ export class DoubaoAcpSession {
     spawnFn?: DoubaoSpawnFn;
     clientVersion?: string;
     onStage?: (stage: string) => void;
+    signal?: AbortSignal;
+    killGraceMs?: number;
   }): Promise<DoubaoAcpSession> {
+    options.signal?.throwIfAborted();
     const cwd = await mkdtemp(join(tmpdir(), "cortex-doubao-acp-"));
     if (process.platform !== "win32") {
       await chmod(cwd, 0o700).catch(() => {});
     }
+    if (options.signal?.aborted) {
+      await rm(cwd, { recursive: true, force: true }).catch(() => {});
+      throw abortReasonToError(options.signal, "请求已取消。");
+    }
+
     const env = buildDoubaoEnv(options.env);
     const resolved = resolveCliSpawn(
       options.binary,
       ["acp", "serve", "-C", cwd, "--permission-mode", "plan"],
       { env },
     );
-    const proc = (options.spawnFn ?? defaultSpawn)(
-      resolved.command,
-      resolved.args,
-      { cwd, env, windowsHide: true },
-    );
-    const session = new DoubaoAcpSession(proc, cwd, options.model, options.effort);
+
+    if (options.signal?.aborted) {
+      await rm(cwd, { recursive: true, force: true }).catch(() => {});
+      throw abortReasonToError(options.signal, "请求已取消。");
+    }
+
+    let proc: ChildProcess;
     try {
-      await session.handshake(options.clientVersion ?? "0.5.12", options.onStage);
+      proc = (options.spawnFn ?? defaultSpawn)(
+        resolved.command,
+        resolved.args,
+        { cwd, env, windowsHide: true },
+      );
+    } catch (err) {
+      await rm(cwd, { recursive: true, force: true }).catch(() => {});
+      throw err;
+    }
+
+    const session = new DoubaoAcpSession(
+      proc,
+      cwd,
+      options.model,
+      options.effort,
+      options.killGraceMs,
+    );
+    const onAbortHandshake = () => {
+      const err = abortReasonToError(options.signal!, "豆包 CLI 握手已取消。");
+      session.rejectAll(err);
+      void session.close();
+    };
+    options.signal?.addEventListener("abort", onAbortHandshake, { once: true });
+    if (options.signal?.aborted) {
+      options.signal.removeEventListener("abort", onAbortHandshake);
+      await session.close();
+      throw abortReasonToError(options.signal, "豆包 CLI 握手已取消。");
+    }
+
+    try {
+      await session.handshake(
+        options.clientVersion ?? "0.5.12",
+        options.onStage,
+        options.signal,
+      );
       return session;
     } catch (err) {
       await session.close();
       throw err;
+    } finally {
+      options.signal?.removeEventListener("abort", onAbortHandshake);
     }
   }
 
@@ -246,6 +389,14 @@ export class DoubaoAcpSession {
       p.reject(err);
     }
     this.pending.clear();
+  }
+
+  private failFatal(err: Error, sendCancel = false) {
+    if (this.activeTurn && !this.activeTurn.aborted) {
+      this.activeTurn.onAbortTurn(err, sendCancel);
+    }
+    this.rejectAll(err);
+    void this.close();
   }
 
   private writeFrame(frame: Record<string, any>) {
@@ -259,7 +410,15 @@ export class DoubaoAcpSession {
     this.proc.stdin.write(JSON.stringify(frame) + "\n");
   }
 
-  private request(method: string, params: any, timeoutMs = 20000): Promise<any> {
+  private request(
+    method: string,
+    params: any,
+    timeoutMs = 20000,
+    signal?: AbortSignal,
+  ): Promise<any> {
+    if (signal?.aborted) {
+      return Promise.reject(abortReasonToError(signal, "请求已取消。"));
+    }
     if (this._closed) {
       return Promise.reject(
         new BackendError(
@@ -284,6 +443,9 @@ export class DoubaoAcpSession {
       timer.unref?.();
       this.pending.set(id, { resolve, reject, timer });
       try {
+        if (signal?.aborted) {
+          throw abortReasonToError(signal, "请求已取消。");
+        }
         this.writeFrame({ jsonrpc: "2.0", id, method, params });
       } catch (err: any) {
         clearTimeout(timer);
@@ -302,23 +464,30 @@ export class DoubaoAcpSession {
   }
 
   private onStdoutChunk(chunk: Buffer) {
-    this.lineBuf += this.decoder.write(chunk);
-    if (Buffer.byteLength(this.lineBuf) > MAX_FRAME_BYTES) {
-      const err = new BackendError(
-        "upstream_too_large",
-        "豆包 CLI 返回单帧超过本机内存保护上限。",
-        "doubao_frame_too_large",
-      );
-      this.rejectAll(err);
-      void this.close();
-      return;
-    }
-    let idx: number;
-    while ((idx = this.lineBuf.indexOf("\n")) >= 0) {
-      const rawLine = this.lineBuf.slice(0, idx).replace(/\r$/, "").trim();
-      this.lineBuf = this.lineBuf.slice(idx + 1);
-      if (!rawLine) continue;
-      this.handleLine(rawLine);
+    if (this._closed) return;
+    try {
+      this.lineBuf += this.decoder.write(chunk);
+      if (Buffer.byteLength(this.lineBuf) > MAX_FRAME_BYTES) {
+        const err = new BackendError(
+          "upstream_too_large",
+          "豆包 CLI 返回单帧超过本机内存保护上限。",
+          "doubao_frame_too_large",
+        );
+        this.failFatal(err, false);
+        return;
+      }
+      let idx: number;
+      while ((idx = this.lineBuf.indexOf("\n")) >= 0) {
+        if (this._closed) break;
+        const rawLine = this.lineBuf.slice(0, idx).replace(/\r$/, "").trim();
+        this.lineBuf = this.lineBuf.slice(idx + 1);
+        if (!rawLine) continue;
+        this.handleLine(rawLine);
+      }
+    } catch (err: any) {
+      // Never let callback or parser exceptions escape stdout event handler.
+      const fatal = err instanceof Error ? err : new Error(String(err));
+      this.failFatal(fatal, true);
     }
   }
 
@@ -327,13 +496,12 @@ export class DoubaoAcpSession {
     try {
       msg = JSON.parse(rawLine);
     } catch {
-      // Malformed frame: reject active RPCs cleanly instead of hanging.
       const err = new BackendError(
         "invalid_upstream_response",
         "豆包 CLI 返回了无法解析的协议帧。",
         "doubao_invalid_frame",
       );
-      this.rejectAll(err);
+      this.failFatal(err, false);
       return;
     }
     if (!msg || typeof msg !== "object") return;
@@ -394,10 +562,20 @@ export class DoubaoAcpSession {
       } catch {
         // Ignore if transport already closed.
       }
+      if (this.activeTurn && !this.activeTurn.aborted) {
+        this.activeTurn.onAbortTurn(
+          new BackendError(
+            "doubao_native_tool_blocked",
+            "检测到豆包 CLI 请求本机工具权限，已拒绝并同步中止本轮。",
+            "doubao_native_tool_blocked",
+          ),
+          true,
+        );
+      }
       return;
     }
 
-    // Reject fs/*, terminal/*, or any other reverse tool RPC with -32601.
+    // Reject fs/*, terminal/*, or any other reverse tool RPC with -32601 and abort active turn.
     try {
       this.writeFrame({
         jsonrpc: "2.0",
@@ -406,6 +584,16 @@ export class DoubaoAcpSession {
       });
     } catch {
       // Ignore if transport already closed.
+    }
+    if (this.activeTurn && !this.activeTurn.aborted) {
+      this.activeTurn.onAbortTurn(
+        new BackendError(
+          "doubao_native_tool_blocked",
+          `检测到豆包 CLI 发起未授权反向调用（${method}），已拒绝并同步中止本轮。`,
+          "doubao_native_tool_blocked",
+        ),
+        true,
+      );
     }
   }
 
@@ -425,33 +613,36 @@ export class DoubaoAcpSession {
     }
 
     const turn = this.activeTurn;
-    if (!turn) return;
+    if (!turn || turn.aborted) return;
 
     const update = params.update;
     if (!update || typeof update !== "object") return;
     const kind = update.sessionUpdate;
 
     if (kind === "tool_call" || kind === "tool_call_update") {
-      turn.onSecurityViolation(
+      turn.onAbortTurn(
         new BackendError(
           "doubao_native_tool_blocked",
           "检测到豆包 CLI 尝试执行未授权本地工具，已中止本轮。",
           "doubao_native_tool_blocked",
         ),
+        true,
       );
       return;
     }
 
     if (kind === "agent_message_chunk") {
-      const text = update.content?.type === "text" ? update.content?.text : undefined;
+      const text =
+        update.content?.type === "text" ? update.content?.text : undefined;
       if (typeof text === "string" && text) {
         turn.contentBytes += Buffer.byteLength(text);
         if (turn.contentBytes > resourceLimits.outputBytes) {
-          turn.onSecurityViolation(
+          turn.onAbortTurn(
             new BackendError(
               "upstream_too_large",
               "豆包 CLI 输出超过本机内存保护上限。",
             ),
+            true,
           );
           return;
         }
@@ -466,15 +657,17 @@ export class DoubaoAcpSession {
     }
 
     if (kind === "agent_thought_chunk") {
-      const text = update.content?.type === "text" ? update.content?.text : undefined;
+      const text =
+        update.content?.type === "text" ? update.content?.text : undefined;
       if (typeof text === "string" && text) {
         turn.reasoningBytes += Buffer.byteLength(text);
         if (turn.reasoningBytes > resourceLimits.summaryBytes) {
-          turn.onSecurityViolation(
+          turn.onAbortTurn(
             new BackendError(
               "upstream_too_large",
               "豆包 CLI 思考摘要超过本机内存保护上限。",
             ),
+            true,
           );
           return;
         }
@@ -493,15 +686,21 @@ export class DoubaoAcpSession {
   private async handshake(
     clientVersion: string,
     onStage?: (stage: string) => void,
+    signal?: AbortSignal,
   ) {
-    const initRes = await this.request("initialize", {
-      protocolVersion: 1,
-      clientInfo: { name: "cortex", version: clientVersion },
-      clientCapabilities: {
-        fs: { readTextFile: false, writeTextFile: false },
-        terminal: false,
+    const initRes = await this.request(
+      "initialize",
+      {
+        protocolVersion: 1,
+        clientInfo: { name: "cortex", version: clientVersion },
+        clientCapabilities: {
+          fs: { readTextFile: false, writeTextFile: false },
+          terminal: false,
+        },
       },
-    });
+      20000,
+      signal,
+    );
     if (!initRes || initRes.protocolVersion !== 1) {
       throw new BackendError(
         "doubao_unavailable",
@@ -511,10 +710,15 @@ export class DoubaoAcpSession {
     }
     onStage?.("client_ready_ms");
 
-    const newRes = await this.request("session/new", {
-      cwd: this.cwd,
-      mcpServers: [],
-    });
+    const newRes = await this.request(
+      "session/new",
+      {
+        cwd: this.cwd,
+        mcpServers: [],
+      },
+      20000,
+      signal,
+    );
     const sessionId =
       typeof newRes?.sessionId === "string" ? newRes.sessionId.trim() : "";
     if (!sessionId) {
@@ -526,7 +730,9 @@ export class DoubaoAcpSession {
     }
     this.sessionId = sessionId;
 
-    const availableModels: any[] = Array.isArray(newRes?.models?.availableModels)
+    const availableModels: any[] = Array.isArray(
+      newRes?.models?.availableModels,
+    )
       ? newRes.models.availableModels
       : [];
     if (
@@ -540,21 +746,36 @@ export class DoubaoAcpSession {
       );
     }
 
-    await this.request("session/set_mode", {
-      sessionId: this.sessionId,
-      modeId: "plan",
-    });
+    await this.request(
+      "session/set_mode",
+      {
+        sessionId: this.sessionId,
+        modeId: "plan",
+      },
+      20000,
+      signal,
+    );
 
-    await this.request("session/set_model", {
-      sessionId: this.sessionId,
-      modelId: this.model,
-    });
+    await this.request(
+      "session/set_model",
+      {
+        sessionId: this.sessionId,
+        modelId: this.model,
+      },
+      20000,
+      signal,
+    );
 
-    const modelOptRes = await this.request("session/set_config_option", {
-      sessionId: this.sessionId,
-      configId: "model",
-      value: this.model,
-    });
+    const modelOptRes = await this.request(
+      "session/set_config_option",
+      {
+        sessionId: this.sessionId,
+        configId: "model",
+        value: this.model,
+      },
+      20000,
+      signal,
+    );
     const modelOpts: any[] = Array.isArray(modelOptRes?.configOptions)
       ? modelOptRes.configOptions
       : [];
@@ -580,15 +801,22 @@ export class DoubaoAcpSession {
           "catalog_effort_unsupported",
         );
       }
-      const effortRes = await this.request("session/set_config_option", {
-        sessionId: this.sessionId,
-        configId: "effort",
-        value: this.effort,
-      });
+      const effortRes = await this.request(
+        "session/set_config_option",
+        {
+          sessionId: this.sessionId,
+          configId: "effort",
+          value: this.effort,
+        },
+        20000,
+        signal,
+      );
       const updatedOpts: any[] = Array.isArray(effortRes?.configOptions)
         ? effortRes.configOptions
         : [];
-      const confirmedEffort = updatedOpts.find((o) => o?.id === "effort")?.currentValue;
+      const confirmedEffort = updatedOpts.find(
+        (o) => o?.id === "effort",
+      )?.currentValue;
       if (String(confirmedEffort ?? "") !== this.effort) {
         throw new BackendError(
           "unsupported_parameter",
@@ -621,29 +849,40 @@ export class DoubaoAcpSession {
       violationReject = rej;
     });
 
-    this.activeTurn = {
+    const turn = {
+      aborted: false,
       content: "",
       reasoning: "",
       contentBytes: 0,
       reasoningBytes: 0,
       hooks,
-      onSecurityViolation: (err) => {
-        this.notify("session/cancel", { sessionId: this.sessionId });
+      onAbortTurn: (err: Error, sendCancel = true) => {
+        if (turn.aborted) return;
+        // Synchronously seal the turn BEFORE sending cancel so zero late or
+        // same-chunk frames can leak to onDelta / onReasoning.
+        turn.aborted = true;
+        if (sendCancel) {
+          this.notify("session/cancel", { sessionId: this.sessionId });
+        }
         violationReject?.(err);
       },
       firstBodyEmitted: false,
       firstSummaryEmitted: false,
     };
+    this.activeTurn = turn;
 
     const onAbort = () => {
-      this.notify("session/cancel", { sessionId: this.sessionId });
-      violationReject?.(
-        signal?.reason instanceof Error
-          ? signal.reason
-          : new BackendError("request_cancelled", "请求已取消。"),
+      turn.onAbortTurn(
+        abortReasonToError(signal!, "请求已取消。"),
+        true,
       );
     };
     signal?.addEventListener("abort", onAbort, { once: true });
+    if (signal?.aborted) {
+      signal.removeEventListener("abort", onAbort);
+      this.activeTurn = null;
+      throw abortReasonToError(signal, "请求已取消。");
+    }
 
     try {
       const rpcPromise = this.request(
@@ -653,11 +892,15 @@ export class DoubaoAcpSession {
           prompt: [{ type: "text", text }],
         },
         timeoutMs,
+        signal,
       );
+      // Avoid unhandled rejection if violationPromise wins the race first.
+      rpcPromise.catch(() => {});
+
       const res = await Promise.race([rpcPromise, violationPromise]);
       const stopReason = String(res?.stopReason ?? "");
-      const content = this.activeTurn.content;
-      const reasoning = this.activeTurn.reasoning;
+      const content = turn.content;
+      const reasoning = turn.reasoning;
 
       if (stopReason === "cancelled") {
         throw new BackendError(
@@ -684,40 +927,66 @@ export class DoubaoAcpSession {
       return { content, reasoning, stopReason };
     } finally {
       signal?.removeEventListener("abort", onAbort);
-      this.activeTurn = null;
+      if (this.activeTurn === turn) {
+        this.activeTurn = null;
+      }
     }
   }
 
-  async close(): Promise<void> {
-    if (!this._closed) {
+  close(): Promise<void> {
+    if (this.closePromise) return this.closePromise;
+    this.closePromise = (async () => {
       this._closed = true;
       try {
         this.proc.stdin?.end();
       } catch {
         // Ignore
       }
-      try {
-        if (!this.proc.killed && this.proc.exitCode === null) {
-          this.proc.kill("SIGTERM");
-        }
-      } catch {
-        // Ignore
-      }
-      const killTimer = setTimeout(() => {
+      if (!this._exited && this.proc.exitCode === null) {
         try {
-          if (this.proc.exitCode === null) this.proc.kill("SIGKILL");
+          if (!this.proc.killed) {
+            this.proc.kill("SIGTERM");
+          }
         } catch {
           // Ignore
         }
-      }, 3000);
-      killTimer.unref?.();
-      await Promise.race([
-        this.exited,
-        new Promise<void>((r) => setTimeout(r, 3500)),
-      ]);
-      clearTimeout(killTimer);
-    }
-    await rm(this.cwd, { recursive: true, force: true }).catch(() => {});
+        const graceMs = Math.max(20, this.killGraceMs);
+        const killTimer = setTimeout(() => {
+          try {
+            if (!this._exited && this.proc.exitCode === null) {
+              this.proc.kill("SIGKILL");
+            }
+          } catch {
+            // Ignore
+          }
+        }, graceMs);
+        killTimer.unref?.();
+
+        const postKillMs = Math.min(1000, Math.max(50, graceMs * 2));
+        let waitTimer: ReturnType<typeof setTimeout> | undefined;
+        await Promise.race([
+          this.exited,
+          new Promise<void>((r) => {
+            waitTimer = setTimeout(r, graceMs + postKillMs);
+          }),
+        ]);
+        clearTimeout(killTimer);
+        if (waitTimer) clearTimeout(waitTimer);
+      }
+
+      if (this._exited || this.proc.exitCode !== null) {
+        await rm(this.cwd, { recursive: true, force: true }).catch(() => {});
+        this._cleanupPending = false;
+      } else {
+        // Never remove cwd while the child process is still alive; defer cleanup until exit.
+        this._cleanupPending = true;
+        void this.exited.then(async () => {
+          await rm(this.cwd, { recursive: true, force: true }).catch(() => {});
+          this._cleanupPending = false;
+        });
+      }
+    })();
+    return this.closePromise;
   }
 }
 
@@ -731,6 +1000,7 @@ export async function runDoubaoImageBatch(options: {
   env?: NodeJS.ProcessEnv;
   spawnFn?: DoubaoSpawnFn;
   timeoutMs?: number;
+  killGraceMs?: number;
 }): Promise<{ content: string; reasoning: string; usage: null }> {
   options.signal?.throwIfAborted();
   if (!Array.isArray(options.images) || options.images.length === 0) {
@@ -738,15 +1008,22 @@ export async function runDoubaoImageBatch(options: {
   }
 
   const decoded = options.images.map(validateAndDecodeImage);
+  options.signal?.throwIfAborted();
+
   const workDir = await mkdtemp(join(tmpdir(), "cortex-doubao-img-"));
   if (process.platform !== "win32") {
     await chmod(workDir, 0o700).catch(() => {});
   }
 
   let proc: ChildProcess | undefined;
+  let procExited = false;
+  let procExitPromise: Promise<void> | undefined;
+
   try {
+    options.signal?.throwIfAborted();
     const fileNames: string[] = [];
     for (let i = 0; i < decoded.length; i++) {
+      options.signal?.throwIfAborted();
       const fileName = `input-${i + 1}.${decoded[i].ext}`;
       const filePath = join(workDir, fileName);
       const fh = await open(filePath, "wx", 0o600);
@@ -757,7 +1034,10 @@ export async function runDoubaoImageBatch(options: {
       }
       fileNames.push(fileName);
     }
+    // Re-check abort after async image preparation and immediately before spawn.
+    options.signal?.throwIfAborted();
 
+    const allowedFiles = new Set(fileNames);
     const fileList = fileNames.join(", ");
     const fullPrompt =
       `只用 Read 读取当前工作目录中的图片文件（${fileList}）并结合用户请求作答。禁止执行任何命令、禁止访问其他文件或目录、禁止联网搜索。如无法读取图片请只回复 UNSEEN。\n\n` +
@@ -781,10 +1061,33 @@ export async function runDoubaoImageBatch(options: {
       { env },
     );
 
+    // Final abort check immediately prior to spawning CLI.
+    options.signal?.throwIfAborted();
+
     proc = (options.spawnFn ?? defaultSpawn)(resolved.command, resolved.args, {
       cwd: workDir,
       env,
       windowsHide: true,
+    });
+    procExitPromise = new Promise<void>((resolve) => {
+      const done = () => {
+        if (procExited) return;
+        procExited = true;
+        resolve();
+      };
+      proc!.once("exit", done);
+      proc!.once("error", done);
+    });
+
+    // Guard stdin against async EPIPE and continuously drain stderr.
+    proc.stdin?.on("error", () => {});
+    let stderrBuf = "";
+    proc.stderr?.on("data", (chunk: Buffer) => {
+      if (stderrBuf.length < MAX_STDERR_BYTES) {
+        stderrBuf += chunk
+          .toString("utf8")
+          .slice(0, MAX_STDERR_BYTES - stderrBuf.length);
+      }
     });
 
     const timeoutMs = options.timeoutMs ?? 180_000;
@@ -810,7 +1113,9 @@ export async function runDoubaoImageBatch(options: {
         clearTimeout(timer);
         options.signal?.removeEventListener("abort", onAbort);
         try {
-          if (proc && proc.exitCode === null) proc.kill("SIGTERM");
+          if (proc && !procExited && proc.exitCode === null) {
+            proc.kill("SIGTERM");
+          }
         } catch {
           // Ignore
         }
@@ -818,11 +1123,7 @@ export async function runDoubaoImageBatch(options: {
       };
 
       const onAbort = () => {
-        finishErr(
-          options.signal?.reason instanceof Error
-            ? options.signal.reason
-            : new BackendError("request_cancelled", "识图请求已取消。"),
-        );
+        finishErr(abortReasonToError(options.signal!, "识图请求已取消。"));
       };
       options.signal?.addEventListener("abort", onAbort, { once: true });
 
@@ -837,17 +1138,63 @@ export async function runDoubaoImageBatch(options: {
       }, timeoutMs);
       timer.unref?.();
 
+      // Re-check abort immediately after registering the listener and BEFORE writing stdin.
+      if (options.signal?.aborted) {
+        onAbort();
+        return;
+      }
+
       const processLine = (rawLine: string) => {
+        if (settled) return;
         let frame: any;
         try {
           frame = JSON.parse(rawLine);
         } catch {
+          finishErr(
+            new BackendError(
+              "invalid_upstream_response",
+              "豆包 CLI 识图批处理返回了无法解析的协议帧。",
+              "doubao_invalid_frame",
+            ),
+          );
           return;
         }
         if (!frame || typeof frame !== "object") return;
 
+        // Block any unexpected tool frames in image batch mode.
+        if (
+          frame.type === "tool_use" ||
+          frame.type === "tool_call" ||
+          frame.type === "tool_call_update"
+        ) {
+          finishErr(
+            new BackendError(
+              "doubao_native_tool_blocked",
+              "检测到豆包 CLI 识图批处理尝试调用未授权本地工具，已中止本轮。",
+              "doubao_native_tool_blocked",
+            ),
+          );
+          return;
+        }
+
         if (frame.type === "stream_event") {
           const ev = frame.event;
+          if (
+            ev?.type === "content_block_start" &&
+            ev?.content_block?.type === "tool_use"
+          ) {
+            const toolName = String(ev.content_block.name ?? "");
+            if (toolName !== "Read") {
+              finishErr(
+                new BackendError(
+                  "doubao_native_tool_blocked",
+                  `检测到豆包 CLI 识图批处理尝试调用非 Read 工具（${toolName || "unknown"}），已中止本轮。`,
+                  "doubao_native_tool_blocked",
+                ),
+              );
+              return;
+            }
+          }
           if (
             ev?.type === "content_block_delta" &&
             typeof ev?.delta?.text === "string" &&
@@ -874,12 +1221,49 @@ export async function runDoubaoImageBatch(options: {
           return;
         }
 
-        if (frame.type === "assistant" && Array.isArray(frame.message?.content)) {
+        if (
+          frame.type === "assistant" &&
+          Array.isArray(frame.message?.content)
+        ) {
+          for (const block of frame.message.content) {
+            if (block?.type === "tool_use") {
+              const toolName = String(block.name ?? "");
+              const targetPath =
+                block.input?.file_path ?? block.input?.path ?? "";
+              if (
+                toolName !== "Read" ||
+                (targetPath &&
+                  !isAllowedBatchReadPath(targetPath, workDir, allowedFiles))
+              ) {
+                finishErr(
+                  new BackendError(
+                    "doubao_native_tool_blocked",
+                    `检测到豆包 CLI 识图批处理越权工具调用（${toolName || "unknown"}），已中止本轮。`,
+                    "doubao_native_tool_blocked",
+                  ),
+                );
+                return;
+              }
+            }
+          }
           const text = frame.message.content
-            .filter((b: any) => b?.type === "text" && typeof b?.text === "string")
+            .filter(
+              (b: any) => b?.type === "text" && typeof b?.text === "string",
+            )
             .map((b: any) => b.text)
             .join("");
-          if (text) snapshotContent = text;
+          if (text) {
+            if (Buffer.byteLength(text) > resourceLimits.outputBytes) {
+              finishErr(
+                new BackendError(
+                  "upstream_too_large",
+                  "豆包 CLI 识图快照超过本机内存保护上限。",
+                ),
+              );
+              return;
+            }
+            snapshotContent = text;
+          }
           return;
         }
 
@@ -892,6 +1276,18 @@ export async function runDoubaoImageBatch(options: {
             frame.result?.type === "text" &&
             typeof frame.result?.content === "string"
           ) {
+            if (
+              Buffer.byteLength(frame.result.content) >
+              resourceLimits.outputBytes
+            ) {
+              finishErr(
+                new BackendError(
+                  "upstream_too_large",
+                  "豆包 CLI 识图终态结果超过本机内存保护上限。",
+                ),
+              );
+              return;
+            }
             sawSuccessResult = true;
             resultContent = frame.result.content;
           }
@@ -899,12 +1295,28 @@ export async function runDoubaoImageBatch(options: {
       };
 
       proc!.stdout?.on("data", (chunk: Buffer) => {
-        lineBuf += decoder.write(chunk);
-        let idx: number;
-        while ((idx = lineBuf.indexOf("\n")) >= 0) {
-          const line = lineBuf.slice(0, idx).replace(/\r$/, "").trim();
-          lineBuf = lineBuf.slice(idx + 1);
-          if (line) processLine(line);
+        if (settled) return;
+        try {
+          lineBuf += decoder.write(chunk);
+          if (Buffer.byteLength(lineBuf) > MAX_FRAME_BYTES) {
+            finishErr(
+              new BackendError(
+                "upstream_too_large",
+                "豆包 CLI 识图单帧超过本机内存保护上限。",
+                "doubao_frame_too_large",
+              ),
+            );
+            return;
+          }
+          let idx: number;
+          while ((idx = lineBuf.indexOf("\n")) >= 0) {
+            if (settled) break;
+            const line = lineBuf.slice(0, idx).replace(/\r$/, "").trim();
+            lineBuf = lineBuf.slice(idx + 1);
+            if (line) processLine(line);
+          }
+        } catch (err: any) {
+          finishErr(err instanceof Error ? err : new Error(String(err)));
         }
       });
 
@@ -919,66 +1331,134 @@ export async function runDoubaoImageBatch(options: {
       });
 
       proc!.once("close", (code) => {
-        const tail = (lineBuf + decoder.end()).trim();
-        if (tail) processLine(tail);
         if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        options.signal?.removeEventListener("abort", onAbort);
+        try {
+          const tail = (lineBuf + decoder.end()).trim();
+          if (tail) processLine(tail);
+          if (settled) return;
 
-        if (sawErrorResult || code !== 0 || !sawSuccessResult) {
-          reject(
-            new BackendError(
-              "doubao_turn_failed",
-              "豆包 CLI 识图批处理未成功结束，未自动重发。",
-              "doubao_image_failed",
-            ),
-          );
-          return;
-        }
-
-        const finalContent =
-          streamedContent || resultContent || snapshotContent || "";
-        if (!finalContent.trim()) {
-          reject(
-            new BackendError(
-              "doubao_turn_failed",
-              "豆包 CLI 识图返回空内容。",
-              "doubao_empty_response",
-            ),
-          );
-          return;
-        }
-        // Only emit once if no streaming deltas were delivered.
-        if (!streamedContent) {
-          if (!firstBodyEmitted) {
-            options.hooks?.onStage?.("first_body_ms");
+          if (sawErrorResult || code !== 0 || !sawSuccessResult) {
+            finishErr(
+              new BackendError(
+                "doubao_turn_failed",
+                "豆包 CLI 识图批处理未成功结束，未自动重发。",
+                "doubao_image_failed",
+              ),
+            );
+            return;
           }
-          options.hooks?.onDelta?.(finalContent);
+
+          const authoritative = resultContent ?? snapshotContent ?? "";
+          let finalContent: string;
+          let missingSuffix = "";
+
+          if (streamedContent && authoritative) {
+            if (authoritative === streamedContent) {
+              finalContent = streamedContent;
+            } else if (authoritative.startsWith(streamedContent)) {
+              missingSuffix = authoritative.slice(streamedContent.length);
+              finalContent = authoritative;
+            } else {
+              finishErr(
+                new BackendError(
+                  "invalid_upstream_response",
+                  "豆包 CLI 识图流式输出与终态结果不一致，未自动重发。",
+                  "doubao_stream_mismatch",
+                ),
+              );
+              return;
+            }
+          } else {
+            finalContent = streamedContent || authoritative;
+          }
+
+          if (!finalContent.trim()) {
+            finishErr(
+              new BackendError(
+                "doubao_turn_failed",
+                "豆包 CLI 识图返回空内容。",
+                "doubao_empty_response",
+              ),
+            );
+            return;
+          }
+
+          if (/^unseen$/i.test(finalContent.trim())) {
+            finishErr(
+              new BackendError(
+                "doubao_image_unseen",
+                "豆包 CLI 无法读取或识别提供的图片（返回 UNSEEN）。",
+                "doubao_image_unseen",
+              ),
+            );
+            return;
+          }
+
+          // Emit missing suffix when result extends streamed prefix, or full body if nothing was streamed.
+          if (!streamedContent) {
+            if (!firstBodyEmitted) {
+              firstBodyEmitted = true;
+              options.hooks?.onStage?.("first_body_ms");
+            }
+            options.hooks?.onDelta?.(finalContent);
+          } else if (missingSuffix) {
+            options.hooks?.onDelta?.(missingSuffix);
+          }
+
+          settled = true;
+          clearTimeout(timer);
+          options.signal?.removeEventListener("abort", onAbort);
+          resolve({ content: finalContent, reasoning: "", usage: null });
+        } catch (err: any) {
+          finishErr(err instanceof Error ? err : new Error(String(err)));
         }
-        resolve({ content: finalContent, reasoning: "", usage: null });
       });
 
+      if (options.signal?.aborted) {
+        onAbort();
+        return;
+      }
       proc!.stdin?.end(fullPrompt, "utf8");
     });
 
     return result;
   } finally {
-    if (proc && proc.exitCode === null) {
+    if (proc && !procExited && proc.exitCode === null) {
+      const graceMs = Math.max(20, options.killGraceMs ?? 1500);
       try {
         proc.kill("SIGTERM");
       } catch {
         // Ignore
       }
-      await new Promise<void>((r) => {
-        const t = setTimeout(r, 2000);
-        t.unref?.();
-        proc!.once("exit", () => {
-          clearTimeout(t);
-          r();
-        });
-      });
+      const killTimer = setTimeout(() => {
+        try {
+          if (!procExited && proc!.exitCode === null) {
+            proc!.kill("SIGKILL");
+          }
+        } catch {
+          // Ignore
+        }
+      }, graceMs);
+      killTimer.unref?.();
+
+      const postKillMs = Math.min(1000, Math.max(50, graceMs * 2));
+      let waitTimer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        procExitPromise ?? Promise.resolve(),
+        new Promise<void>((r) => {
+          waitTimer = setTimeout(r, graceMs + postKillMs);
+        }),
+      ]);
+      clearTimeout(killTimer);
+      if (waitTimer) clearTimeout(waitTimer);
     }
-    await rm(workDir, { recursive: true, force: true }).catch(() => {});
+
+    if (!proc || procExited || proc.exitCode !== null) {
+      await rm(workDir, { recursive: true, force: true }).catch(() => {});
+    } else {
+      void procExitPromise?.then(() =>
+        rm(workDir, { recursive: true, force: true }).catch(() => {}),
+      );
+    }
   }
 }

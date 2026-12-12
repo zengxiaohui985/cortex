@@ -6,6 +6,10 @@ import { VALID_EFFORTS } from "../core/config.ts";
 import { resolveCliSpawn } from "../core/platform.ts";
 import { BackendError } from "./error.ts";
 
+export type DoubaoReasoningEffortOption = {
+  reasoningEffort: string;
+};
+
 export type DoubaoModelCatalogEntry = {
   id: string;
   name: string;
@@ -13,7 +17,7 @@ export type DoubaoModelCatalogEntry = {
   isDefault: boolean;
   isAuto: boolean;
   efforts: string[];
-  reasoningEfforts: string[];
+  reasoningEfforts: DoubaoReasoningEffortOption[];
   defaultEffort: string | null;
   inputModalities: string[];
   capabilities: {
@@ -34,6 +38,24 @@ export type DoubaoDiscoveryOptions = {
   env?: NodeJS.ProcessEnv;
   exists?: (p: string) => boolean;
 };
+
+/**
+ * Only models explicitly verified for isolated batch vision execution may
+ * advertise image capability when CORTEX_DOUBAO_IMAGE=1 is enabled.
+ */
+export const DOUBAO_VERIFIED_IMAGE_MODELS = new Set<string>(["5101"]);
+
+export function isDoubaoExecutionEnabled(
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  return env.CORTEX_DOUBAO_EXECUTION === "1";
+}
+
+export function isDoubaoImageEnabled(
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  return env.CORTEX_DOUBAO_IMAGE === "1";
+}
 
 const ALLOWED_CLI_ENV_KEYS = [
   "HOME",
@@ -170,7 +192,10 @@ function cleanString(v: unknown, max = 180): string | null {
   return s ? s.slice(0, max) : null;
 }
 
-export function parseDoubaoModelList(stdout: string): DoubaoModelCatalogEntry[] {
+export function parseDoubaoModelList(
+  stdout: string,
+  options: { imageEnabled?: boolean } = {},
+): DoubaoModelCatalogEntry[] {
   let parsed: any;
   try {
     parsed = JSON.parse(stdout.trim());
@@ -204,6 +229,7 @@ export function parseDoubaoModelList(stdout: string): DoubaoModelCatalogEntry[] 
     );
   }
 
+  const imageEnabled = options.imageEnabled ?? isDoubaoImageEnabled();
   const seen = new Set<string>();
   const out: DoubaoModelCatalogEntry[] = [];
   for (const raw of parsed.result.models) {
@@ -243,6 +269,8 @@ export function parseDoubaoModelList(stdout: string): DoubaoModelCatalogEntry[] 
         ? defaultEffortRaw
         : null;
     const isAuto = id === "9" || displayName.toLowerCase() === "auto";
+    const supportsImage =
+      imageEnabled && !isAuto && DOUBAO_VERIFIED_IMAGE_MODELS.has(id);
 
     out.push({
       id,
@@ -251,11 +279,11 @@ export function parseDoubaoModelList(stdout: string): DoubaoModelCatalogEntry[] 
       isDefault: raw.is_default === true,
       isAuto,
       efforts,
-      reasoningEfforts: efforts,
+      reasoningEfforts: efforts.map((e: string) => ({ reasoningEffort: e })),
       defaultEffort,
-      inputModalities: ["text", "image"],
+      inputModalities: supportsImage ? ["text", "image"] : ["text"],
       capabilities: {
-        images: true,
+        images: supportsImage,
         reasoning: efforts.length > 0,
         tools: false,
       },
@@ -328,12 +356,18 @@ export class DoubaoClient {
   private pendingInspect: Promise<DoubaoInspectResult> | null = null;
   private modelMap = new Map<string, DoubaoModelCatalogEntry>();
   private lastBinary: string | null = null;
+  private _generation = 0;
 
   constructor(deps: DoubaoDiscoveryOptions & { exec?: DoubaoExecFn } = {}) {
     this.deps = deps;
   }
 
+  get generation(): number {
+    return this._generation;
+  }
+
   invalidate() {
+    this._generation++;
     this.cachedInspect = null;
     this.pendingInspect = null;
     this.modelMap.clear();
@@ -399,6 +433,7 @@ export class DoubaoClient {
         });
         if (authRes.exitCode !== 0) {
           if (isLoginFailure(authRes.exitCode, authRes.stdout, authRes.stderr)) {
+            this._generation++;
             const value: DoubaoInspectResult = {
               loginRequired: true,
               models: [],
@@ -421,6 +456,7 @@ export class DoubaoClient {
       });
       if (listRes.exitCode !== 0) {
         if (isLoginFailure(listRes.exitCode, listRes.stdout, listRes.stderr)) {
+          this._generation++;
           const value: DoubaoInspectResult = {
             loginRequired: true,
             models: [],
@@ -438,9 +474,12 @@ export class DoubaoClient {
 
       let models: DoubaoModelCatalogEntry[];
       try {
-        models = parseDoubaoModelList(listRes.stdout);
+        models = parseDoubaoModelList(listRes.stdout, {
+          imageEnabled: isDoubaoImageEnabled(this.deps.env ?? process.env),
+        });
       } catch (err: any) {
         if (err?.code === "doubao_login_required") {
+          this._generation++;
           const value: DoubaoInspectResult = {
             loginRequired: true,
             models: [],

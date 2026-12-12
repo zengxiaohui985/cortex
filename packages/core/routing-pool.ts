@@ -1,3 +1,4 @@
+import type { DatabaseSync } from "node:sqlite";
 import type { RouteStage, RoutingStrategy, StickyMode } from "./config.ts";
 import type { BackendQuota } from "./quota.ts";
 import { modelLimits } from "./model-limits.ts";
@@ -443,17 +444,53 @@ export class RoutingPool {
   private maxStickySessions: number;
   private stickyTtlMs: number;
   private now: () => number;
+  private db: DatabaseSync | null;
 
   constructor(
     options: {
       maxStickySessions?: number;
       stickyTtlMs?: number;
       now?: () => number;
+      db?: DatabaseSync;
     } = {},
   ) {
     this.maxStickySessions = options.maxStickySessions ?? 256;
     this.stickyTtlMs = options.stickyTtlMs ?? DEFAULT_STICKY_TTL_MS;
     this.now = options.now ?? (() => Date.now());
+    this.db = options.db ?? null;
+    if (this.db) {
+      this.initDecisionStore(this.db);
+    }
+  }
+
+  private initDecisionStore(db: DatabaseSync) {
+    try {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS routing_decisions (
+          seq INTEGER PRIMARY KEY AUTOINCREMENT,
+          id TEXT NOT NULL UNIQUE,
+          created_at TEXT NOT NULL,
+          payload TEXT NOT NULL
+        );
+      `);
+      const rows = db
+        .prepare(
+          "SELECT payload FROM routing_decisions ORDER BY seq DESC LIMIT ?",
+        )
+        .all(MAX_RECENT_DECISIONS) as Array<{ payload: string }>;
+      const hydrated: RoutingDecisionRecord[] = [];
+      for (const row of rows) {
+        try {
+          const parsed = JSON.parse(row.payload);
+          if (parsed && typeof parsed === "object" && typeof parsed.id === "string") {
+            hydrated.push(parsed as RoutingDecisionRecord);
+          }
+        } catch {}
+      }
+      this.recentDecisions = hydrated;
+    } catch {
+      this.db = null;
+    }
   }
 
   private targetKey(adapter: string, model: string): string {
@@ -692,7 +729,7 @@ export class RoutingPool {
     if (alias) this.stickySessions.delete(sessionKey);
   }
 
-  /** Record a live routing decision in the in-memory ring buffer. */
+  /** Record a live routing decision in the ring buffer (and SQLite when attached). */
   recordDecision(
     input: Omit<RoutingDecisionRecord, "id" | "timestamp">,
   ): RoutingDecisionRecord {
@@ -704,6 +741,20 @@ export class RoutingPool {
     this.recentDecisions.unshift(rec);
     if (this.recentDecisions.length > MAX_RECENT_DECISIONS) {
       this.recentDecisions.length = MAX_RECENT_DECISIONS;
+    }
+    if (this.db) {
+      try {
+        this.db
+          .prepare(
+            "INSERT OR REPLACE INTO routing_decisions (id, created_at, payload) VALUES (?, ?, ?)",
+          )
+          .run(rec.id, rec.timestamp, JSON.stringify(rec));
+        this.db
+          .prepare(
+            "DELETE FROM routing_decisions WHERE seq NOT IN (SELECT seq FROM routing_decisions ORDER BY seq DESC LIMIT ?)",
+          )
+          .run(MAX_RECENT_DECISIONS);
+      } catch {}
     }
     return rec;
   }
@@ -729,6 +780,13 @@ export class RoutingPool {
     const rec = this.recentDecisions.find((r) => r.id === id);
     if (!rec) return;
     Object.assign(rec, patch);
+    if (this.db) {
+      try {
+        this.db
+          .prepare("UPDATE routing_decisions SET payload = ? WHERE id = ?")
+          .run(JSON.stringify(rec), rec.id);
+      } catch {}
+    }
   }
 
   getRecentDecisions(limit = MAX_RECENT_DECISIONS): RoutingDecisionRecord[] {

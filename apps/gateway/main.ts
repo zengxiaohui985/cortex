@@ -242,7 +242,7 @@ export function createGateway(
       Date.now,
       (backend) => quotas.invalidate?.(backend),
     );
-  const routingPool: RoutingPool = options.routingPool ?? new RoutingPool();
+  const routingPool: RoutingPool = options.routingPool ?? new RoutingPool({ db: store.db });
   const conversations: ConversationTracker =
     options.conversationTracker ?? new ConversationTracker();
   const projectRoot = fileURLToPath(new URL("../../", import.meta.url));

@@ -1,4 +1,5 @@
 import test from "node:test";
+import { DatabaseSync } from "node:sqlite";
 import assert from "node:assert/strict";
 import {
   BackendError,
@@ -224,6 +225,59 @@ test("RoutingPool live decision ring buffer records and updates traces", () => {
   assert.equal(recent[0].candidates[0].status, "selected");
   assert.equal(recent[0].candidates[1].status, "skipped");
   assert.ok((recent[0].candidates[1].cooldownLeftMs ?? 0) > 0);
+});
+
+test("RoutingPool persists recent decisions to SQLite across restarts and caps at 50", () => {
+  const db = new DatabaseSync(":memory:");
+  let clock = 1_700_000_000_000;
+  const pool1 = new RoutingPool({ db, now: () => (clock += 1000) });
+
+  for (let i = 1; i <= 55; i++) {
+    const rec = pool1.recordDecision({
+      alias: `alias-${i}`,
+      strategy: "smart",
+      stickyMode: "auto",
+      stickyHit: false,
+      chosen: { adapter: "qoder-client", model: "glm-5.3-flash" },
+      candidates: [
+        {
+          stageIndex: 0,
+          adapter: "qoder-client",
+          model: "glm-5.3-flash",
+          status: "selected",
+          score: 90 + (i % 5),
+        },
+      ],
+      failoverTrail: [],
+      ttftMs: null,
+      emittedReasoning: null,
+      cachedInputTokens: null,
+      outcome: "pending",
+    });
+    if (i === 55) {
+      pool1.updateDecision(rec.id, {
+        outcome: "ok",
+        ttftMs: 680,
+        cachedInputTokens: 12000,
+      });
+    }
+  }
+
+  // Simulate gateway restart by instantiating a brand new RoutingPool on the same SQLite DB
+  const pool2 = new RoutingPool({ db });
+  const restored = pool2.getRecentDecisions(50);
+  assert.equal(restored.length, 50);
+  assert.equal(restored[0].alias, "alias-55");
+  assert.equal(restored[0].outcome, "ok");
+  assert.equal(restored[0].ttftMs, 680);
+  assert.equal(restored[0].cachedInputTokens, 12000);
+  assert.equal(restored[49].alias, "alias-6");
+
+  const rowCount = db
+    .prepare("SELECT COUNT(*) AS cnt FROM routing_decisions")
+    .get() as { cnt: number };
+  assert.equal(rowCount.cnt, 50);
+  db.close();
 });
 
 test("PrivacyMaskSession uses realistic synthetic tokens and unmasks split content + reasoning SSE chunks cleanly", () => {

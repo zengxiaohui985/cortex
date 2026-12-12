@@ -217,7 +217,7 @@ export class DoubaoAdapter {
     const key = sessionKeyFromExecution(options.execution);
     const clientGeneration = this.client.generation ?? 0;
 
-    const maxAttempts = options.responseProtocol ? 2 : 1;
+    const maxAttempts = options.responseProtocol ? 3 : 1;
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       let entry: SessionEntry | undefined;
       let session: DoubaoAcpSession | undefined;
@@ -267,8 +267,8 @@ export class DoubaoAdapter {
           reusing && entry ? core.slice(entry.hashes.length) : messages;
         const note = options.responseProtocol
           ? attempt > 0
-            ? "\nCRITICAL CORRECTION: Your previous attempt was aborted because it invoked a built-in CLI tool. Built-in CLI tools (Read, Bash, Write, Edit, Glob, Grep, etc.) are strictly disabled. Emit ONLY <gateway_result_...> JSON for client tools or <gateway_text_...> plain text."
-            : "\nNote: Native/built-in CLI tools are disabled; emit external client calls only via <gateway_result_...>."
+            ? "\nCRITICAL CORRECTION: Your previous attempt was aborted because it invoked a built-in CLI tool. Built-in CLI tools (Read, Bash, Write, Edit, Glob, Grep, etc.) are strictly disabled. Wrap tool calls strictly inside <gateway_result_...>JSON</gateway_result_...> (never bare JSON), or plain text inside <gateway_text_...>...</gateway_text_...>."
+            : "\nNote: Native/built-in CLI tools are disabled; wrap client calls strictly in <gateway_result_...>JSON</gateway_result_...> (never bare JSON)."
           : "";
         const prompt = formatModelPrompt(
           turnMessages,

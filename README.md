@@ -179,6 +179,8 @@ npm run key -- inference   # 查看默认推理 API Key
 - [全量客户端与签到 Windows 适配及跨平台层](docs/windows-platform-adaptation-2026-12-10.md)
 - [模型管理「智能路由」升级与遗留预算代码清理](docs/smart-routing-2026-12-10.md)
 - [管理台 macOS 毛玻璃主题与路由决策持久化](docs/ui-macos-glass-2026-12-12.md)
+- [LobsterAI 后端接入（macOS + Windows）](docs/lobsterai-backend-2026-12-12.md)
+- [LobsterAI 可行性与接入契约](docs/lobsterai-integration-contract-2026-12-12.md)
 
 本地开发验证：
 

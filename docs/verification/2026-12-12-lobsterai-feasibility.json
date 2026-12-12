@@ -1,0 +1,709 @@
+{
+  "verifiedDate": "2026-12-12",
+  "timezone": "Asia/Shanghai",
+  "appVersion": "2026.12.11",
+  "officialExecutable": "/Applications/LobsterAI.app/Contents/MacOS/LobsterAI",
+  "observedPorts": {
+    "tokenProxy": 55324,
+    "compatProxy": 55325,
+    "mcpBridge": 55326
+  },
+  "catalog": {
+    "httpStatus": 200,
+    "code": 0,
+    "models": [
+      {
+        "modelId": "yd-fast",
+        "modelName": "快速",
+        "apiFormat": "openai",
+        "supportsImage": true,
+        "supportsThinking": true,
+        "supportsToolCalling": true,
+        "contextWindow": 400000,
+        "thinkingConfig": null,
+        "accessible": true,
+        "explicitContextCache": false
+      },
+      {
+        "modelId": "yd-ultra",
+        "modelName": "旗舰",
+        "apiFormat": "openai",
+        "supportsImage": true,
+        "supportsThinking": true,
+        "supportsToolCalling": true,
+        "contextWindow": 400000,
+        "thinkingConfig": null,
+        "accessible": true,
+        "explicitContextCache": false
+      },
+      {
+        "modelId": "deepseek-flash",
+        "modelName": "DeepSeek-V4.1-Flash",
+        "apiFormat": "openai",
+        "supportsImage": true,
+        "supportsThinking": true,
+        "supportsToolCalling": null,
+        "contextWindow": 400000,
+        "thinkingConfig": {
+          "options": [
+            {
+              "level": "off",
+              "openclawLevel": "off"
+            },
+            {
+              "level": "high",
+              "openclawLevel": "high"
+            },
+            {
+              "level": "max",
+              "openclawLevel": "xhigh"
+            }
+          ],
+          "defaultLevel": "high"
+        },
+        "accessible": true,
+        "explicitContextCache": false
+      },
+      {
+        "modelId": "deepseek-v4-pro",
+        "modelName": "DeepSeek-V4-Pro",
+        "apiFormat": "openai",
+        "supportsImage": false,
+        "supportsThinking": true,
+        "supportsToolCalling": null,
+        "contextWindow": 1000000,
+        "thinkingConfig": {
+          "options": [
+            {
+              "level": "off",
+              "openclawLevel": "off"
+            },
+            {
+              "level": "high",
+              "openclawLevel": "high"
+            },
+            {
+              "level": "max",
+              "openclawLevel": "xhigh"
+            }
+          ],
+          "defaultLevel": "high"
+        },
+        "accessible": true,
+        "explicitContextCache": false
+      },
+      {
+        "modelId": "qwen3.8-flash",
+        "modelName": "Qwen3.8-Flash",
+        "apiFormat": "openai",
+        "supportsImage": true,
+        "supportsThinking": true,
+        "supportsToolCalling": null,
+        "contextWindow": 1000000,
+        "thinkingConfig": null,
+        "accessible": true,
+        "explicitContextCache": false
+      },
+      {
+        "modelId": "glm-5.3-flashx",
+        "modelName": "GLM-5.3-FlashX",
+        "apiFormat": "openai",
+        "supportsImage": true,
+        "supportsThinking": true,
+        "supportsToolCalling": null,
+        "contextWindow": 1000000,
+        "thinkingConfig": {
+          "options": [
+            {
+              "level": "off",
+              "openclawLevel": "off"
+            },
+            {
+              "level": "high",
+              "openclawLevel": "high"
+            },
+            {
+              "level": "max",
+              "openclawLevel": "xhigh"
+            }
+          ],
+          "defaultLevel": "max"
+        },
+        "accessible": true,
+        "explicitContextCache": false
+      },
+      {
+        "modelId": "glm-5.3-flash",
+        "modelName": "GLM-5.3-Flash",
+        "apiFormat": "openai",
+        "supportsImage": true,
+        "supportsThinking": true,
+        "supportsToolCalling": null,
+        "contextWindow": 1000000,
+        "thinkingConfig": {
+          "options": [
+            {
+              "level": "off",
+              "openclawLevel": "off"
+            },
+            {
+              "level": "high",
+              "openclawLevel": "high"
+            },
+            {
+              "level": "max",
+              "openclawLevel": "xhigh"
+            }
+          ],
+          "defaultLevel": "max"
+        },
+        "accessible": true,
+        "explicitContextCache": false
+      },
+      {
+        "modelId": "kimi-k3.1-pro",
+        "modelName": "Kimi-K3.1-Pro",
+        "apiFormat": "openai",
+        "supportsImage": true,
+        "supportsThinking": true,
+        "supportsToolCalling": null,
+        "contextWindow": 1048576,
+        "thinkingConfig": null,
+        "accessible": true,
+        "explicitContextCache": false
+      },
+      {
+        "modelId": "kimi-k2.8-preview",
+        "modelName": "Kimi-K2.8-Preview",
+        "apiFormat": "openai",
+        "supportsImage": true,
+        "supportsThinking": true,
+        "supportsToolCalling": null,
+        "contextWindow": 262144,
+        "thinkingConfig": null,
+        "accessible": true,
+        "explicitContextCache": false
+      },
+      {
+        "modelId": "MiniMax-M4",
+        "modelName": "MiniMax-M4",
+        "apiFormat": "openai",
+        "supportsImage": true,
+        "supportsThinking": true,
+        "supportsToolCalling": null,
+        "contextWindow": 400000,
+        "thinkingConfig": {
+          "options": [
+            {
+              "level": "low",
+              "openclawLevel": "low"
+            },
+            {
+              "level": "medium",
+              "openclawLevel": "medium"
+            },
+            {
+              "level": "high",
+              "openclawLevel": "high"
+            },
+            {
+              "level": "max",
+              "openclawLevel": "xhigh"
+            }
+          ],
+          "defaultLevel": "high"
+        },
+        "accessible": true,
+        "explicitContextCache": false
+      },
+      {
+        "modelId": "MiniMax-M3.1-Flash",
+        "modelName": "MiniMax-M3.1-Flash",
+        "apiFormat": "openai",
+        "supportsImage": true,
+        "supportsThinking": true,
+        "supportsToolCalling": null,
+        "contextWindow": 1000000,
+        "thinkingConfig": null,
+        "accessible": true,
+        "explicitContextCache": false
+      },
+      {
+        "modelId": "MiniMax-M3",
+        "modelName": "MiniMax-M3",
+        "apiFormat": "openai",
+        "supportsImage": true,
+        "supportsThinking": true,
+        "supportsToolCalling": null,
+        "contextWindow": 1000000,
+        "thinkingConfig": null,
+        "accessible": true,
+        "explicitContextCache": false
+      },
+      {
+        "modelId": "doubao-seed-2-1-pro-260915",
+        "modelName": "Doubao-Seed-2.1-Pro",
+        "apiFormat": "openai",
+        "supportsImage": true,
+        "supportsThinking": true,
+        "supportsToolCalling": null,
+        "contextWindow": 256000,
+        "thinkingConfig": null,
+        "accessible": true,
+        "explicitContextCache": false
+      },
+      {
+        "modelId": "qwen4-max",
+        "modelName": "Qwen4-Max",
+        "apiFormat": "openai",
+        "supportsImage": true,
+        "supportsThinking": true,
+        "supportsToolCalling": null,
+        "contextWindow": 400000,
+        "thinkingConfig": {
+          "options": [
+            {
+              "level": "off",
+              "openclawLevel": "off"
+            },
+            {
+              "level": "high",
+              "openclawLevel": "high"
+            },
+            {
+              "level": "max",
+              "openclawLevel": "xhigh"
+            }
+          ],
+          "defaultLevel": "high"
+        },
+        "accessible": false,
+        "explicitContextCache": false
+      },
+      {
+        "modelId": "glm-5.4",
+        "modelName": "GLM-5.4",
+        "apiFormat": "openai",
+        "supportsImage": true,
+        "supportsThinking": true,
+        "supportsToolCalling": null,
+        "contextWindow": 400000,
+        "thinkingConfig": {
+          "options": [
+            {
+              "level": "off",
+              "openclawLevel": "off"
+            },
+            {
+              "level": "high",
+              "openclawLevel": "high"
+            },
+            {
+              "level": "max",
+              "openclawLevel": "xhigh"
+            }
+          ],
+          "defaultLevel": "max"
+        },
+        "accessible": false,
+        "explicitContextCache": false
+      },
+      {
+        "modelId": "kimi-k3.1-pro-highspeed",
+        "modelName": "Kimi-K3.1-Pro-Highspeed",
+        "apiFormat": "openai",
+        "supportsImage": true,
+        "supportsThinking": true,
+        "supportsToolCalling": null,
+        "contextWindow": 1048576,
+        "thinkingConfig": null,
+        "accessible": false,
+        "explicitContextCache": false
+      },
+      {
+        "modelId": "qwen3.8-omni-flash",
+        "modelName": "Qwen3.8-Omni-Flash",
+        "apiFormat": "openai",
+        "supportsImage": true,
+        "supportsThinking": true,
+        "supportsToolCalling": null,
+        "contextWindow": 1000000,
+        "thinkingConfig": null,
+        "accessible": true,
+        "explicitContextCache": false
+      },
+      {
+        "modelId": "deepseek-v4-flash-vision-exp",
+        "modelName": "DeepSeek-V4-Flash-Vision-Exp",
+        "apiFormat": "openai",
+        "supportsImage": true,
+        "supportsThinking": true,
+        "supportsToolCalling": null,
+        "contextWindow": 400000,
+        "thinkingConfig": {
+          "options": [
+            {
+              "level": "off",
+              "openclawLevel": "off"
+            },
+            {
+              "level": "high",
+              "openclawLevel": "high"
+            },
+            {
+              "level": "max",
+              "openclawLevel": "xhigh"
+            }
+          ],
+          "defaultLevel": "high"
+        },
+        "accessible": true,
+        "explicitContextCache": false
+      },
+      {
+        "modelId": "deepseek-v4-flash",
+        "modelName": "DeepSeek-V4-Flash",
+        "apiFormat": "openai",
+        "supportsImage": false,
+        "supportsThinking": true,
+        "supportsToolCalling": null,
+        "contextWindow": 400000,
+        "thinkingConfig": {
+          "options": [
+            {
+              "level": "off",
+              "openclawLevel": "off"
+            },
+            {
+              "level": "high",
+              "openclawLevel": "high"
+            },
+            {
+              "level": "max",
+              "openclawLevel": "xhigh"
+            }
+          ],
+          "defaultLevel": "high"
+        },
+        "accessible": true,
+        "explicitContextCache": false
+      },
+      {
+        "modelId": "qwen3.8-max",
+        "modelName": "Qwen3.8-Max",
+        "apiFormat": "openai",
+        "supportsImage": true,
+        "supportsThinking": true,
+        "supportsToolCalling": null,
+        "contextWindow": 1000000,
+        "thinkingConfig": null,
+        "accessible": true,
+        "explicitContextCache": false
+      },
+      {
+        "modelId": "qwen3.7-max",
+        "modelName": "Qwen3.7-Max",
+        "apiFormat": "openai",
+        "supportsImage": false,
+        "supportsThinking": true,
+        "supportsToolCalling": null,
+        "contextWindow": 1000000,
+        "thinkingConfig": null,
+        "accessible": true,
+        "explicitContextCache": false
+      },
+      {
+        "modelId": "qwen3.7-plus",
+        "modelName": "Qwen3.7-Plus",
+        "apiFormat": "openai",
+        "supportsImage": true,
+        "supportsThinking": true,
+        "supportsToolCalling": null,
+        "contextWindow": 1000000,
+        "thinkingConfig": null,
+        "accessible": true,
+        "explicitContextCache": false
+      },
+      {
+        "modelId": "glm-5.3",
+        "modelName": "GLM-5.3",
+        "apiFormat": "openai",
+        "supportsImage": false,
+        "supportsThinking": true,
+        "supportsToolCalling": null,
+        "contextWindow": 1000000,
+        "thinkingConfig": {
+          "options": [
+            {
+              "level": "off",
+              "openclawLevel": "off"
+            },
+            {
+              "level": "high",
+              "openclawLevel": "high"
+            },
+            {
+              "level": "max",
+              "openclawLevel": "xhigh"
+            }
+          ],
+          "defaultLevel": "max"
+        },
+        "accessible": true,
+        "explicitContextCache": false
+      },
+      {
+        "modelId": "kimi-k3",
+        "modelName": "Kimi-K3",
+        "apiFormat": "openai",
+        "supportsImage": true,
+        "supportsThinking": true,
+        "supportsToolCalling": true,
+        "contextWindow": 1048576,
+        "thinkingConfig": null,
+        "accessible": true,
+        "explicitContextCache": false
+      },
+      {
+        "modelId": "glm-5.2",
+        "modelName": "GLM-5.2",
+        "apiFormat": "openai",
+        "supportsImage": false,
+        "supportsThinking": true,
+        "supportsToolCalling": null,
+        "contextWindow": 1000000,
+        "thinkingConfig": {
+          "options": [
+            {
+              "level": "off",
+              "openclawLevel": "off"
+            },
+            {
+              "level": "high",
+              "openclawLevel": "high"
+            },
+            {
+              "level": "max",
+              "openclawLevel": "xhigh"
+            }
+          ],
+          "defaultLevel": "max"
+        },
+        "accessible": true,
+        "explicitContextCache": false
+      }
+    ]
+  },
+  "credits": {
+    "httpStatus": 200,
+    "code": 0,
+    "data": {
+      "totalCreditsRemaining": 399.760084,
+      "creditItems": [
+        {
+          "type": "free",
+          "label": "新用户赠送",
+          "labelEn": "New User Gift",
+          "creditsRemaining": 299.760084,
+          "expiresAt": "2026-12-26T00:44:13"
+        },
+        {
+          "type": "campaign",
+          "label": "每日登录奖励",
+          "labelEn": "Daily Login Reward",
+          "creditsRemaining": 100,
+          "expiresAt": "2027-01-11T00:44:31"
+        }
+      ]
+    }
+  },
+  "dailySlot": {
+    "httpStatus": 200,
+    "code": 0,
+    "data": {
+      "slotState": "available",
+      "serverTime": "2026-12-12T00:08:13.328199815Z",
+      "activity": {
+        "activityCode": "daily-check-in-evergreen-prod-20260814",
+        "configRevision": 1,
+        "activityType": "daily_check_in",
+        "placement": "desktop_sidebar",
+        "templateKey": "native_daily_check_in_v1",
+        "startAt": "2026-08-13T16:00:00Z",
+        "endAt": "2126-07-20T16:00:00Z",
+        "timezone": "Asia/Shanghai",
+        "loginRequired": true,
+        "periodLabel": "常驻活动",
+        "cardTitle": "每日积分礼",
+        "guestModalTitle": "登录后领取积分福利",
+        "guestModalDescription": "积分可使用 DeepSeek、GLM、Kimi、Qwen 等模型",
+        "guestModalActionText": "去登录",
+        "modalTitle": null,
+        "modalDescription": null,
+        "actionText": null,
+        "posterUrl": null,
+        "posterAlt": null,
+        "autoPopupStartAt": null,
+        "autoPopupEndAt": null
+      }
+    }
+  },
+  "dailyContext": {
+    "httpStatus": 200,
+    "code": 0,
+    "data": {
+      "activityCode": "daily-check-in-evergreen-prod-20260814",
+      "configRevision": 1,
+      "lifecycleState": "active",
+      "authenticated": true,
+      "loginRequired": true,
+      "serverTime": "2026-12-12T00:08:13.374629071Z",
+      "state": {
+        "totalDays": 36500,
+        "claimedDays": 1,
+        "remainingDays": 36499,
+        "claimedToday": true,
+        "completed": false,
+        "rewardCredits": 100,
+        "claimedCredits": 100,
+        "timezone": "Asia/Shanghai"
+      },
+      "actions": []
+    }
+  },
+  "modelCalls": {
+    "verifiedAt": "2026-12-12T00:09:03.271Z",
+    "session": "cortex-probe-54883cbe-2e2e-4ef4-bed5-41d92edaeaa5",
+    "tests": [
+      {
+        "label": "stream-tool-request",
+        "httpStatus": 200,
+        "content": "",
+        "reasoningChars": 91,
+        "usage": {
+          "completion_tokens": 61,
+          "prompt_tokens": 329,
+          "total_tokens": 390,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          },
+          "completion_tokens_details": {
+            "reasoning_tokens": 21
+          },
+          "cache_write_5m_tokens": 0,
+          "cache_write_1h_tokens": 0,
+          "prompt_cache_hit_tokens": 0,
+          "prompt_cache_miss_tokens": 329
+        },
+        "toolCalls": [
+          {
+            "id": "call_00_QFJTN3aL4Y0dAvdHNkcX3243",
+            "type": "function",
+            "function": {
+              "name": "cortex_echo",
+              "arguments": "{\"value\": \"OK\"}"
+            }
+          }
+        ],
+        "firstEventMs": 485,
+        "durationMs": 738,
+        "done": true
+      },
+      {
+        "label": "tool-result-followup",
+        "httpStatus": 200,
+        "content": "OK",
+        "reasoningChars": 0,
+        "usage": {
+          "completion_tokens": 2,
+          "prompt_tokens": 121,
+          "total_tokens": 123,
+          "prompt_tokens_details": {
+            "cached_tokens": 0
+          },
+          "completion_tokens_details": {
+            "reasoning_tokens": 0
+          },
+          "cache_write_5m_tokens": 0,
+          "cache_write_1h_tokens": 0
+        },
+        "toolCalls": [],
+        "firstEventMs": 565,
+        "durationMs": 604,
+        "done": true
+      }
+    ]
+  },
+  "imageCall": {
+    "verifiedAt": "2026-12-12T00:10:10.675Z",
+    "unauthenticatedStatus": 401,
+    "requestedStream": false,
+    "responseFormat": "sse",
+    "contentType": "text/event-stream",
+    "httpStatus": 200,
+    "durationMs": 791,
+    "model": "deepseek-flash",
+    "content": "Red",
+    "usage": {
+      "completion_tokens": 37,
+      "prompt_tokens": 230,
+      "total_tokens": 267,
+      "prompt_tokens_details": {
+        "cached_tokens": 0
+      },
+      "completion_tokens_details": {
+        "reasoning_tokens": 35
+      },
+      "cache_write_5m_tokens": 0,
+      "cache_write_1h_tokens": 0,
+      "prompt_cache_hit_tokens": 0,
+      "prompt_cache_miss_tokens": 230
+    }
+  },
+  "thinkingHelper": {
+    "verification": "installed official pure helper only; not a live model effort test",
+    "rows": [
+      {
+        "effort": "off",
+        "payload": {
+          "lobsterai_options": {
+            "version": 1,
+            "thinking": {
+              "level": "off"
+            }
+          }
+        }
+      },
+      {
+        "effort": "high",
+        "payload": {
+          "lobsterai_options": {
+            "version": 1,
+            "thinking": {
+              "level": "high"
+            }
+          }
+        }
+      },
+      {
+        "effort": "xhigh",
+        "payload": {
+          "lobsterai_options": {
+            "version": 1,
+            "thinking": {
+              "level": "max"
+            }
+          }
+        }
+      }
+    ]
+  },
+  "claimSubmitted": false,
+  "claimReason": "Official context claimedToday=true and actions=[]; no duplicate claim submitted.",
+  "limits": [
+    "No positive cache hit measured; returned cache counters were zero.",
+    "No live daily-claim success this run; only official implementation and already-claimed status verified.",
+    "Only deepseek-flash inference tested, not all catalogue models.",
+    "No Windows live verification, desktop-off verification, stress or cancellation test."
+  ]
+}

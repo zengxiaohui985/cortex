@@ -149,7 +149,7 @@ export class DoubaoAdapter {
     if (!hasImages && !executionEnabled) {
       throw new BackendError(
         "doubao_execution_disabled",
-        "豆包 CLI 执行路径默认关闭（待确认 CLI 内置本地工具已彻底禁用）。开发期仅开放发现与目录展示；确认安全条件后设置 CORTEX_DOUBAO_EXECUTION=1 启用。",
+        "豆包 CLI 执行路径尚未授权：请在管理台「渠道管理 → 客户端」点击「一键授权」（或确认隔离条件后设置 CORTEX_DOUBAO_EXECUTION=1）。",
         "doubao_execution_disabled",
       );
     }
@@ -267,12 +267,11 @@ export class DoubaoAdapter {
 
       const turnMessages =
         reusing && entry ? core.slice(entry.hashes.length) : messages;
-      const prompt =
-        reusing && options.responseProtocol?.instruction
-          ? formatModelPrompt(turnMessages, "") +
-            "\nEnd of quoted conversation. Current response-format control follows outside that data.\n" +
-            options.responseProtocol.instruction
-          : formatModelPrompt(turnMessages, "", options.responseProtocol);
+      const prompt = formatModelPrompt(
+        turnMessages,
+        "",
+        options.responseProtocol,
+      );
 
       const result = await session.prompt(prompt, signal, {
         onDelta: options.onDelta,

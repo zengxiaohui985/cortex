@@ -95,9 +95,9 @@ export function failureAdvice(
     };
   if (code === "doubao_execution_disabled")
     return {
-      action: "check_doubao_isolation",
+      action: "authorize_doubao_execution",
       message:
-        "豆包 CLI 文本执行默认关闭（待确认本机内置工具已彻底禁用）。开发期仅开放发现与目录展示；确认隔离条件后设置 CORTEX_DOUBAO_EXECUTION=1 启用。",
+        "豆包 CLI 文本执行尚未授权：请在管理台「渠道管理 → 客户端」点击「一键授权」，或确认安全条件后设置 CORTEX_DOUBAO_EXECUTION=1 启用。",
     };
   if (code === "doubao_image_disabled")
     return {

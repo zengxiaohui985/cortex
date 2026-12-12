@@ -257,7 +257,7 @@ export class ReadinessService {
           : backend.code === "catalog_incompatible"
             ? "The client model catalog is incompatible with this adapter. Recheck client versions and compatibility before submitting inference."
             : backend.code === "login_required"
-              ? "Codex is not signed in. Sign in to the local client, then retry this unsubmitted request."
+              ? "The local model client is not signed in. Sign in to the local client, then retry this unsubmitted request."
               : "The local model client or its catalog is unavailable. Open the client and check its connection before retrying.",
         backend.code,
       );

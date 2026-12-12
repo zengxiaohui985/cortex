@@ -2196,6 +2196,12 @@
             "豆包 CLI 进程已断开，本轮未自动重发。",
           doubao_turn_failed:
             "豆包 CLI 未正常结束回答，本轮未自动重发。",
+          doubao_execution_disabled:
+            "豆包 CLI 文本执行尚未授权：请在「渠道管理 → 客户端」点击「一键授权」（或设置 CORTEX_DOUBAO_EXECUTION=1）。",
+          doubao_image_disabled:
+            "豆包 CLI 识图批处理默认关闭，请在确认隔离条件后设置 CORTEX_DOUBAO_IMAGE=1 启用。",
+          doubao_image_unseen:
+            "豆包 CLI 无法读取或识别所提供的图片，请检查图片格式与模型能力。",
           doubao_native_tool_blocked:
             "已阻止豆包 CLI 自行执行未授权本地工具。",
           qoder_unavailable:
@@ -2816,7 +2822,11 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
               items.some((m) => m.catalogSource === "desktop_export")
                 ? "（桌面目录；WorkBuddy 已打开，后台模型服务尚未就绪）"
                 : backend === "doubao-client"
-                  ? "（开发期默认关闭真实执行与识图，需确认本机工具隔离后启用）"
+                  ? (clientsState?.clients || []).find(
+                      (c) => c.id === "doubao-client",
+                    )?.authorized
+                    ? "（已授权文本执行；识图批处理需另设 CORTEX_DOUBAO_IMAGE=1）"
+                    : "（未授权文本执行，请先在「渠道管理 → 客户端」点击「一键授权」）"
                   : "")
             : catalogPromise
               ? "读取中…"

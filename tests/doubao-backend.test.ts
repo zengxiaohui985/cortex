@@ -1235,10 +1235,11 @@ test("Review #6 (P1-6): OpenCode tool definitions reuse single ACP process acros
   assert.equal(parsed2.content, "reply-2");
   assert.equal(spawnCount, 1);
   assert.equal(adapter.sessionReuses, 1);
-  // Turn 2 prompt sends ONLY delta ("turn 2") plus turn 2's fresh control instruction
+  // Turn 2 prompt sends ONLY delta ("turn 2") wrapped in context fence + turn 2's fresh control instruction
   assert.equal(seenPrompts[1].includes("turn 1"), false);
   assert.equal(seenPrompts[1].includes("turn 2"), true);
   assert.equal(seenPrompts[1].includes(p2.textOpen), true);
+  assert.match(seenPrompts[1], /<gateway_context_[a-f0-9]+>/);
 
   // Re-login / client invalidation rebuilds process
   fakeClient.invalidate();
@@ -1391,4 +1392,82 @@ test("T08: DoubaoAdapter respects config registry and loop-guard", () => {
     registeredAdapters: VALID_ADAPTERS,
   });
   assert.ok(excluded.has("doubao-client"));
+});
+
+test("T09: admin /admin/api/clients exposes doubao-client one-click authorization and sets CORTEX_DOUBAO_EXECUTION=1", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "doubao-auth-api-"));
+  const envPath = join(dir, ".env");
+  const prevExec = process.env.CORTEX_DOUBAO_EXECUTION;
+  delete process.env.CORTEX_DOUBAO_EXECUTION;
+
+  const store = new RequestStore(join(dir, "db.sqlite"));
+  const key = "gateway-test-key-0123456789abcdef";
+  const adminKey = "admin-test-key-0123456789abcdef0";
+  const server = createGateway(
+    { host: "127.0.0.1", port: 18870, aliases: {} },
+    key,
+    {
+      store,
+      adminKey,
+      configPath: join(dir, "config.json"),
+      keyEnvPath: envPath,
+      adapters: {
+      "doubao-client": new DoubaoAdapter(makeFakeClient(), {
+        spawnFn: () => createFakeAcpProcess(),
+      }),
+    },
+    readiness: {
+      snapshot: async () => ({ checkedAt: new Date().toISOString(), backends: {} }),
+      invalidate: () => {},
+    } as any,
+    quotas: {
+      snapshot: async () => ({ checkedAt: new Date().toISOString(), backends: [] }),
+      cachedSnapshot: () => ({ backends: [] }),
+    } as any,
+    });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const base = "http://127.0.0.1:" + (server.address() as any).port;
+  const headers = {
+    authorization: "Bearer " + adminKey,
+    "content-type": "application/json",
+  };
+  try {
+    const beforeRes = await fetch(base + "/admin/api/clients", { headers });
+    assert.equal(beforeRes.status, 200);
+    const before = (await beforeRes.json()).clients.find(
+      (c: any) => c.id === "doubao-client",
+    );
+    assert.equal(before.authRequired, true);
+    assert.equal(before.authorized, false);
+
+    const noConfirm = await fetch(
+      base + "/admin/api/clients/doubao-client/authorize",
+      { method: "POST", headers, body: "{}" },
+    );
+    assert.equal(noConfirm.status, 400);
+
+    const authRes = await fetch(
+      base + "/admin/api/clients/doubao-client/authorize",
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ confirm: true }),
+      },
+    );
+    assert.equal(authRes.status, 200);
+    const after = (await authRes.json()).clients.find(
+      (c: any) => c.id === "doubao-client",
+    );
+    assert.equal(after.authRequired, true);
+    assert.equal(after.authorized, true);
+    assert.equal(process.env.CORTEX_DOUBAO_EXECUTION, "1");
+    assert.match(readFileSync(envPath, "utf8"), /CORTEX_DOUBAO_EXECUTION=1/);
+  } finally {
+    if (prevExec === undefined) delete process.env.CORTEX_DOUBAO_EXECUTION;
+    else process.env.CORTEX_DOUBAO_EXECUTION = prevExec;
+    server.close();
+    store.close();
+    await rm(dir, { recursive: true, force: true });
+  }
 });

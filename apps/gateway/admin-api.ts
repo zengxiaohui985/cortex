@@ -291,6 +291,7 @@ export async function handleAdminApi(
     "trae-client": "CORTEX_TRAE_CHECKIN",
     "workbuddy-client": "CORTEX_WORKBUDDY_BOOTSTRAP_CONSENT",
     "lobsterai-client": "CORTEX_LOBSTERAI_CHECKIN",
+    "doubao-client": "CORTEX_DOUBAO_EXECUTION",
   };
   const clientsPayload = () => ({
     revision: configs.revision,

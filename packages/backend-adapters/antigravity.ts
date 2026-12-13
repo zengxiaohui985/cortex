@@ -802,7 +802,7 @@ export class AntigravityAdapter {
       const metadata = cached?.metadata ?? {
         ideName: "antigravity",
         extensionName: "cortex",
-        extensionVersion: "0.5.19",
+        extensionVersion: "0.5.20",
         os: process.platform,
         sessionId: randomUUID(),
       };

@@ -1080,19 +1080,6 @@
             autocomplete="off"
           />
         </div>
-        <div id="keyCustomField" class="field section-gap">
-          <label for="keyCustomValue">自定义密钥（可选，留空自动生成）</label>
-          <div class="row" style="gap: 8px">
-            <input
-              id="keyCustomValue"
-              maxlength="256"
-              placeholder="粘贴已有密钥（至少 24 位），便于跨设备复用"
-              autocomplete="off"
-              style="flex: 1"
-            />
-            <button id="pasteCustomKey" type="button" class="small">粘贴</button>
-          </div>
-        </div>
         <div class="field section-gap">
           <label for="keyNote">备注（可选）</label
           ><input
@@ -3555,10 +3542,6 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
         $("saveKey").textContent = key ? "保存修改" : "创建并显示密钥";
         $("keyName").value = key?.name || "";
         $("keyNote").value = key?.note || "";
-        const customField = $("keyCustomField");
-        const customInput = $("keyCustomValue");
-        if (customField) customField.hidden = !!key;
-        if (customInput) customInput.value = "";
         $("keyEditorError").textContent = "";
         $("keyEditor").showModal();
         $("keyName").focus();
@@ -3663,8 +3646,17 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
             controls.append(b);
           };
           if (key.status !== "revoked") {
-            add("编辑", () => openKeyEditor(key));
-            if (key.canReveal)
+            if (key.canReveal) {
+              add("复制密钥", (b) =>
+                busy(b, async () => {
+                  const revealed = await api(`keys/${key.id}/reveal`, {
+                    method: "POST",
+                    body: JSON.stringify({ reveal: true }),
+                  });
+                  await copy(revealed.key);
+                  notice("密钥已复制到剪贴板。");
+                }),
+              );
               add("查看完整密钥", (b) =>
                 busy(b, async () =>
                   showKeySecret(
@@ -3676,6 +3668,10 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
                   ),
                 ),
               );
+            } else {
+              add("重新生成", () => confirmKeyAction(key, "rotate"));
+            }
+            add("编辑", () => openKeyEditor(key));
             add("撤销", () => confirmKeyAction(key, "revoke"), true);
           } else controls.append(text("span", "已撤销", "muted"));
           actions.append(controls);
@@ -5390,35 +5386,14 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
           b.disabled = false;
         }
       };
-      if ($("pasteCustomKey")) {
-        $("pasteCustomKey").onclick = async () => {
-          try {
-            const clip = (await navigator.clipboard.readText()).trim();
-            if (!clip) {
-              $("keyEditorError").textContent = "剪贴板为空，请先复制密钥。";
-              return;
-            }
-            $("keyCustomValue").value = clip;
-            $("keyEditorError").textContent = "";
-          } catch {
-            $("keyEditorError").textContent =
-              "无法读取剪贴板，请直接在输入框内按 Ctrl+V / Cmd+V 粘贴。";
-          }
-        };
-      }
       $("keyForm").onsubmit = async (e) => {
         e.preventDefault();
         const b = $("saveKey");
         b.disabled = true;
         try {
-          const customKey =
-            !editingKey && $("keyCustomValue")
-              ? $("keyCustomValue").value.trim()
-              : "";
           const data = {
             name: $("keyName").value,
             note: $("keyNote").value,
-            ...(customKey ? { key: customKey } : {}),
             ...(editingKey ? { revision: editingKey.revision } : {}),
           };
           const result = await api(
@@ -5429,15 +5404,9 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
             },
           );
           $("keyEditor").close();
-          if (result.key && !customKey) showKeySecret(result);
+          if (result.key) showKeySecret(result);
           await refresh();
-          notice(
-            customKey
-              ? "已导入自定义密钥并生效。"
-              : result.key
-                ? "密钥已创建，请复制保存。"
-                : "密钥信息已保存。",
-          );
+          notice(result.key ? "密钥已创建，请复制保存。" : "密钥信息已保存。");
         } catch (error) {
           $("keyEditorError").textContent = error.message;
         } finally {

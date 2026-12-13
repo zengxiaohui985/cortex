@@ -53,9 +53,9 @@ test("multiple keys persist hashes, support independent lifecycle and keep the e
       identity.owner,
       registry.authenticate("Bearer " + next.key)!.owner,
     );
-    assert.throws(() => registry.reveal(a.id, { reveal: true }), {
-      code: "key_conflict",
-    });
+    assert.equal(registry.reveal(a.id, { reveal: true }).key, next.key);
+    assert.equal(registry.reveal(b.id, { reveal: true }).key, b.key);
+    assert.equal(registry.list().find((k) => k.id === a.id)?.canReveal, true);
     assert.throws(() => registry.revoke(b.id, { revision: b.revision }), {
       code: "invalid_request",
     });

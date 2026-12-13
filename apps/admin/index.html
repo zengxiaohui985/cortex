@@ -154,6 +154,7 @@
             <option value="qoder-client">Qoder</option>
             <option value="minimax-client">MiniMax Code</option>
             <option value="lobsterai-client">LobsterAI</option>
+            <option value="doubao-client">豆包 CLI</option>
           </select>
         </div>
         <div id="keysTopActions" class="top-actions" hidden>
@@ -2020,6 +2021,7 @@
             "qoder-client": "Qoder",
             "minimax-client": "MiniMax Code",
             "lobsterai-client": "LobsterAI",
+            "doubao-client": "豆包 CLI",
           }[id] ||
           id ||
           "—"
@@ -2054,6 +2056,7 @@
             "qoder-client",
             "minimax-client",
             "lobsterai-client",
+            "doubao-client",
           ]) {
             const count = Object.values(snapshot?.config.aliases || {}).filter(
               (r) => r.adapter === backend && r.enabled,
@@ -2203,6 +2206,24 @@
             "LobsterAI 云端模型目录暂不可用，请检查登录和网络状态。",
           lobsterai_rejected:
             "LobsterAI 请求被拒绝，未自动重发。",
+          doubao_unavailable:
+            "未找到豆包官方 CLI 或连接不可用，请检查安装与登录状态。",
+          doubao_login_required:
+            "请先在终端运行 doubao login 扫码登录豆包 CLI。",
+          doubao_catalog_unavailable:
+            "豆包 CLI 模型目录获取失败，请稍后刷新。",
+          doubao_disconnected:
+            "豆包 CLI 进程已断开，本轮未自动重发。",
+          doubao_turn_failed:
+            "豆包 CLI 未正常结束回答，本轮未自动重发。",
+          doubao_execution_disabled:
+            "豆包 CLI 文本执行尚未授权：请在「渠道管理 → 客户端」点击「一键授权」（或设置 CORTEX_DOUBAO_EXECUTION=1）。",
+          doubao_image_disabled:
+            "豆包 CLI 识图批处理默认关闭，请在确认隔离条件后设置 CORTEX_DOUBAO_IMAGE=1 启用。",
+          doubao_image_unseen:
+            "豆包 CLI 无法读取或识别所提供的图片，请检查图片格式与模型能力。",
+          doubao_native_tool_blocked:
+            "已阻止豆包 CLI 自行执行未授权本地工具。",
           qoder_unavailable:
             "Qoder 客户端运行时不可用，请检查用户安装的官方客户端与登录状态。",
           qoder_login_required: "Qoder 运行时需要官方登录。",
@@ -2874,7 +2895,7 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
         return [
           ...new Set(
             (m?.reasoningEfforts || [])
-              .map((e) => e.reasoningEffort)
+              .map((e) => (typeof e === "string" ? e : e?.reasoningEffort))
               .filter(Boolean),
           ),
         ];
@@ -2975,7 +2996,13 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
               (backend === "workbuddy-client" &&
               items.some((m) => m.catalogSource === "desktop_export")
                 ? "（桌面目录；WorkBuddy 已打开，后台模型服务尚未就绪）"
-                : "")
+                : backend === "doubao-client"
+                  ? (clientsState?.clients || []).find(
+                      (c) => c.id === "doubao-client",
+                    )?.authorized
+                    ? "（已授权文本与识图执行）"
+                    : "（未授权执行，请先在「渠道管理 → 客户端」点击「一键授权」）"
+                  : "")
             : info
               ? "客户端没有返回可选模型。"
               : catalogPromise ? "读取中…" : "";
@@ -2992,6 +3019,7 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
             "trae-client",
             "minimax-client",
             "lobsterai-client",
+            "doubao-client",
           ].includes(backend),
           m = selectedModel();
         const currentEffort = preferredEffort ?? $("effort").value;
@@ -3042,6 +3070,7 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
         ["qoder-client", "Qoder"],
         ["minimax-client", "MiniMax Code"],
         ["lobsterai-client", "LobsterAI"],
+        ["doubao-client", "豆包 CLI"],
       ];
       let RP_BACKENDS = [];
       function discoveredLocalBackends() {
@@ -3907,6 +3936,7 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
               "trae-client",
               "minimax-client",
               "lobsterai-client",
+              "doubao-client",
             ].includes(r.adapter),
             images = !!r.capabilities?.images,
             summary = r.capabilities?.reasoning !== false;
@@ -4049,6 +4079,7 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
             "qoder-client": "qoder",
             "minimax-client": "minimax",
             "lobsterai-client": "lobsterai",
+            "doubao-client": "doubao",
           }[backend.backend];
           row.append(
             text("td", backendLabel(backend.backend)),
@@ -4322,6 +4353,7 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
               antigravity: ["A", "#ea580c"],
               minimax: ["M", "#db2777"],
               lobsterai: ["L", "#e11d48"],
+              doubao: ["豆", "#2563eb"],
             };
             const avKey = Object.keys(avatarMap).find((k) => bid.includes(k));
             const [avChar, avBg] = avKey
@@ -4535,6 +4567,7 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
         if (b === "qoder-client") return "Qoder";
         if (b === "minimax-client") return "MiniMax Code";
         if (b === "lobsterai-client") return "LobsterAI";
+        if (b === "doubao-client") return "豆包 CLI";
         return b || "";
       }
       async function loadUsageAnalytics() {
@@ -5089,6 +5122,7 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
               "trae-client",
               "minimax-client",
               "lobsterai-client",
+              "doubao-client",
             ].includes(route.adapter) ||
               isProviderBackend(route.adapter)) &&
             $("effort").value
@@ -5603,6 +5637,7 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
             antigravity: ["A", "#ea580c"],
             minimax: ["M", "#db2777"],
             lobsterai: ["L", "#e11d48"],
+            doubao: ["豆", "#2563eb"],
           };
           const cAvKey = Object.keys(cAvatarMap).find((k) => cid.includes(k));
           const [cAvChar, cAvBg] = cAvKey

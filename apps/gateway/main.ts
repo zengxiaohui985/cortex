@@ -20,6 +20,8 @@ import {
 } from "../../packages/backend-adapters/minimax-client.ts";
 import { LobsterAIAdapter } from "../../packages/backend-adapters/lobsterai.ts";
 import { lobsterAIModels } from "../../packages/backend-adapters/lobsterai-client.ts";
+import { DoubaoAdapter } from "../../packages/backend-adapters/doubao.ts";
+import { doubaoModels } from "../../packages/backend-adapters/doubao-client.ts";
 import { QoderAdapter } from "../../packages/backend-adapters/qoder.ts";
 import {
   qoderModels,
@@ -99,6 +101,7 @@ const defaultAdapters: Record<string, any> = {
   "trae-client": new TraeAdapter(),
   "qoder-client": new QoderAdapter(),
   "lobsterai-client": new LobsterAIAdapter(),
+  "doubao-client": new DoubaoAdapter(),
 };
 export function createGateway(
   configuration: any,
@@ -136,6 +139,7 @@ export function createGateway(
           qoderModels(force),
           miniMaxModels(force),
           lobsterAIModels(force),
+          doubaoModels(),
           ...providerEntries.map(([pid, p]) => {
             const adapter = adapters[`openai:${pid}`];
             if (!p.enabled || !adapter?.listModels) return Promise.resolve([]);
@@ -151,6 +155,7 @@ export function createGateway(
           "qoder-client",
           "minimax-client",
           "lobsterai-client",
+          "doubao-client",
           ...providerEntries.map(([pid]) => `openai:${pid}`),
         ];
         return Object.fromEntries(
@@ -343,7 +348,7 @@ export function createGateway(
       if (url.pathname.startsWith("/v1/"))
         res.setHeader("x-cortex-request-id", id);
       if (req.method === "GET" && url.pathname === "/healthz")
-        return json(res, 200, { status: "ok", version: "0.5.17" });
+        return json(res, 200, { status: "ok", version: "0.5.18" });
       if (
         url.pathname === "/admin" ||
         url.pathname === "/admin/" ||
@@ -591,7 +596,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     );
   server.listen(config.port, config.host || "127.0.0.1", () =>
     console.log(
-      `Cortex v0.5.17 — 多端归一，智路由你 (:${config.port}; http://127.0.0.1:${config.port}/admin)`,
+      `Cortex v0.5.18 — 多端归一，智路由你 (:${config.port}; http://127.0.0.1:${config.port}/admin)`,
     ),
   );
   for (const signal of ["SIGINT", "SIGTERM"] as const)
@@ -601,6 +606,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       void disposeQoderSessions();
       void miniMaxClient.dispose();
       (defaultAdapters["minimax-client"] as MiniMaxAdapter).dispose();
+      void (defaultAdapters["doubao-client"] as DoubaoAdapter).dispose();
       server.close(() => {
         store.close();
       });

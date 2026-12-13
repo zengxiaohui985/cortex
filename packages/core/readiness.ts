@@ -7,6 +7,10 @@ import {
   inspectLobsterAI,
   readLobsterAIDesktopVersion,
 } from "../backend-adapters/lobsterai-client.ts";
+import {
+  inspectDoubao,
+  verifyDoubaoBinary,
+} from "../backend-adapters/doubao-client.ts";
 import { inspectQoder } from "../backend-adapters/qoder-client.ts";
 import {
   inspectTrae,
@@ -123,12 +127,13 @@ export async function installedClientVersions() {
   const trae = await verifyTraeBinary().catch(() => null);
   const minimax = await verifyMiniMaxBinary().catch(() => null);
   const lobsterai = await readLobsterAIDesktopVersion().catch(() => null);
+  const doubao = await verifyDoubaoBinary().catch(() => null);
   let qoder: string | null = null;
   try {
     const layout = findInstalledDesktop("qoder");
     if (layout) qoder = readDesktopVersion(layout);
   } catch {}
-  return { ...versions, workbuddy, trae, minimax, qoder, lobsterai };
+  return { ...versions, workbuddy, trae, minimax, qoder, lobsterai, doubao };
 }
 export type BackendInspection = { loginRequired?: boolean; models: any[] };
 type Check = {
@@ -176,6 +181,7 @@ export class ReadinessService {
       "qoder-client": () => inspectQoder(),
       "minimax-client": (refresh = false) => inspectMiniMax(refresh),
       "lobsterai-client": (refresh = false) => inspectLobsterAI(refresh),
+      "doubao-client": (refresh = false) => inspectDoubao(refresh),
       "antigravity-client": async (refresh = false) => ({
         models: await antigravityModels(undefined, refresh),
       }),

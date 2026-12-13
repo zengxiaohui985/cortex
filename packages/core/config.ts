@@ -10,6 +10,7 @@ export const VALID_ADAPTERS = [
   "qoder-client",
   "minimax-client",
   "lobsterai-client",
+  "doubao-client",
 ] as const;
 export const VALID_EFFORTS = [
   "none",

@@ -40,6 +40,11 @@ export const executionPolicies = {
     isolation: "request",
     source: "official_desktop_token_proxy",
   },
+  "doubao-client": {
+    concurrency: "global",
+    isolation: "process",
+    source: "official_cli_acp_per_session_and_isolated_image_batch",
+  },
 } as const;
 export function executionBackendLimits() {
   return Object.fromEntries(

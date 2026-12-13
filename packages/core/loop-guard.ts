@@ -14,6 +14,7 @@ const EXTRA_TOKEN_ALIASES: Record<string, string[]> = {
   minimax: ["mcode", "minimax-code"],
   codex: ["codex-cli", "codex_cli", "codex_cli_rs"],
   lobsterai: ["lobsterai-desktop", "youdao-lobsterai"],
+  doubao: ["doubao-cli", "bytedance-doubao"],
 };
 
 function normalizeToken(value: string): string {

@@ -19,7 +19,7 @@ import { installedQoderSdk } from "../packages/backend-adapters/qoder-sdk.ts";
 import { queryTraeCredits } from "../packages/backend-adapters/trae-credits-helper.mjs";
 import { queryTraeCheckin } from "../packages/backend-adapters/trae-checkin-helper.mjs";
 
-test("locateClients enables and discovers all 8 clients on Windows (win32)", () => {
+test("locateClients enables and discovers all 9 clients on Windows (win32)", () => {
   const env: NodeJS.ProcessEnv = {
     APPDATA: "C:\\Users\\dev\\AppData\\Roaming",
     LOCALAPPDATA: "C:\\Users\\dev\\AppData\\Local",
@@ -36,6 +36,7 @@ test("locateClients enables and discovers all 8 clients on Windows (win32)", () 
     "C:/Users/dev/AppData/Local/Programs/WorkBuddy/WorkBuddy.exe",
     "C:/Users/dev/AppData/Local/Programs/Aether/Aether.exe",
     "C:/Users/dev/AppData/Local/Programs/LobsterAI/LobsterAI.exe",
+    "C:/Users/dev/AppData/Roaming/npm/doubao.cmd",
   ]);
   const results = locateClients(
     {},
@@ -45,7 +46,7 @@ test("locateClients enables and discovers all 8 clients on Windows (win32)", () 
       exists: (p) => installed.has(norm(p)),
     },
   );
-  assert.equal(results.length, 8);
+  assert.equal(results.length, 9);
   for (const item of results) {
     assert.ok(
       item.supportedPlatforms.includes("win32"),

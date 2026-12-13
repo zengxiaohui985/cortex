@@ -2,6 +2,15 @@ import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { mkdirSync, chmodSync } from "node:fs";
 import { dirname } from "node:path";
 export const usageAggregate = `SUM(input_tokens) AS input_tokens,SUM(output_tokens) AS output_tokens,SUM(total_tokens) AS total_tokens,SUM(cached_input_tokens) AS cached_input_tokens,SUM(CASE WHEN cached_input_tokens IS NOT NULL THEN input_tokens END) AS cache_observed_input_tokens,SUM(cache_write_input_tokens) AS cache_write_input_tokens,SUM(reasoning_output_tokens) AS reasoning_output_tokens,SUM(CASE WHEN usage_status='reported' THEN 1 ELSE 0 END) AS usage_reported_requests,SUM(CASE WHEN usage_status='partial' THEN 1 ELSE 0 END) AS usage_partial_requests,SUM(CASE WHEN usage_status IS NULL OR usage_status='unavailable' THEN 1 ELSE 0 END) AS usage_missing_requests`;
+const PRIVACY_REQUEST_RULES = [
+  "api_key",
+  "secret",
+  "email",
+  "phone",
+  "id",
+  "ip",
+  "domain",
+] as const;
 function localDayKey(date: Date): string {
   const y = date.getFullYear();
   const m = String(date.getMonth() + 1).padStart(2, "0");
@@ -381,6 +390,67 @@ export class RequestStore {
       })),
     };
     });
+  }
+  privacyStats() {
+    const now = new Date();
+    const todayStart = new Date(
+      now.getFullYear(),
+      now.getMonth(),
+      now.getDate(),
+    );
+    const weekStart = new Date(todayStart);
+    weekStart.setDate(todayStart.getDate() - 6);
+    const rows = this.stmt(
+      "SELECT timestamp, request_shape FROM requests WHERE timestamp >= ?",
+    ).all(weekStart.toISOString()) as {
+      timestamp: string;
+      request_shape: string;
+    }[];
+    const empty = () => ({
+      requests: 0,
+      hits: 0,
+      blocked: 0,
+      byRule: {} as Record<string, number>,
+    });
+    const today = empty();
+    const week = empty();
+    const todayIso = todayStart.toISOString();
+    const add = (target: ReturnType<typeof empty>, shape: any) => {
+      if (!shape || typeof shape !== "object" || Array.isArray(shape)) return;
+      const enabled =
+        shape.privacy_enabled === 1 || shape.privacy_enabled === true;
+      const blocked =
+        shape.privacy_blocked === 1 || shape.privacy_blocked === true;
+      if (!enabled && !blocked) return;
+      target.requests += 1;
+      if (blocked) target.blocked += 1;
+      const hasHits =
+        typeof shape.privacy_hits === "number" &&
+        Number.isFinite(shape.privacy_hits);
+      let ruleTotal = 0;
+      for (const rule of PRIVACY_REQUEST_RULES) {
+        const value = shape[`privacy_${rule}`];
+        if (typeof value !== "number" || !Number.isFinite(value) || value <= 0)
+          continue;
+        const count = Math.round(value);
+        target.byRule[rule] = (target.byRule[rule] ?? 0) + count;
+        ruleTotal += count;
+      }
+      target.hits += hasHits
+        ? Math.max(0, Math.round(shape.privacy_hits))
+        : ruleTotal;
+    };
+    for (const row of rows) {
+      let shape: any;
+      try {
+        shape = JSON.parse(row.request_shape || "{}");
+      } catch {
+        continue;
+      }
+      add(week, shape);
+      if (row.timestamp >= todayIso) add(today, shape);
+    }
+    return { today, week };
   }
   recent() {
     return this.cached("recent", () =>

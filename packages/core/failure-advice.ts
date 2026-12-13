@@ -158,6 +158,40 @@ export function failureAdvice(
       action: "wait",
       message: "稍后再提交；避免同时启动过多模型请求。",
     };
+  if (code === "privacy_blocked") {
+    if (reason === "privacy_value_too_large")
+      return {
+        action: "reduce_private_value",
+        message:
+          "隐私保护检测到超限字段并已阻断本次请求；请缩小对应类型的值后重试，不会明文放行。",
+      };
+    if (reason === "privacy_binary_attachment")
+      return {
+        action: "remove_attachment",
+        message:
+          "隐私保护无法扫描附件内容；请移除图片、文件、音频或视频附件后重试。",
+      };
+    if (reason === "privacy_signed_content")
+      return {
+        action: "start_new_session",
+        message:
+          "隐私保护检测到签名或不透明思考内容命中敏感数据，已阻断；请新建会话或关闭该签名续接后重试。",
+      };
+    if (
+      reason === "privacy_secret_unscannable" ||
+      reason === "privacy_tool_residual_ciphertext"
+    )
+      return {
+        action: "simplify_request",
+        message:
+          "隐私保护无法安全遮盖凭据或工具参数中的残留密文，已阻断；请改用可安全脱敏的明文或简化参数后重试。",
+      };
+    return {
+      action: "adjust_privacy_request",
+      message:
+        "隐私保护已阻断本次请求；请按错误原因处理后重试，不会放行明文。",
+    };
+  }
   return {
     action: "inspect_request",
     message: "按请求 ID 查看日志中的错误分类和对应客户端状态。",

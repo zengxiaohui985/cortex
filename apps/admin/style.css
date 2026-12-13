@@ -3631,3 +3631,243 @@ footer {
 .key-actions-left {
   justify-content: flex-start;
 }
+
+/* ==========================================================================
+   Privacy Protection (independent menu, rules, preview, request details)
+   ========================================================================== */
+
+.privacy-settings-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 30px;
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.privacy-settings-link:hover {
+  background: var(--hover-bg);
+  border-color: var(--hover-border);
+  text-decoration: none;
+}
+
+.privacy-enable {
+  align-items: flex-start;
+  padding: 12px 14px;
+  border: 1px solid var(--line-soft);
+  border-radius: 12px;
+  background: var(--surface-subtle);
+}
+
+.privacy-enable span {
+  display: grid;
+  gap: 2px;
+}
+
+.privacy-enable strong {
+  font-size: 13.5px;
+}
+
+.privacy-warning {
+  display: grid;
+  gap: 3px;
+  margin-top: 12px;
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--warn, #b7791f) 40%, var(--line-soft));
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--warn, #b7791f) 8%, transparent);
+}
+
+.privacy-warning strong {
+  font-size: 12.5px;
+}
+
+.privacy-warning small {
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.privacy-presets {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.privacy-preset {
+  display: grid;
+  gap: 3px;
+  justify-items: start;
+  align-content: start;
+  min-height: 68px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface-subtle);
+  color: var(--text);
+  text-align: left;
+  white-space: normal;
+  box-shadow: none;
+}
+
+.privacy-preset strong {
+  font-size: 13px;
+}
+
+.privacy-preset small {
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.privacy-preset:hover {
+  border-color: var(--hover-border);
+  background: var(--hover-bg);
+}
+
+.privacy-preset.active {
+  border-color: var(--accent-soft-border);
+  background: var(--accent-soft-bg);
+  box-shadow: 0 0 0 1px var(--accent-soft-border) inset;
+}
+
+.privacy-preset.active strong {
+  color: var(--accent);
+}
+
+.privacy-rule-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 14px;
+  margin-top: 14px;
+}
+
+.privacy-rule {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  cursor: pointer;
+}
+
+.privacy-rule:hover {
+  border-color: var(--line);
+  background: var(--surface-subtle);
+}
+
+.privacy-rule span {
+  display: grid;
+  gap: 1px;
+}
+
+.privacy-rule strong {
+  font-size: 12.5px;
+  font-weight: 550;
+}
+
+.privacy-rule small {
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.privacy-rule input[disabled] {
+  cursor: default;
+}
+
+.privacy-rule:has(input[disabled]) {
+  cursor: default;
+  opacity: 0.78;
+}
+
+.privacy-policy-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line-soft);
+}
+
+.privacy-preview-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+
+.privacy-preview-grid textarea {
+  width: 100%;
+  min-height: 150px;
+  resize: vertical;
+  line-height: 1.55;
+}
+
+.privacy-preview-results {
+  display: grid;
+  gap: 10px;
+}
+
+.privacy-output-block {
+  display: grid;
+  gap: 5px;
+  padding: 10px 12px;
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  background: var(--surface-subtle);
+  min-width: 0;
+}
+
+.privacy-output-block > small {
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.privacy-output {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  background: var(--code-bg);
+  color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  min-height: 34px;
+}
+
+.privacy-preview-counts {
+  min-height: 24px;
+}
+
+.privacy-tags {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.privacy-tags:empty {
+  display: none;
+}
+
+@media (max-width: 850px) {
+  .privacy-presets,
+  .privacy-rule-grid,
+  .privacy-preview-grid {
+    grid-template-columns: 1fr;
+  }
+}

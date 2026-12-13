@@ -390,9 +390,11 @@ test("ResponsesStreamTranslator emits full OpenAI Responses SSE lifecycle with m
   assert.equal(completed.output[2].call_id, "call_1");
 });
 
-test("responsesToOpenAIRequest merges parallel function_calls and skips display reasoning items", () => {
+test("responsesToOpenAIRequest merges parallel function_calls, normalizes tool_choice and skips reasoning", () => {
   const oai = responsesToOpenAIRequest({
     model: "Phai-A1",
+    parallel_tool_calls: false,
+    tool_choice: { type: "function", name: "a" },
     input: [
       { role: "user", content: "check" },
       { type: "reasoning", summary: [{ type: "summary_text", text: "hmm" }] },
@@ -408,4 +410,9 @@ test("responsesToOpenAIRequest merges parallel function_calls and skips display 
   assert.equal(oai.messages[1].tool_calls.length, 2);
   assert.equal(oai.messages[2].role, "tool");
   assert.equal(oai.messages[3].role, "tool");
+  assert.equal(oai.parallel_tool_calls, false);
+  assert.deepEqual(oai.tool_choice, {
+    type: "function",
+    function: { name: "a" },
+  });
 });

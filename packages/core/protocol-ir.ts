@@ -366,7 +366,25 @@ export function responsesToOpenAIRequest(body: any): any {
   if (typeof body?.temperature === "number") out.temperature = body.temperature;
   if (typeof body?.top_p === "number") out.top_p = body.top_p;
   if (tools?.length) out.tools = tools;
-  if (body?.tool_choice !== undefined) out.tool_choice = body.tool_choice;
+  if (typeof body?.parallel_tool_calls === "boolean") {
+    out.parallel_tool_calls = body.parallel_tool_calls;
+  }
+  if (body?.tool_choice !== undefined) {
+    if (
+      body.tool_choice &&
+      typeof body.tool_choice === "object" &&
+      body.tool_choice.type === "function" &&
+      typeof body.tool_choice.name === "string" &&
+      !body.tool_choice.function
+    ) {
+      out.tool_choice = {
+        type: "function",
+        function: { name: body.tool_choice.name },
+      };
+    } else {
+      out.tool_choice = body.tool_choice;
+    }
+  }
   if (body?.reasoning && typeof body.reasoning === "object") {
     if (typeof body.reasoning.effort === "string") {
       out.reasoning_effort = body.reasoning.effort;

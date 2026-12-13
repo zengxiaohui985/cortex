@@ -735,8 +735,9 @@ export async function handleChatCompletions(
         if (!streaming) {
           streaming = true;
           res.writeHead(200, {
-            "content-type": "text/event-stream",
-            "cache-control": "no-cache",
+            "content-type": "text/event-stream; charset=utf-8",
+            "cache-control": "no-cache, no-transform",
+            connection: "keep-alive",
             "x-gateway-stream-mode":
               selected.adapter === "antigravity-client" &&
               !normalized.images.length &&

@@ -10,6 +10,79 @@ const net = require("node:net");
 const crypto = require("node:crypto");
 const cp = require("node:child_process");
 const timers = require("node:timers/promises");
+function resolveBootstrapMaterial(mod) {
+  if (!mod || typeof mod !== "object") return null;
+  const values = Object.values(mod);
+  const byName = new Map();
+  for (const v of values) {
+    if (typeof v === "function" && v.name) byName.set(v.name, v);
+  }
+  const named = {
+    G: byName.get("normalizeAtRestBuildKeyCapabilities"),
+    k: byName.get("keyblobPathFor"),
+    A: byName.get("loadOrCreateKeyblobMasterKey"),
+    w: byName.get("disposeAtRestEncryptionBootstrap"),
+    T: byName.get("encodeAtRestEncryptionBootstrap"),
+  };
+  if (["G", "k", "A", "w", "T"].every((n) => typeof named[n] === "function")) {
+    const lazyInits = values.filter(
+      (v) => typeof v === "function" && !v.name && v.length === 0,
+    );
+    return {
+      ...named,
+      D() {
+        for (const fn of lazyInits) {
+          try {
+            fn();
+          } catch {}
+        }
+      },
+    };
+  }
+  if (
+    ["D", "G", "k", "A", "w", "T"].every((n) => typeof mod[n] === "function")
+  ) {
+    return mod;
+  }
+  return null;
+}
+function loadBootstrapMaterial(asar) {
+  const mainDir = path.join(asar, "main");
+  const tried = new Set();
+  const tryFile = (file) => {
+    if (tried.has(file)) return null;
+    tried.add(file);
+    try {
+      return resolveBootstrapMaterial(require(path.join(mainDir, file)));
+    } catch {
+      return null;
+    }
+  };
+  for (const candidate of ["app-lifetime-job.js", "src2.js", "src.js", "src3.js"]) {
+    const found = tryFile(candidate);
+    if (found) return found;
+  }
+  let entries = [];
+  try {
+    entries = fs.readdirSync(mainDir).filter((f) => f.endsWith(".js"));
+  } catch {
+    return null;
+  }
+  for (const file of entries) {
+    if (tried.has(file)) continue;
+    try {
+      const src = fs.readFileSync(path.join(mainDir, file), "utf8");
+      if (
+        src.includes("normalizeAtRestBuildKeyCapabilities") &&
+        src.includes("loadOrCreateKeyblobMasterKey")
+      ) {
+        const found = tryFile(file);
+        if (found) return found;
+      }
+    } catch {}
+  }
+  return null;
+}
 // Verify Tencent's installed application signature, without release-specific hashes.
 function verifyWorkBuddyApplication(contents, run = cp.execFileSync) {
   if (process.platform === "win32") {
@@ -288,13 +361,8 @@ async function main() {
       : "Resources/app.asar.unpacked/cli/bin/codebuddy",
   );
   phase = "client_module";
-  const material = require(path.join(asar, "main/app-lifetime-job.js"));
-  if (
-    !["D", "G", "k", "A", "w"].every(
-      (name) => typeof material[name] === "function",
-    )
-  )
-    throw Error("bootstrap_interface_unavailable");
+  const material = loadBootstrapMaterial(asar);
+  if (!material) throw Error("bootstrap_interface_unavailable");
   phase = "native_init";
   material.D();
   const native = process._linkedBinding("electron_browser_workbuddy_storage");
@@ -522,6 +590,8 @@ async function main() {
 }
 module.exports = {
   verifyWorkBuddyApplication,
+  resolveBootstrapMaterial,
+  loadBootstrapMaterial,
   prepareBootstrap,
   validReady,
   deliverBootstrap,

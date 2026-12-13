@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter, once } from "node:events";
+import { createRequire } from "node:module";
 import { Writable } from "node:stream";
 import { SseWriter } from "../packages/core/sse-writer.ts";
 import {
@@ -415,4 +416,55 @@ test("responsesToOpenAIRequest merges parallel function_calls, normalizes tool_c
     type: "function",
     function: { name: "a" },
   });
+});
+
+test("resolveBootstrapMaterial supports both WorkBuddy 5.7.x legacy keys and 5.12.3+ named exports", () => {
+  const require = createRequire(import.meta.url);
+  const { resolveBootstrapMaterial } = require(
+    "../packages/backend-adapters/workbuddy-bootstrap-helper.cjs",
+  );
+  // 5.12.3+ semantic function names with anonymous lazy initializer
+  let initialized = false;
+  const anonInit = (() => () => {
+    initialized = true;
+  })();
+  const mod512 = {
+    r: anonInit,
+    _: function normalizeAtRestBuildKeyCapabilities() {
+      return "caps";
+    },
+    d: function keyblobPathFor() {
+      return "/tmp/keyblob";
+    },
+    f: function loadOrCreateKeyblobMasterKey() {
+      return "key";
+    },
+    o: function disposeAtRestEncryptionBootstrap() {},
+    s: function encodeAtRestEncryptionBootstrap() {
+      return "enc";
+    },
+  };
+  const resolved512 = resolveBootstrapMaterial(mod512);
+  assert.ok(resolved512);
+  resolved512.D();
+  assert.equal(initialized, true);
+  assert.equal(resolved512.G(), "caps");
+  assert.equal(resolved512.k(), "/tmp/keyblob");
+  assert.equal(resolved512.A(), "key");
+  assert.equal(resolved512.T(), "enc");
+
+  // 5.7.x legacy minified keys
+  const mod57 = {
+    D: () => "d",
+    G: () => "g",
+    k: () => "k",
+    A: () => "a",
+    w: () => "w",
+    T: () => "t",
+  };
+  const resolved57 = resolveBootstrapMaterial(mod57);
+  assert.equal(resolved57, mod57);
+
+  // Unrelated module fails closed
+  assert.equal(resolveBootstrapMaterial({ applyAppLifetimeJobEnv() {} }), null);
 });

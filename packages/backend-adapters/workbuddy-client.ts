@@ -66,6 +66,7 @@ async function resolveWorkBuddyProductPath(
   // WorkBuddy 5.12+ (including Windows) may store product snapshots under
   // product-snapshots/ or cache/conversation-product-spill/.
   const dirs = [
+    join(config, "cache"),
     join(config, "product-snapshots"),
     join(config, "cache", "conversation-product-spill"),
   ];
@@ -246,11 +247,13 @@ export async function discoverWorkBuddyDesktop() {
       probe.version !== version.trim()
     )
       throw unavailable();
+    const config = join(homedir(), ".workbuddy");
+    const product = await resolveWorkBuddyProductPath(config, version.trim());
     return {
       ...desktop,
       version: version.trim(),
-      config: join(homedir(), ".workbuddy"),
-      product: join(homedir(), ".workbuddy/cache/acc-product-config-v3.json"),
+      config,
+      product,
     };
   } catch {
     throw unavailable();
@@ -368,7 +371,7 @@ export async function discoverWorkBuddy(): Promise<WorkBuddyEndpoint> {
     );
     if (!sockets.split("\n").includes("n" + socket)) throw unavailable();
     const cli = join(app, "Resources/app.asar.unpacked/cli/bin/codebuddy");
-    const product = join(config, "cache/acc-product-config-v3.json");
+    const product = await resolveWorkBuddyProductPath(config, ver.trim());
     await stat(cli);
     await readWorkBuddyProduct({ product, version: ver.trim() });
     return {
@@ -695,7 +698,7 @@ export class WorkBuddyRuntime {
             fs: { readTextFile: false, writeTextFile: false },
             terminal: false,
           },
-          clientInfo: { name: "cortex", version: "0.5.15" },
+          clientInfo: { name: "cortex", version: "0.5.16" },
         },
         signal,
       );

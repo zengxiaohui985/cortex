@@ -143,13 +143,24 @@ export class WorkBuddyBootstrapHost {
       },
     ) as ChildProcessWithoutNullStreams;
     this.ready = new Promise((resolve, reject) => {
+      let settled = false;
+      const doneResolve = (value: Ready) => {
+        if (settled) return;
+        settled = true;
+        resolve(value);
+      };
+      const doneReject = (err: Error) => {
+        if (settled) return;
+        settled = true;
+        reject(err);
+      };
       const reader = new JsonLineReader(65536);
       this.child.stdout.on("data", (chunk) => {
         try {
           reader.push(chunk, (line) => {
             const value = JSON.parse(line);
             if (value.error) {
-              reject(failed(value.stage, value.detail, value.exitCode));
+              doneReject(failed(value.stage, value.detail, value.exitCode));
               return false;
             }
             if (
@@ -163,17 +174,17 @@ export class WorkBuddyBootstrapHost {
               value.port > 65535
             )
               throw failed();
-            resolve(value);
+            doneResolve(value);
             return false;
           });
         } catch {
-          reject(failed("protocol"));
+          doneReject(failed("protocol"));
         }
       });
-      this.child.once("error", () => reject(failed("spawn")));
+      this.child.once("error", () => doneReject(failed("spawn")));
       this.child.once("close", (code) => {
         this.closed = true;
-        reject(failed("early_exit", undefined, code));
+        if (!settled) doneReject(failed("early_exit", undefined, code));
       });
     });
     void this.ready.catch(() => {});

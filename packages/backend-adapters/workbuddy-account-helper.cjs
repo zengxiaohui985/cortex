@@ -48,9 +48,80 @@ function stop() {
 
 // Same v1 bootstrap handshake as the installed CLI. One bounded payload, bound
 // to this PID and the sidecar's fresh per-child session identity. No disk copy.
+function resolveAccountMaterial(rootDir) {
+  const tryMod = (file) => {
+    try {
+      const mod = require(path.join(rootDir, file));
+      const values = Object.values(mod);
+      const byName = new Map(
+        values.filter((v) => typeof v === "function" && v.name).map((v) => [v.name, v]),
+      );
+      const C = byName.get("decodeAtRestEncryptionBootstrap") ?? (typeof mod.C === "function" ? mod.C : null);
+      const w = byName.get("disposeAtRestEncryptionBootstrap") ?? (typeof mod.w === "function" ? mod.w : null);
+      if (typeof C === "function" && typeof w === "function") {
+        const lazyInits = values.filter((v) => typeof v === "function" && !v.name && v.length === 0);
+        return {
+          C,
+          w,
+          D() {
+            if (typeof mod.D === "function" && !byName.has("decodeAtRestEncryptionBootstrap")) {
+              mod.D();
+            } else {
+              for (const fn of lazyInits) {
+                try { fn(); } catch {}
+              }
+            }
+          },
+        };
+      }
+    } catch {}
+    return null;
+  };
+  for (const f of ["app-lifetime-job.js", "src2.js", "src.js", "src3.js"]) {
+    const found = tryMod(f);
+    if (found) return found;
+  }
+  throw Error("bootstrap_interface_unavailable");
+}
+function resolveAccountProtection(rootDir) {
+  const tryMod = (file) => {
+    try {
+      const mod = require(path.join(rootDir, file));
+      const values = Object.values(mod);
+      const byName = new Map(
+        values.filter((v) => typeof v === "function" && v.name).map((v) => [v.name, v]),
+      );
+      const configure = byName.get("configureCredentialProtection") ?? (typeof mod._o === "function" ? mod._o : null);
+      const state = byName.get("getCredentialProtectionState") ?? (typeof mod.xo === "function" ? mod.xo : null);
+      const dispose = byName.get("disposeCredentialProtection") ?? (typeof mod.bo === "function" ? mod.bo : null);
+      if (typeof configure === "function" && typeof state === "function" && typeof dispose === "function") {
+        const lazyInits = values.filter((v) => typeof v === "function" && !v.name && v.length === 0);
+        return {
+          _o: configure,
+          xo: state,
+          bo: dispose,
+          to() {
+            if (typeof mod.to === "function") mod.to();
+            else {
+              for (const fn of lazyInits) {
+                try { fn(); } catch {}
+              }
+            }
+          },
+        };
+      }
+    } catch {}
+    return null;
+  };
+  for (const f of ["credential-protection.js", "log-acl-guard.js"]) {
+    const found = tryMod(f);
+    if (found) return found;
+  }
+  throw Error("protection_interface_unavailable");
+}
 async function receiveBootstrap() {
-  const material = require(path.join(root, "app-lifetime-job.js"));
-  protection = require(path.join(root, "log-acl-guard.js"));
+  const material = resolveAccountMaterial(root);
+  protection = resolveAccountProtection(root);
   material.D();
   protection.to();
   return new Promise((resolve, reject) => {

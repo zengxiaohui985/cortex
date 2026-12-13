@@ -2,6 +2,8 @@
 
 Cortex 使用用户安装的 WorkBuddy 官方 Electron 和随附 CLI，通过 ACP HTTP 流式协议调用模型。2026-12-04 增加经明确授权的独立初始化方式（见文末），不再依赖桌面侧 sidecar 已被唤醒；未启用此授权时仍保留原 sidecar v6 接入。不依赖 antigravity-workbuddy-bridge，不把用户的桌面任务交给本机执行。
 
+> Windows 5.12.3 的模型目录、初始化失败阶段和验收步骤见 [Windows 客户端稳定性修复](windows-reliability-2026-12-13.md)。下方早期实测记录针对 macOS。
+
 ## 登录与进程
 
 实测运行版本 WorkBuddy 5.8.3，内置 CLI 2.161.0。主应用目录可能仍是旧版本，因此根据同用户 sidecar 进程的实际应用路径定位 CLI；校验 Bundle ID、PID、Unix socket 归属。当前支持 macOS、默认 ~/.workbuddy 和已验证 sidecar v6。客户端关闭、未登录或协议变化时明确失败。

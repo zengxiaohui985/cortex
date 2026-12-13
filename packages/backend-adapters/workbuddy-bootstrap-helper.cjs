@@ -12,22 +12,29 @@ const cp = require("node:child_process");
 const timers = require("node:timers/promises");
 function resolveBootstrapMaterial(mod) {
   if (!mod || typeof mod !== "object") return null;
-  const values = Object.values(mod);
-  const byName = new Map();
-  for (const v of values) {
-    if (typeof v === "function" && v.name) byName.set(v.name, v);
-  }
-  const named = {
-    G: byName.get("normalizeAtRestBuildKeyCapabilities"),
-    k: byName.get("keyblobPathFor"),
-    A: byName.get("loadOrCreateKeyblobMasterKey"),
-    w: byName.get("disposeAtRestEncryptionBootstrap"),
-    T: byName.get("encodeAtRestEncryptionBootstrap"),
+  const collectNamed = () => {
+    const byName = new Map();
+    for (const k of Object.keys(mod)) {
+      let v;
+      try { v = mod[k]; } catch { continue; }
+      if (typeof v === "function" && v.name) byName.set(v.name, v);
+    }
+    return {
+      G: byName.get("normalizeAtRestBuildKeyCapabilities"),
+      k: byName.get("keyblobPathFor"),
+      A: byName.get("loadOrCreateKeyblobMasterKey"),
+      w: byName.get("disposeAtRestEncryptionBootstrap"),
+      T: byName.get("encodeAtRestEncryptionBootstrap"),
+    };
   };
+  const lazyInits = [];
+  for (const k of Object.keys(mod)) {
+    let v;
+    try { v = mod[k]; } catch { continue; }
+    if (typeof v === "function" && !v.name && v.length === 0) lazyInits.push(v);
+  }
+  let named = collectNamed();
   if (["G", "k", "A", "w", "T"].every((n) => typeof named[n] === "function")) {
-    const lazyInits = values.filter(
-      (v) => typeof v === "function" && !v.name && v.length === 0,
-    );
     return {
       ...named,
       D() {
@@ -44,6 +51,17 @@ function resolveBootstrapMaterial(mod) {
   ) {
     return mod;
   }
+  if (lazyInits.length) {
+    for (const fn of lazyInits) {
+      try {
+        fn();
+      } catch {}
+    }
+    named = collectNamed();
+    if (["G", "k", "A", "w", "T"].every((n) => typeof named[n] === "function")) {
+      return { ...named, D() {} };
+    }
+  }
   return null;
 }
 function loadBootstrapMaterial(asar) {
@@ -58,7 +76,7 @@ function loadBootstrapMaterial(asar) {
       return null;
     }
   };
-  for (const candidate of ["app-lifetime-job.js", "src2.js", "src.js", "src3.js"]) {
+  for (const candidate of ["credential-protection.js", "app-lifetime-job.js", "src2.js", "src.js", "src3.js"]) {
     const found = tryFile(candidate);
     if (found) return found;
   }

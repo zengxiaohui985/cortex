@@ -39,7 +39,25 @@ function helper(
       (error, stdout) => {
         try {
           const out = JSON.parse(stdout);
-          if (!out.ok || !out.snapshot) throw Error();
+          if (!out.ok || !out.snapshot) {
+            const safeCodes = new Set([
+              "official_server_error",
+              "rate_limited",
+              "login_required",
+              "client_incompatible",
+              "network_error",
+              "checkin_backend_unavailable",
+            ]);
+            const code =
+              typeof out?.code === "string" && safeCodes.has(out.code)
+                ? out.code
+                : typeof out?.failureCode === "string" &&
+                    safeCodes.has(out.failureCode)
+                  ? out.failureCode
+                  : "checkin_backend_unavailable";
+            reject(Error(code));
+            return;
+          }
           resolve(out.snapshot);
         } catch {
           reject(Error("checkin_backend_unavailable"));

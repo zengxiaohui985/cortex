@@ -48,36 +48,45 @@ function stop() {
 
 // Same v1 bootstrap handshake as the installed CLI. One bounded payload, bound
 // to this PID and the sidecar's fresh per-child session identity. No disk copy.
+function initLazyModule(mod) {
+  const lazyInits = [];
+  for (const k of Object.keys(mod)) {
+    let v;
+    try { v = mod[k]; } catch { continue; }
+    if (typeof v === "function" && !v.name && v.length === 0) lazyInits.push(v);
+  }
+  for (const fn of lazyInits) {
+    try { fn(); } catch {}
+  }
+}
 function resolveAccountMaterial(rootDir) {
   const tryMod = (file) => {
     try {
       const mod = require(path.join(rootDir, file));
-      const values = Object.values(mod);
-      const byName = new Map(
-        values.filter((v) => typeof v === "function" && v.name).map((v) => [v.name, v]),
-      );
-      const C = byName.get("decodeAtRestEncryptionBootstrap") ?? (typeof mod.C === "function" ? mod.C : null);
-      const w = byName.get("disposeAtRestEncryptionBootstrap") ?? (typeof mod.w === "function" ? mod.w : null);
+      initLazyModule(mod);
+      const byName = new Map();
+      for (const k of Object.keys(mod)) {
+        let v;
+        try { v = mod[k]; } catch { continue; }
+        if (typeof v === "function" && v.name) byName.set(v.name, v);
+      }
+      const C = byName.get("decodeAtRestEncryptionBootstrap");
+      const w = byName.get("disposeAtRestEncryptionBootstrap");
       if (typeof C === "function" && typeof w === "function") {
-        const lazyInits = values.filter((v) => typeof v === "function" && !v.name && v.length === 0);
-        return {
-          C,
-          w,
-          D() {
-            if (typeof mod.D === "function" && !byName.has("decodeAtRestEncryptionBootstrap")) {
-              mod.D();
-            } else {
-              for (const fn of lazyInits) {
-                try { fn(); } catch {}
-              }
-            }
-          },
-        };
+        return { C, w, D() {} };
+      }
+      if (
+        file === "app-lifetime-job.js" &&
+        typeof mod.D === "function" &&
+        typeof mod.C === "function" &&
+        typeof mod.w === "function"
+      ) {
+        return mod;
       }
     } catch {}
     return null;
   };
-  for (const f of ["app-lifetime-job.js", "src2.js", "src.js", "src3.js"]) {
+  for (const f of ["credential-protection.js", "app-lifetime-job.js", "src2.js", "src.js", "src3.js"]) {
     const found = tryMod(f);
     if (found) return found;
   }
@@ -87,28 +96,21 @@ function resolveAccountProtection(rootDir) {
   const tryMod = (file) => {
     try {
       const mod = require(path.join(rootDir, file));
-      const values = Object.values(mod);
-      const byName = new Map(
-        values.filter((v) => typeof v === "function" && v.name).map((v) => [v.name, v]),
-      );
-      const configure = byName.get("configureCredentialProtection") ?? (typeof mod._o === "function" ? mod._o : null);
-      const state = byName.get("getCredentialProtectionState") ?? (typeof mod.xo === "function" ? mod.xo : null);
-      const dispose = byName.get("disposeCredentialProtection") ?? (typeof mod.bo === "function" ? mod.bo : null);
+      if (typeof mod.to === "function" && typeof mod._o === "function" && typeof mod.xo === "function" && typeof mod.bo === "function") {
+        return mod;
+      }
+      initLazyModule(mod);
+      const byName = new Map();
+      for (const k of Object.keys(mod)) {
+        let v;
+        try { v = mod[k]; } catch { continue; }
+        if (typeof v === "function" && v.name) byName.set(v.name, v);
+      }
+      const configure = byName.get("configureCredentialProtection");
+      const state = byName.get("getCredentialProtectionState");
+      const dispose = byName.get("disposeCredentialProtection");
       if (typeof configure === "function" && typeof state === "function" && typeof dispose === "function") {
-        const lazyInits = values.filter((v) => typeof v === "function" && !v.name && v.length === 0);
-        return {
-          _o: configure,
-          xo: state,
-          bo: dispose,
-          to() {
-            if (typeof mod.to === "function") mod.to();
-            else {
-              for (const fn of lazyInits) {
-                try { fn(); } catch {}
-              }
-            }
-          },
-        };
+        return { _o: configure, xo: state, bo: dispose, to() {} };
       }
     } catch {}
     return null;
@@ -201,6 +203,52 @@ const number = (value) => {
     ? value
     : null;
 };
+function resolveAccountAuthClass(rootDir) {
+  const tryFile = (file) => {
+    try {
+      const mod = require(path.join(rootDir, file));
+      for (const v of Object.values(mod)) {
+        if (
+          typeof v === "function" &&
+          typeof v.prototype?.getAccountUsage === "function"
+        ) {
+          return v;
+        }
+      }
+    } catch {}
+    return null;
+  };
+  for (const f of ["tar.js", "connector-harness-marketplace.js"]) {
+    const found = tryFile(f);
+    if (found) return found;
+  }
+  try {
+    for (const f of fs.readdirSync(rootDir).filter((x) => x.endsWith(".js"))) {
+      try {
+        const src = fs.readFileSync(path.join(rootDir, f), "utf8");
+        if (src.includes("async getAccountUsage(")) {
+          const found = tryFile(f);
+          if (found) return found;
+        }
+      } catch {}
+    }
+  } catch {}
+  return null;
+}
+function resolveAppDataName(rootDir, appDataRoot) {
+  try {
+    const mod = require(path.join(rootDir, "dev-env-override.js"));
+    if (typeof mod?._i === "string" && mod._i.trim()) return mod._i.trim();
+  } catch {}
+  for (const name of ["CodeBuddyExtension", "WorkBuddy"]) {
+    try {
+      if (fs.existsSync(path.join(appDataRoot, name, "Data", "Public"))) {
+        return name;
+      }
+    } catch {}
+  }
+  return "CodeBuddyExtension";
+}
 async function accountUsage(operation = "credits", input = {}) {
   const config = process.env.WORKBUDDY_CONFIG_DIR;
   const product = JSON.parse(
@@ -213,10 +261,13 @@ async function accountUsage(operation = "credits", input = {}) {
     typeof config !== "string"
   )
     throw Error();
-  const { t: Storage } = require(
-    path.join(root, "file-authentication-storage.js"),
-  );
-  const { Et: Auth } = require(path.join(root, "tar.js"));
+  const storageMod = require(path.join(root, "file-authentication-storage.js"));
+  const Storage =
+    Object.values(storageMod).find(
+      (v) =>
+        typeof v === "function" && typeof v.prototype?.restore === "function",
+    ) ?? storageMod.t;
+  const Auth = resolveAccountAuthClass(root);
   if (
     typeof Storage !== "function" ||
     typeof Storage.prototype.restore !== "function" ||
@@ -238,7 +289,7 @@ async function accountUsage(operation = "credits", input = {}) {
   storage.filePathService = {
     sharedDataPath: path.join(
       appDataRoot,
-      require(path.join(root, "dev-env-override.js"))._i,
+      resolveAppDataName(root, appDataRoot),
       "Data",
       "Public",
     ),

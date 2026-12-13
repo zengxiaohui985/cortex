@@ -416,7 +416,8 @@ export async function verifyTraeBinary(selected = traeBinary()) {
       (process.getuid && s.uid !== process.getuid() && s.uid !== 0)
     )
       throw Error();
-    const { stdout } = await exec(bin, ["--version"], {
+    const target = resolveCliSpawn(bin, ["--version"]);
+    const { stdout } = await exec(target.command, target.args, {
       timeout: 5000,
       maxBuffer: 8192,
     });

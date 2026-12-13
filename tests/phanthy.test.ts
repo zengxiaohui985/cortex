@@ -490,3 +490,75 @@ test("Aether native tool roundtrip forwards real messages/images/budgets, preser
     await new Promise<void>((r) => server.close(() => r()));
   }
 });
+
+test("Phanthy distinguishes safe error categories, honours Retry-After and never echoes private data", async () => {
+  for (const [reply, code, reason] of [
+    [
+      new Response("PRIVATE", { status: 502 }),
+      "phanthy_transient",
+      "phanthy_http_502",
+    ],
+    [
+      new Response("PRIVATE", {
+        status: 429,
+        headers: { "Retry-After": "25" },
+      }),
+      "rate_limited",
+      "phanthy_http_429",
+    ],
+    [
+      sse([{ error: { code: "insufficient_quota", message: "PRIVATE" } }]),
+      "quota_exceeded",
+      "phanthy_quota_exceeded",
+    ],
+    [
+      sse([{ error: { type: "context_length_exceeded" } }]),
+      "phanthy_rejected",
+      "phanthy_context_exceeded",
+    ],
+    [
+      sse([{ error: { code: "PRIVATE" } }]),
+      "phanthy_stream_error",
+      "phanthy_upstream_error",
+    ],
+    [
+      sse([chunk({ tool_calls: [{ function: { arguments: "{}" } }] })]),
+      "invalid_upstream_response",
+      "phanthy_tool_index_invalid",
+    ],
+  ] as const) {
+    await assert.rejects(
+      adapterFor(async () => reply).complete("test", [], undefined, {
+        nativeChat: { messages: [] },
+      }),
+      (e: any) =>
+        e.code === code &&
+        e.reason === reason &&
+        !JSON.stringify(e).includes("PRIVATE") &&
+        (reply.status !== 429 || e.retryAfterMs === 25000),
+    );
+  }
+});
+
+test("unambiguous single function with an id can omit its stream index", async () => {
+  const out = await adapterFor(async () =>
+    sse([
+      chunk({
+        tool_calls: [
+          {
+            id: "one",
+            type: "function",
+            function: { name: "lookup", arguments: '{"key":"ok"}' },
+          },
+        ],
+      }),
+      chunk({}, "tool_calls"),
+    ]),
+  ).complete("test", [], undefined, {
+    nativeChat: { messages: [], tools: [tool] },
+  });
+  assert.equal(
+    nativeToolResult(out, compileTools([tool])).toolCalls[0].id,
+    "one",
+  );
+});

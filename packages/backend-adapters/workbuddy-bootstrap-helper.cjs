@@ -149,12 +149,14 @@ async function deliverBootstrap({
           socket.destroy();
           error ? reject(error) : resolve();
         }
-        socket.once("connect", () =>
+        let connected = false;
+        socket.once("connect", () => {
+          connected = true;
           socket.write(
             JSON.stringify({ version: 1, pid, sessionId, token, bootstrap }) +
               "\n",
-          ),
-        );
+          );
+        });
         socket.on("data", (c) => {
           buffer += c.toString();
           if (Buffer.byteLength(buffer) > 65536)
@@ -172,13 +174,23 @@ async function deliverBootstrap({
             finish(Error("invalid_bootstrap_ack"));
           }
         });
-        socket.once("error", () => finish(Error("bootstrap_transport_failed")));
+        socket.once("error", (error) => {
+          // Windows named pipes can appear after spawn. Only retry before
+          // connect. After any possible write we must never send again.
+          const failure = Error("bootstrap_transport_failed");
+          if (
+            !connected &&
+            ["ENOENT", "ECONNREFUSED", "EBUSY"].includes(error.code)
+          )
+            failure.code = error.code;
+          finish(failure);
+        });
         socket.once("close", () => {
           if (!settled) finish(Error("bootstrap_transport_closed"));
         });
       });
     } catch (e) {
-      if (e.code !== "ENOENT" && e.code !== "ECONNREFUSED") throw e;
+      if (!["ENOENT", "ECONNREFUSED", "EBUSY"].includes(e.code)) throw e;
     }
     await timers.setTimeout(20);
   }
@@ -210,12 +222,15 @@ function readOnlyLoginProfile(home, config) {
     .join(" ");
   return `(version 1) (allow default) (deny file-write* ${filters})`;
 }
+// Keep the error channel usable after suppressing third-party stdout.
+const report = process.stdout.write.bind(process.stdout);
+let phase = "startup";
 async function main() {
   if (process.env.CORTEX_WORKBUDDY_BOOTSTRAP_CONSENT !== "1")
     throw Error("consent_required");
   const isWin = process.platform === "win32";
   if (!isWin) process.umask(0o077);
-  const output = process.stdout.write.bind(process.stdout);
+  const output = report;
   process.stdout.write = () => true;
   process.stderr.write = () => true;
   const send = (value) => output(JSON.stringify(value) + "\n");
@@ -245,7 +260,9 @@ async function main() {
     contents,
     isWin ? "resources/app.asar" : "Resources/app.asar",
   );
+  phase = "signature";
   verifyWorkBuddyApplication(contents);
+  phase = "workspace";
   const config = path.join(os.homedir(), ".workbuddy");
   if (
     process.env.WORKBUDDY_CONFIG_DIR !== config ||
@@ -270,6 +287,7 @@ async function main() {
       ? "resources/app.asar.unpacked/cli/bin/codebuddy"
       : "Resources/app.asar.unpacked/cli/bin/codebuddy",
   );
+  phase = "client_module";
   const material = require(path.join(asar, "main/app-lifetime-job.js"));
   if (
     !["D", "G", "k", "A", "w"].every(
@@ -277,6 +295,7 @@ async function main() {
     )
   )
     throw Error("bootstrap_interface_unavailable");
+  phase = "native_init";
   material.D();
   const native = process._linkedBinding("electron_browser_workbuddy_storage");
   if (typeof native?.loggerGet !== "function")
@@ -324,6 +343,7 @@ async function main() {
       config,
       owner,
     });
+    stage = "ready_pipe";
     let resolveReady, rejectReady;
     const ready = new Promise((r, j) => {
       resolveReady = r;
@@ -462,8 +482,8 @@ module.exports = {
 };
 if (require.main === module)
   main().catch(() => {
-    process.stdout.write(
-      JSON.stringify({ error: "initialization_refused" }) + "\n",
+    report(
+      JSON.stringify({ error: "initialization_refused", stage: phase }) + "\n",
     );
     process.exitCode = 1;
   });

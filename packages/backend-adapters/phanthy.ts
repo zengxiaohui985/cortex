@@ -1,5 +1,5 @@
 import { PhanthyClient, phanthyClient } from "./phanthy-client.ts";
-import { BackendError } from "./error.ts";
+import { BackendError, parseRetryAfterMs } from "./error.ts";
 import { normalizeChatUsage, runOpenAISseChat } from "./sse-chat.ts";
 
 export function phanthyUsage(raw: any) {
@@ -37,20 +37,44 @@ export class PhanthyAdapter {
       extraFields: ["top_k"],
       send: (body, linked) => this.client.chat(body, linked, options),
       onHttpError: async (response) => {
-        await response.body?.cancel();
+        await response.body?.cancel().catch(() => {});
+        const status = response.status;
+        const code =
+          status === 429
+            ? "rate_limited"
+            : status === 402
+              ? "quota_exceeded"
+              : [500, 502, 503, 504].includes(status)
+                ? "phanthy_transient"
+                : "phanthy_rejected";
         return new BackendError(
-          "phanthy_rejected",
+          code,
           `PhanthyWork 请求失败（HTTP ${response.status}），未自动重发。`,
           `phanthy_http_${response.status}`,
-          { diagnostics: { upstream_status: response.status } },
+          {
+            diagnostics: { upstream_status: status },
+            retryAfterMs: parseRetryAfterMs(
+              response.headers.get("retry-after"),
+            ),
+          },
         );
       },
-      onConnectionError: () =>
+      onConnectionError: (cause: any) =>
         new BackendError(
           "phanthy_unavailable",
           "PhanthyWork 连接失败，请检查已登录的官方客户端；未自动重发。",
-          "phanthy_connection_failed",
+          connectionReason(cause?.cause?.code ?? cause?.code),
         ),
     });
   }
+}
+
+function connectionReason(code: unknown) {
+  if (code === "ENOTFOUND" || code === "EAI_AGAIN") return "phanthy_dns_failed";
+  if (code === "ECONNREFUSED") return "phanthy_connection_refused";
+  if (code === "ECONNRESET" || code === "UND_ERR_SOCKET")
+    return "phanthy_connection_reset";
+  if (code === "ETIMEDOUT" || code === "UND_ERR_CONNECT_TIMEOUT")
+    return "phanthy_connect_timeout";
+  return "phanthy_connection_failed";
 }

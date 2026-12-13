@@ -32,7 +32,7 @@ import {
 } from "../../packages/backend-adapters/trae-client.ts";
 import { WorkBuddyAdapter } from "../../packages/backend-adapters/workbuddy.ts";
 import {
-  workBuddyModels,
+  workBuddyClient,
   disposeWorkBuddyRuntimes,
 } from "../../packages/backend-adapters/workbuddy-client.ts";
 import {
@@ -131,11 +131,11 @@ export function createGateway(
           codexModels(),
           antigravityModels(undefined, true),
           phanthyModels(),
-          workBuddyModels(),
+          workBuddyClient.adminModels(),
           traeModels(),
           qoderModels(),
-          miniMaxModels(),
-          lobsterAIModels(),
+          miniMaxModels(force),
+          lobsterAIModels(force),
           ...providerEntries.map(([pid, p]) => {
             const adapter = adapters[`openai:${pid}`];
             if (!p.enabled || !adapter?.listModels) return Promise.resolve([]);
@@ -580,7 +580,10 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       console.log(
         "Startup checks: " +
           (report.ready ? "ready" : "needs attention") +
-          "; no inference performed",
+          "; no inference performed" +
+          [...new Set(report.mappings.filter(m => !m.ready).map(m =>
+            " [" + m.backend + ": " + m.code + "]"
+          ))].join(""),
       ),
     )
     .catch(() =>

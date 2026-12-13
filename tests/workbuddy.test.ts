@@ -622,3 +622,27 @@ test("WorkBuddy merges simultaneous cold catalog reads, and never hides corrupt 
   await assert.rejects(client.models(true), (e: any) => e === error);
   assert.equal(reads, 1);
 });
+
+test("WorkBuddy admin can preview declarations after init failure without marking runtime ready", async () => {
+  const error = new BackendError(
+    "workbuddy_initialization_failed",
+    "failed",
+    "workbuddy_init_signature",
+  );
+  const client = new WorkBuddyClient({
+    open: async () => {
+      throw error;
+    },
+    desktop: async () => ({ version: "5.12.3" }) as any,
+    product: async () => ({
+      productName: "WorkBuddy",
+      genieVersion: "5.12.3",
+      models: [{ id: "glm-5.4" }],
+      agents: [{ name: "cli", models: ["glm-5.4"] }],
+    }),
+  });
+  const [item] = await client.adminModels();
+  assert.equal(item.catalogSource, "desktop_export");
+  assert.equal(item.runtimeReason, "workbuddy_init_signature");
+  await assert.rejects(client.models(), (e) => e === error);
+});

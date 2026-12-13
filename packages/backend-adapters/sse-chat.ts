@@ -11,8 +11,52 @@ export type SseChatParams = {
   extraFields?: readonly string[];
   send: (body: Record<string, any>, signal: AbortSignal) => Promise<Response>;
   onHttpError: (response: Response) => Promise<BackendError>;
-  onConnectionError: () => BackendError;
+  onConnectionError: (cause?: unknown) => BackendError;
 };
+
+const streamFailures: Record<string, [string, string]> = {};
+for (const [keys, code, reason] of [
+  [
+    ["429", "rate_limit_exceeded", "rate_limited", "too_many_requests"],
+    "rate_limited",
+    "phanthy_rate_limited",
+  ],
+  [
+    ["402", "insufficient_quota", "quota_exceeded", "insufficient_balance"],
+    "quota_exceeded",
+    "phanthy_quota_exceeded",
+  ],
+  [
+    ["401", "403", "authentication_error", "invalid_api_key"],
+    "phanthy_rejected",
+    "phanthy_auth_rejected",
+  ],
+  [
+    ["context_length_exceeded", "context_window_exceeded"],
+    "phanthy_rejected",
+    "phanthy_context_exceeded",
+  ],
+  [
+    [
+      "500",
+      "502",
+      "503",
+      "504",
+      "server_error",
+      "overloaded_error",
+      "service_unavailable",
+    ],
+    "phanthy_transient",
+    "phanthy_service_error",
+  ],
+  [
+    ["invalid_request_error", "invalid_parameter", "400"],
+    "phanthy_rejected",
+    "phanthy_invalid_request",
+  ],
+] as const) {
+  for (const key of keys) streamFailures[key] = [code, reason];
+}
 
 const BASE_FIELDS = [
   "tools",
@@ -84,7 +128,10 @@ export async function runOpenAISseChat(
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
   try {
     if (!options.nativeChat) {
-      throw new BackendError("invalid_request", "Native chat input is required");
+      throw new BackendError(
+        "invalid_request",
+        "Native chat input is required",
+      );
     }
     const body: Record<string, any> = {
       model,
@@ -122,13 +169,27 @@ export async function runOpenAISseChat(
 
     const piece = (chunk: any) => {
       if (chunk?.error) {
-        if (strict) {
-          throw new BackendError(
-            `${errorPrefix}_stream_error`,
-            `${displayName} 返回流式错误，未自动重发。`,
-            `${errorPrefix}_upstream_error`,
-          );
+        if (strict && errorPrefix === "phanthy") {
+          // Never persist upstream messages or arbitrary identifiers.
+          const raw = chunk.error;
+          const category = [raw.code, raw.type, raw.status, raw.status_code]
+            .map((v) =>
+              typeof v === "string" || typeof v === "number"
+                ? String(v).toLowerCase()
+                : "",
+            )
+            .find((v) => Object.hasOwn(streamFailures, v));
+          const [code, reason] = category
+            ? streamFailures[category]
+            : [errorPrefix + "_stream_error", errorPrefix + "_upstream_error"];
+          throw new BackendError(code, displayName + " 返回流式错误。", reason);
         }
+        if (strict)
+          throw new BackendError(
+            errorPrefix + "_stream_error",
+            displayName + " 返回流式错误。",
+            errorPrefix + "_upstream_error",
+          );
         const msg =
           typeof chunk.error === "string"
             ? chunk.error
@@ -201,14 +262,29 @@ export async function runOpenAISseChat(
         }
         if (Array.isArray(delta.tool_calls)) {
           for (const c of delta.tool_calls) {
+            if (!c || typeof c !== "object")
+              throw new BackendError(
+                "invalid_upstream_response",
+                "Invalid tool entry",
+                errorPrefix + "_tool_entry_invalid",
+              );
             const index =
-              c.index ?? (choice.message || !strict ? calls.size : undefined);
+              c.index ??
+              (choice.message || !strict
+                ? calls.size
+                : delta.tool_calls.length === 1 &&
+                    typeof c.id === "string" &&
+                    c.id &&
+                    (calls.size === 0 ||
+                      (calls.size === 1 && calls.get(0)?.id === c.id))
+                  ? 0
+                  : undefined);
             if (!Number.isSafeInteger(index) || index < 0) {
               if (!strict) continue;
               throw new BackendError(
                 "invalid_upstream_response",
                 "Invalid tool index",
-                `${errorPrefix}_invalid_tool`,
+                errorPrefix + "_tool_index_invalid",
               );
             }
             const item = calls.get(index) ?? {
@@ -221,7 +297,7 @@ export async function runOpenAISseChat(
                 throw new BackendError(
                   "invalid_upstream_response",
                   "Changed tool ID",
-                  `${errorPrefix}_invalid_tool`,
+                  errorPrefix + "_tool_id_changed",
                 );
               }
               if (c.id) item.id = c.id;
@@ -230,7 +306,7 @@ export async function runOpenAISseChat(
               throw new BackendError(
                 "invalid_upstream_response",
                 "Unsupported tool type",
-                `${errorPrefix}_invalid_tool`,
+                errorPrefix + "_tool_type_invalid",
               );
             }
             for (const key of ["name", "arguments"] as const) {
@@ -240,7 +316,7 @@ export async function runOpenAISseChat(
                   throw new BackendError(
                     "invalid_upstream_response",
                     "Invalid tool field",
-                    `${errorPrefix}_invalid_tool`,
+                    errorPrefix + "_tool_field_invalid",
                   );
                 }
                 item.function[key] += c.function[key];
@@ -250,7 +326,10 @@ export async function runOpenAISseChat(
             calls.set(index, item);
           }
         }
-        if (choice.finish_reason !== undefined && choice.finish_reason !== null) {
+        if (
+          choice.finish_reason !== undefined &&
+          choice.finish_reason !== null
+        ) {
           if (strict && finish !== null && finish !== choice.finish_reason) {
             throw new BackendError(
               "invalid_upstream_response",
@@ -369,7 +448,7 @@ export async function runOpenAISseChat(
         throw new BackendError(
           "invalid_upstream_response",
           "Tool calls do not match finish reason",
-          `${errorPrefix}_invalid_tool`,
+          errorPrefix + "_tool_finish_mismatch",
         );
       }
       if (!content.trim() && !calls.size) {
@@ -404,7 +483,7 @@ export async function runOpenAISseChat(
   } catch (e) {
     if (linked.aborted) throw linked.reason;
     if (e instanceof BackendError) throw e;
-    throw params.onConnectionError();
+    throw params.onConnectionError(e);
   } finally {
     clearInterval(watch);
     clearTimeout(headTimer);

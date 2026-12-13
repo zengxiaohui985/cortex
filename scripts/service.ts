@@ -167,7 +167,16 @@ async function waitHealthy(port: number, timeoutMs = 8000): Promise<boolean> {
   return false;
 }
 
+async function checkRuntimeDependencies() {
+  try {
+    await Promise.all([import("ajv"), import("ajv-formats")]);
+  } catch {
+    throw new Error("Cortex 项目依赖缺失或损坏，请在项目目录执行 npm ci 后重试。未停止当前服务。");
+  }
+}
+
 async function installService() {
+  await checkRuntimeDependencies();
   mkdirSync(DATA_DIR, { recursive: true });
   const port = configuredPort();
   const os = platform();
@@ -248,6 +257,7 @@ async function uninstallService() {
 }
 
 async function restartService() {
+  await checkRuntimeDependencies();
   const port = configuredPort();
   const os = platform();
   if (os === "darwin") {

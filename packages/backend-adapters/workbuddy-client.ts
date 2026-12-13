@@ -1,7 +1,14 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createConnection, type Socket } from "node:net";
-import { readFile, readdir, stat, mkdtemp, rm, realpath } from "node:fs/promises";
+import {
+  readFile,
+  readdir,
+  stat,
+  mkdtemp,
+  rm,
+  realpath,
+} from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -158,7 +165,8 @@ async function discoverWorkBuddyDesktopWin32() {
 }
 export async function discoverWorkBuddyDesktop() {
   try {
-    if (process.platform === "win32") return await discoverWorkBuddyDesktopWin32();
+    if (process.platform === "win32")
+      return await discoverWorkBuddyDesktopWin32();
     if (process.platform !== "darwin") throw unavailable();
     const { stdout } = await exec(
       "/bin/ps",
@@ -276,7 +284,8 @@ export type WorkBuddyEndpoint = {
 export async function discoverWorkBuddy(): Promise<WorkBuddyEndpoint> {
   try {
     if (process.platform === "win32") {
-      if (workBuddyBootstrapEnabled()) return await discoverWorkBuddyForExecution();
+      if (workBuddyBootstrapEnabled())
+        return await discoverWorkBuddyForExecution();
       await discoverWorkBuddyDesktopWin32();
       throw dormant();
     }
@@ -1058,6 +1067,33 @@ export class WorkBuddyClient {
     },
   ) {
     this.dependencies = dependencies;
+  }
+  // Admin preview only. Never cache a failed runtime as callable.
+  async adminModels() {
+    try {
+      return await this.models(true);
+    } catch (error) {
+      if (
+        !(error instanceof BackendError) ||
+        error.code !== "workbuddy_initialization_failed"
+      )
+        throw error;
+      try {
+        const desktop = await this.dependencies.desktop();
+        const models = workBuddyDesktopCatalog(
+          await this.dependencies.product(desktop),
+          desktop.version,
+        );
+        if (!models.length) throw error;
+        return models.map((model: any) => ({
+          ...model,
+          runtimeError: error.code,
+          runtimeReason: error.reason ?? error.code,
+        }));
+      } catch {
+        throw error;
+      }
+    }
   }
   async models(refresh = false) {
     if (!refresh && this.until > Date.now()) return this.catalog;

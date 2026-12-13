@@ -195,7 +195,7 @@ export async function handleChatCompletions(
       if (!res.writableEnded) {
         cancel.abort();
         responseCancel.abort();
-        if (alias) record("cancelled");
+        if (alias) record("cancelled", "cancelled", "downstream_closed");
       }
     });
   Object.assign(requestShape, execution.numeric);
@@ -478,7 +478,7 @@ export async function handleChatCompletions(
         (!selected.capabilities?.images ||
           adapters[selected.adapter]?.supportsImages === false)
       )
-        fail("unsupported_image", "Image input is disabled for this alias");
+        fail("unsupported_image", "Image input is disabled for this alias", "alias_image_disabled");
       if (
         selected.adapter === "antigravity-client" &&
         normalized.images.some(
@@ -1139,22 +1139,18 @@ export async function handleChatCompletions(
           ) {
             routingPool.recordOutcome(cand.adapter, cand.model, { ok: false });
           }
-          if (
-            routeBase.fallbackEnabled &&
-            firstContentMs === null &&
-            !cancel.signal.aborted &&
-            candIdx + 1 < candidates.length &&
-            fo.eligible
-          ) {
-            if (fo.cooldownMs > 0) {
-              routingPool.markCooldown(
-                cand.adapter,
-                cand.model,
-                fo.reason,
-                fo.cooldownMs,
-                fo.tier,
-              );
-            }
+          const canSwitch = routeBase.fallbackEnabled && fo.eligible &&
+            firstContentMs === null && !cancel.signal.aborted;
+          if (canSwitch && fo.cooldownMs > 0) {
+            routingPool.markCooldown(
+              cand.adapter,
+              cand.model,
+              fo.reason,
+              fo.cooldownMs,
+              fo.tier,
+            );
+          }
+          if (canSwitch && firstReasoningMs === null && candIdx + 1 < candidates.length) {
             routingPool.clearSession(poolSessionKey, alias);
             requestShape.fallback_attempts =
               (requestShape.fallback_attempts ?? 0) + 1;
@@ -1417,10 +1413,13 @@ export async function handleChatCompletions(
       // OpenCode v1 treats every HTTP 413 as model context overflow and compacts.
       // These are local transport/media limits, not model token-window failures.
       const status =
-        code === "request_too_large"
+        code === "quota_exceeded" ? 402 : code === "request_too_large"
           ? 400
           : [
                 "invalid_tool_response",
+                "phanthy_stream_error",
+                "phanthy_rejected",
+                "workbuddy_initialization_failed",
                 "codex_turn_failed",
                 "backend_not_ready",
                 "upstream_too_large",
@@ -1436,7 +1435,7 @@ export async function handleChatCompletions(
               ? 404
               : code.endsWith("_conflict")
                 ? 409
-                : code === "queue_full" || code === "resource_limit"
+                : code === "queue_full" || code === "resource_limit" || code === "rate_limited"
                   ? 429
                   : ["upstream_timeout", "queue_timeout"].includes(code)
                     ? 504

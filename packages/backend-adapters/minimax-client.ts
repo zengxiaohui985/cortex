@@ -278,7 +278,11 @@ export async function verifyMiniMaxBinary() {
   return (await locateMiniMaxArtifact()).version;
 }
 export class MiniMaxClient {
-  private cached?: { until: number; staleUntil: number; value: MiniMaxSnapshot };
+  private cached?: {
+    until: number;
+    staleUntil: number;
+    value: MiniMaxSnapshot;
+  };
   private pending?: Promise<MiniMaxSnapshot>;
   private workspace?: Promise<string>;
   private running = new Set<{
@@ -365,13 +369,16 @@ export class MiniMaxClient {
   invalidate() {
     this.cached = undefined;
   }
-  async models() {
-    const snapshot = await this.inspect();
-    return snapshot.loginRequired
-      ? []
-      : snapshot.models
-          .filter((m) => m.enabled)
-          .map((m) => ({ ...m, limits: this.modelLimits(m.id) }));
+  async models(refresh = false) {
+    const snapshot = await this.inspect(refresh);
+    if (snapshot.loginRequired)
+      throw new BackendError(
+        "minimax_login_required",
+        "请先登录 MiniMax Code CLI。",
+      );
+    return snapshot.models
+      .filter((m) => m.enabled)
+      .map((m) => ({ ...m, limits: this.modelLimits(m.id) }));
   }
   modelLimits(model: string) {
     const m = this.cached?.value.models.find((m) => m.id === model);
@@ -472,6 +479,6 @@ export class MiniMaxClient {
   }
 }
 export const miniMaxClient = new MiniMaxClient();
-export const miniMaxModels = () => miniMaxClient.models();
+export const miniMaxModels = (refresh = false) => miniMaxClient.models(refresh);
 export const inspectMiniMax = (refresh = false) =>
   miniMaxClient.inspect(refresh);

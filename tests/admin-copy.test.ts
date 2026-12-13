@@ -159,3 +159,48 @@ test("tool JSON details explain numeric diagnostics without requiring reply cont
   assert.match(content(details), /第 2 行，第 8 列/);
   assert.match(content(details), /50,020 字符/);
 });
+
+test("manual model refresh bypasses cached catalog, shows failures and permits another refresh", async () => {
+  new vm.Script(script);
+  const paths: string[] = [];
+  const elements: Record<string, any> = {
+    catalogState: {},
+    catalogRefresh: {},
+    routeEditorDialog: {},
+  };
+  const ctx = vm.createContext({
+    catalogPromise: null,
+    catalog: {},
+    $: (id: string) => elements[id],
+    api: async (path: string) => {
+      paths.push(path);
+      if (paths.length === 2) throw Error("PRIVATE");
+      return {};
+    },
+    fillModels() {},
+    renderRoutes() {},
+    renderGuide() {},
+  });
+  vm.runInContext(
+    script.slice(
+      script.indexOf("let catalogLoaded = false"),
+      script.indexOf("function editMapping("),
+    ),
+    ctx,
+  );
+  await ctx.loadCatalog();
+  await ctx.loadCatalog();
+  await assert.rejects(ctx.loadCatalog(true));
+  assert.match(elements.catalogState.textContent, /刷新失败/);
+  assert.equal(elements.catalogRefresh.disabled, false);
+  await ctx.loadCatalog(true);
+  assert.deepEqual(paths, [
+    "catalog",
+    "catalog?refresh=1",
+    "catalog?refresh=1",
+  ]);
+  assert.doesNotMatch(
+    html.match(/<span[^>]+id="catalogState"[^>]*>/)![0],
+    /hidden/,
+  );
+});

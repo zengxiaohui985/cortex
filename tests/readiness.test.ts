@@ -1,3 +1,4 @@
+import { BackendError } from "../packages/backend-adapters/error.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { once } from "node:events";
@@ -503,4 +504,25 @@ test("release fingerprint supports absent legacy integrations and detects newly 
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("WorkBuddy startup reports carry a diagnostic stage instead of the process output", async () => {
+  const service = new ReadinessService({
+    versions,
+    probes: {
+      "workbuddy-client": async () => {
+        throw new BackendError(
+          "workbuddy_initialization_failed",
+          "PRIVATE",
+          "workbuddy_init_wait_ready",
+        );
+      },
+    },
+  });
+  const report = await service.report({
+    wb: { ...route, adapter: "workbuddy-client" },
+  });
+  assert.equal(report.mappings[0].code, "workbuddy_init_wait_ready");
+  assert.equal(report.ready, false);
+  assert.ok(!JSON.stringify(report).includes("PRIVATE"));
 });

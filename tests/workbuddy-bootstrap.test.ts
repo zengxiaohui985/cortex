@@ -186,7 +186,7 @@ test("independent host accepts only bounded startup metadata and does not forwar
   process.env.CORTEX_WORKBUDDY_BOOTSTRAP_CONSENT = "1";
   process.env.GATEWAY_API_KEY = "PRIVATE_CORTEX_KEY";
   try {
-    for (const invalid of [false, true]) {
+    for (const invalid of [false, true, "signature", "PRIVATE_STAGE"]) {
       const child: any = new EventEmitter();
       child.pid = 900001;
       child.stdout = new PassThrough();
@@ -215,7 +215,7 @@ test("independent host accepts only bounded startup metadata and does not forwar
             return child;
           }) as any,
           kill: ((pid: number) => {
-            assert.equal(pid, -900001);
+            assert.equal(pid, process.platform === "win32" ? 900001 : -900001);
             if (stopped) {
               const e: any = Error();
               e.code = "ESRCH";
@@ -233,7 +233,12 @@ test("independent host accepts only bounded startup metadata and does not forwar
         policy: "fields",
         ...(invalid ? { token: "PRIVATE_UNEXPECTED_TOKEN" } : {}),
       };
-      const wire = JSON.stringify(value) + "\n";
+      const wire =
+        JSON.stringify(
+          typeof invalid === "string"
+            ? { error: "initialization_refused", stage: invalid }
+            : value,
+        ) + "\n";
       child.stdout.write(wire.slice(0, 12));
       child.stdout.write(wire.slice(12));
       if (invalid)
@@ -241,7 +246,10 @@ test("independent host accepts only bounded startup metadata and does not forwar
           ready,
           (e: any) =>
             e.code === "workbuddy_initialization_failed" &&
-            !e.message.includes("PRIVATE"),
+            !e.message.includes("PRIVATE") &&
+            !e.reason.includes("PRIVATE") &&
+            (invalid !== "signature" ||
+              e.reason === "workbuddy_init_signature"),
         );
       else
         assert.equal(
@@ -249,7 +257,7 @@ test("independent host accepts only bounded startup metadata and does not forwar
           "http://127.0.0.1:12345/api/v1/acp",
         );
       assert.equal(options.env.GATEWAY_API_KEY, undefined);
-      assert.equal(options.detached, true);
+      assert.equal(options.detached, process.platform !== "win32");
       assert.equal(options.env.CORTEX_WORKBUDDY_RUNTIME_MODE, "model");
       await host.stop();
       assert.equal(stopped, true);
@@ -294,5 +302,59 @@ test("independent host requires authorization before spawning anything", async (
     assert.equal(spawned, false);
   } finally {
     if (old !== undefined) process.env.CORTEX_WORKBUDDY_BOOTSTRAP_CONSENT = old;
+  }
+});
+
+test("Windows waits for the named pipe, but never retries an acknowledged connection or a possible write", async () => {
+  const { runInNewContext } = await import("node:vm");
+  const { EventEmitter } = await import("node:events");
+  const source = await fs.readFile(
+    require.resolve("../packages/backend-adapters/workbuddy-bootstrap-helper.cjs"),
+    "utf8",
+  );
+  for (const mode of ["late", "errorAfterWrite", "accessDenied"]) {
+    let attempts = 0,
+      writes = 0;
+    const net = {
+      createConnection() {
+        const socket: any = new EventEmitter();
+        socket.destroy = () => {};
+        socket.write = () => {
+          writes++;
+          if (mode === "errorAfterWrite")
+            socket.emit("error", { code: "ECONNREFUSED" });
+          else socket.emit("data", '{"ok":true,"policy":"fields"}\n');
+        };
+        attempts++;
+        queueMicrotask(() => {
+          if (mode === "accessDenied") socket.emit("error", { code: "EACCES" });
+          else if (attempts < 3)
+            socket.emit("error", { code: attempts === 1 ? "ENOENT" : "EBUSY" });
+          else socket.emit("connect");
+        });
+        return socket;
+      },
+    };
+    const mod: any = { exports: {} };
+    runInNewContext(source, {
+      module: mod,
+      require: (id: string) => (id === "node:net" ? net : require(id)),
+      process: { platform: "win32", stdout: { write() {} } },
+      Buffer,
+      setTimeout,
+      clearTimeout,
+    });
+    const result = mod.exports.deliverBootstrap({
+      socketPath: "fixture",
+      pid: 1,
+      sessionId: "fixture",
+      token: "fixture",
+      bootstrap: {},
+      isAlive: () => true,
+    });
+    if (mode === "late") await result;
+    else await assert.rejects(result, /bootstrap_transport_failed/);
+    assert.equal(attempts, mode === "accessDenied" ? 1 : 3);
+    assert.equal(writes, mode === "accessDenied" ? 0 : 1);
   }
 });

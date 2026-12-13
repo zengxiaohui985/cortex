@@ -341,6 +341,7 @@ export function parseImage(url: unknown): Image {
     fail(
       "unsupported_image",
       "Use PNG, JPEG or WebP base64 data URLs; local paths and remote URLs are not fetched",
+      "image_data_url_invalid",
     );
   const bytes = Buffer.from(m![2], "base64");
   if (!bytes.length)

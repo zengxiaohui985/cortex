@@ -95,3 +95,11 @@ test("conflicts identify changed route, tool schema, context, missing or duplica
   // Unknown/external/expired tool rounds pass through statelessly instead of 409 deadlocking
   assert.equal(new ToolLedger().consume("scope", "defs", history), null);
 });
+
+test("an expired round does not block a complete history after Windows service restart", () => {
+  const ledger = new ToolLedger();
+  ledger.register("scope", "defs", [user], "", calls);
+  ledger.rounds.get(calls[0].id).expires = Date.now() - 1;
+  assert.equal(ledger.consume("scope", "defs", history), null);
+  assert.equal(ledger.calls.has(calls[0].id), false);
+});

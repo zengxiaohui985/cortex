@@ -17,7 +17,12 @@ import {
   workBuddyDormantMessage,
   inspectWorkBuddy,
 } from "../backend-adapters/workbuddy-client.ts";
-import {findInstalledDesktop,readDesktopVersion} from "../backend-adapters/desktop-layout.mjs";
+import {
+  findInstalledDesktop,
+  readDesktopVersion,
+} from "../backend-adapters/desktop-layout.mjs";
+import { locateClients } from "./locator.ts";
+import { resolveCliSpawn } from "./platform.ts";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { inspectCodex, sharedCodexServer } from "../backend-adapters/codex.ts";
@@ -65,11 +70,36 @@ export async function installedClientVersions() {
       ],
     },
   ];
+  const locations = process.platform === "win32" ? locateClients() : [];
   const versions = Object.fromEntries(
     await Promise.all(
       commands.map(async (c) => {
         try {
-          const r = await exec(c.file, c.args, {
+          const located = locations.find(
+            (item) => item.id === c.id + "-client" && item.found,
+          )?.path;
+          if (c.file === "/usr/bin/plutil" && process.platform !== "darwin") {
+            if (!located || process.platform !== "win32") return [c.id, null];
+            const { stdout } = await exec(
+              "powershell.exe",
+              [
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "(Get-Item -LiteralPath $env:CORTEX_VERSION_FILE).VersionInfo.ProductVersion",
+              ],
+              {
+                timeout: 5000,
+                windowsHide: true,
+                maxBuffer: 8192,
+                env: { ...process.env, CORTEX_VERSION_FILE: located },
+              },
+            );
+            return [c.id, stdout.match(/\d+\.\d+[^\s]*/)?.[0] ?? null];
+          }
+          const target = resolveCliSpawn(located || c.file, c.args);
+          const r = await exec(target.command, target.args, {
+            windowsHide: true,
             timeout: 3000,
             maxBuffer: 8192,
           });
@@ -87,8 +117,11 @@ export async function installedClientVersions() {
   const trae = await verifyTraeBinary().catch(() => null);
   const minimax = await verifyMiniMaxBinary().catch(() => null);
   const lobsterai = await readLobsterAIDesktopVersion().catch(() => null);
-  let qoder: string|null=null;
-  try{const layout=findInstalledDesktop("qoder");if(layout)qoder=readDesktopVersion(layout);}catch{}
+  let qoder: string | null = null;
+  try {
+    const layout = findInstalledDesktop("qoder");
+    if (layout) qoder = readDesktopVersion(layout);
+  } catch {}
   return { ...versions, workbuddy, trae, minimax, qoder, lobsterai };
 }
 export type BackendInspection = { loginRequired?: boolean; models: any[] };
@@ -217,7 +250,24 @@ export class ReadinessService {
               : error instanceof BackendError &&
                   error.code === "workbuddy_runtime_dormant"
                 ? "workbuddy_runtime_dormant"
-                : "client_unavailable",
+                : error instanceof BackendError &&
+                    error.code === "workbuddy_initialization_failed"
+                  ? error.reason || error.code
+                  : error instanceof BackendError &&
+                      [
+                        "codex_unavailable",
+                        "codex_disconnected",
+                        "trae_unavailable",
+                        "minimax_unavailable",
+                        "phanthy_unavailable",
+                        "qoder_unavailable",
+                        "workbuddy_unavailable",
+                        "lobsterai_unavailable",
+                        "client_not_found",
+                        "ambiguous_client",
+                      ].includes(error.code)
+                    ? error.code
+                    : "client_unavailable",
           checkedAt: new Date(this.now()).toISOString(),
           modelCount: 0,
           models: [],
@@ -251,7 +301,7 @@ export class ReadinessService {
           : backend.code === "catalog_incompatible"
             ? "The client model catalog is incompatible with this adapter. Recheck client versions and compatibility before submitting inference."
             : backend.code === "login_required"
-              ? "Codex is not signed in. Sign in to the local client, then retry this unsubmitted request."
+              ? "Sign in to the configured local client, then retry this unsubmitted request."
               : "The local model client or its catalog is unavailable. Open the client and check its connection before retrying.",
         backend.code,
       );

@@ -159,6 +159,7 @@ const FAILOVER_CODES = new Set([
   "workbuddy_runtime_dormant",
   "workbuddy_runtime_unavailable",
   "workbuddy_runtime_failed",
+  "workbuddy_initialization_failed",
   "workbuddy_connection_failed",
   "workbuddy_rpc_timeout",
   "workbuddy_sidecar_timeout",
@@ -192,11 +193,12 @@ const FAILOVER_CODES = new Set([
   "openai_auth_error",
   "openai_connection_failed",
   "unsupported_media",
-  "unsupported_image",
+  "phanthy_transient",
 ]);
 
 /** Single-turn backend glitches: fail over this request & session without globally cooling down the backend. */
 const PER_REQUEST_FAILOVER_CODES = new Set([
+  "unsupported_image",
   "invalid_tool_response",
   "qoder_empty_response",
   "qoder_incomplete_response",

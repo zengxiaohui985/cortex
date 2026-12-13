@@ -548,3 +548,14 @@ test("MiniMaxAdapter forwards declared effort and rejects unsupported effort", a
     (e: any) => e.code === "unsupported_parameter",
   );
 });
+
+test("manual MiniMax refresh bypasses cache and surfaces login state", async () => {
+  const { MiniMaxClient } =
+    await import("../packages/backend-adapters/minimax-client.ts");
+  const c = new MiniMaxClient();
+  c.inspect = async (force = false) => {
+    assert.equal(force, true);
+    return { loginRequired: true } as any;
+  };
+  await assert.rejects(c.models(true), { code: "minimax_login_required" });
+});

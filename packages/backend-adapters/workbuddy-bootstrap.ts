@@ -8,11 +8,29 @@ import { JsonLineReader } from "./ndjson.ts";
 import type { WorkBuddyEndpoint } from "./workbuddy-client.ts";
 export const workBuddyBootstrapEnabled = () =>
   process.env.CORTEX_WORKBUDDY_BOOTSTRAP_CONSENT === "1";
-const failed = () =>
+const stages = new Set([
+  "startup",
+  "signature",
+  "workspace",
+  "client_module",
+  "native_init",
+  "load_bootstrap",
+  "ready_pipe",
+  "launch_cli",
+  "deliver_bootstrap",
+  "wait_ready",
+  "spawn",
+  "early_exit",
+  "timeout",
+  "protocol",
+]);
+const failed = (stage?: string) =>
   new BackendError(
     "workbuddy_initialization_failed",
     "WorkBuddy 官方登录初始化失败，未发送模型请求。请检查客户端版本和登录状态。",
-    "workbuddy_initialization_failed",
+    stage && stages.has(stage)
+      ? "workbuddy_init_" + stage
+      : "workbuddy_initialization_failed",
   );
 type Ready = { ready: true; pid: number; port: number; policy: "fields" };
 export class WorkBuddyBootstrapHost {
@@ -95,7 +113,7 @@ export class WorkBuddyBootstrapHost {
           reader.push(chunk, (line) => {
             const value = JSON.parse(line);
             if (value.error) {
-              reject(failed());
+              reject(failed(value.stage));
               return false;
             }
             if (
@@ -113,13 +131,13 @@ export class WorkBuddyBootstrapHost {
             return false;
           });
         } catch {
-          reject(failed());
+          reject(failed("protocol"));
         }
       });
-      this.child.once("error", () => reject(failed()));
+      this.child.once("error", () => reject(failed("spawn")));
       this.child.once("close", () => {
         this.closed = true;
-        reject(failed());
+        reject(failed("early_exit"));
       });
     });
     void this.ready.catch(() => {});
@@ -132,7 +150,7 @@ export class WorkBuddyBootstrapHost {
     try {
       signal?.throwIfAborted();
       const bounded = new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(failed()), 35000);
+        timer = setTimeout(() => reject(failed("timeout")), 35000);
         onAbort = () => reject(signal!.reason);
         signal?.addEventListener("abort", onAbort, { once: true });
       });

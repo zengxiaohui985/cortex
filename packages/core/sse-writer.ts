@@ -96,7 +96,11 @@ export class SseWriter {
             this.pendingWrites--;
             // Writable emits the error event after a failing write callback.
             // Keep the listener until that event; disposing here can make it unhandled.
-            if (!error) this.settle();
+            if (!error && !this.disposed) {
+              // The timeout bounds inactivity, not the lifetime of a busy queue.
+              this.timer?.refresh();
+              this.settle();
+            }
           })
         ) {
           this.blocked = true;

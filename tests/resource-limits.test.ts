@@ -225,3 +225,20 @@ test("a stalled write below the high-water mark still has a bounded wait", async
   await assert.rejects(writer.flush(), { reason: "stream_drain_timeout" });
   output.destroy();
 });
+
+test("steady write completions refresh the stall deadline until the entire queue drains", async () => {
+  const output = new Writable({
+    write(_chunk, _encoding, callback) {
+      setTimeout(callback, 25);
+    },
+  });
+  const cancel = new AbortController();
+  const writer = new SseWriter(output, cancel.signal, () => cancel.abort(), {
+    drainTimeoutMs: 150,
+  });
+  for (let i = 0; i < 10; i++) writer.write("ok");
+  await writer.flush();
+  assert.equal(cancel.signal.aborted, false);
+  writer.dispose();
+  output.destroy();
+});

@@ -13,10 +13,24 @@ export function failureAdvice(
       message:
         "WorkBuddy 已打开，但后台连接尚未就绪；无需修改模型映射或重新登录。当前接入尚不能自动初始化此服务，连接恢复后再提交请求。",
     };
+  if (
+    reason?.startsWith("workbuddy_init") ||
+    code === "workbuddy_initialization_failed"
+  )
+    return {
+      action: "check_workbuddy_initialization",
+      message: "WorkBuddy 初始化失败，请在模型管理中刷新目录并查看失败步骤。",
+    };
+  if (reason === "codex_unavailable")
+    return {
+      action: "open_client",
+      message:
+        "请检查 Cortex 渠道管理中的 Codex 可执行文件路径，确认当前用户能运行 codex --version。",
+    };
   if (reason === "login_required")
     return {
       action: "sign_in",
-      message: "先在 Mac 的 Codex 客户端登录，再提交尚未发送的请求。",
+      message: "请先登录对应的本机客户端，再提交尚未发送的请求。",
     };
   if (reason === "catalog_incompatible")
     return {
@@ -42,7 +56,7 @@ export function failureAdvice(
   if (code === "backend_not_ready")
     return {
       action: "open_client",
-      message: "先打开对应的 Mac 客户端并检查连接，再重新提交。",
+      message: "请检查本机客户端或 CLI 的安装路径、登录状态和连接。",
     };
   if (reason === "model_missing_from_catalog" || code === "model_unavailable")
     return {

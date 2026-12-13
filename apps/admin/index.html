@@ -869,7 +869,6 @@
           <div class="field">
             <div class="field-label-row">
               <label for="model">调用模型</label>
-              <span class="catalog-state" id="catalogState" hidden></span>
               <button
                 id="catalogRefresh"
                 type="button"
@@ -889,6 +888,7 @@
               hidden
             />
             <datalist id="providerModelDatalist"></datalist>
+            <span class="catalog-state" id="catalogState" role="status"></span>
           </div>
         </div>
         <div id="routingPoolBox" class="field full stack" hidden>
@@ -2101,6 +2101,24 @@
       }
       function requestIssue(q) {
         const reasons = {
+          downstream_closed: "调用方提前断开连接，无法确定是手动取消还是连接中断。",
+          alias_image_disabled: "这个模型配置未启用图片输入。请核对模型能力或改用支持图片的模型。",
+          image_data_url_invalid: "请发送 PNG、JPEG 或 WebP 的 Base64 图片，不能使用文件路径或远程链接。",
+          phanthy_rate_limited: "PhanthyWork 请求受限，请稍后重试。",
+          phanthy_quota_exceeded: "PhanthyWork 可用额度不足。",
+          phanthy_auth_rejected: "PhanthyWork 拒绝了访问，请检查登录和模型权限。",
+          phanthy_context_exceeded: "请求超过模型上下文上限，请减少输入。",
+          phanthy_service_error: "PhanthyWork 上游服务暂时不可用。",
+          phanthy_invalid_request: "PhanthyWork 拒绝了请求参数。",
+          phanthy_dns_failed: "无法解析 PhanthyWork 服务地址。",
+          phanthy_connection_refused: "PhanthyWork 连接被拒绝。",
+          phanthy_connection_reset: "PhanthyWork 连接被中断。",
+          phanthy_connect_timeout: "连接 PhanthyWork 超时。",
+          phanthy_tool_index_invalid: "无法确定工具调用片段所属的调用。",
+          phanthy_tool_id_changed: "同一次工具调用的标识发生变化。",
+          phanthy_tool_type_invalid: "模型返回了不支持的工具类型。",
+          phanthy_tool_field_invalid: "模型返回的工具名称或参数格式有误。",
+          phanthy_tool_finish_mismatch: "工具调用与模型的结束标识不一致。",
           reasoning_effort_fixed_by_model:
             "此模型的思考强度由所选模型决定，请关闭客户端中的思考强度选项。",
           invalid_reasoning_effort:
@@ -2282,6 +2300,11 @@
             details.append(text("small", q.recovery.message));
           try {
             const shape = JSON.parse(q.request_shape || "{}");
+            if (Number.isInteger(shape.model_attempts))
+              details.append(text("small", "本次请求发起模型调用 " + shape.model_attempts +
+                " 次，切换渠道 " + (shape.fallback_attempts || 0) + " 次，格式修复 " +
+                (shape.format_repairs || 0) + " 次"));
+            if (q.task_id) details.append(text("small", "任务标识 " + q.task_id));
             const jsonReasons = {
               1: "字符串中存在未转义的换行或控制字符",
               2: "字符串中的转义格式无效",
@@ -2792,7 +2815,27 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
         select.value = value || "";
 
         const info = catalog[backend];
-        $("catalogState").textContent = info?.error
+        const preview = backend === "workbuddy-client" && items.find(m => m.runtimeError);
+        const step = {
+          workbuddy_init_signature: "校验客户端签名",
+          workbuddy_init_workspace: "检查运行目录",
+          workbuddy_init_client_module: "加载官方客户端模块",
+          workbuddy_init_native_init: "初始化客户端组件",
+          workbuddy_init_load_bootstrap: "加载登录状态",
+          workbuddy_init_ready_pipe: "创建通信管道",
+          workbuddy_init_launch_cli: "启动内置 CLI",
+          workbuddy_init_deliver_bootstrap: "连接内置 CLI",
+          workbuddy_init_wait_ready: "等待 CLI 就绪",
+          workbuddy_init_timeout: "等待初始化超时",
+          workbuddy_init_early_exit: "子进程提前退出",
+          workbuddy_init_protocol: "解析启动响应",
+          workbuddy_init_spawn: "启动客户端进程",
+        }[preview?.runtimeReason];
+        $("catalogState").textContent = preview
+          ? "桌面目录有 " + items.length + " 个模型，初始化失败，暂时无法调用（" + (step || preview.runtimeReason) + "）"
+          : info?.error === "minimax_login_required"
+          ? "请先登录 MiniMax Code CLI，再刷新模型列表。"
+          : info?.error
           ? "读取失败：" + info.error
           : items.length
             ? items.length +
@@ -2801,9 +2844,9 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
               items.some((m) => m.catalogSource === "desktop_export")
                 ? "（桌面目录；WorkBuddy 已打开，后台模型服务尚未就绪）"
                 : "")
-            : catalogPromise
-              ? "读取中…"
-              : "";
+            : info
+              ? "客户端没有返回可选模型。"
+              : catalogPromise ? "读取中…" : "";
         updateModelControls();
       }
       function updateModelControls(preferredEffort) {
@@ -3241,7 +3284,7 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
         if (catalogPromise) return catalogPromise;
         $("catalogState").textContent = "正在读取客户端模型列表…";
         $("catalogRefresh").disabled = true;
-        catalogPromise = api("catalog")
+        catalogPromise = api(force ? "catalog?refresh=1" : "catalog")
           .then((data) => {
             catalog = data;
             catalogLoaded = true;
@@ -3250,6 +3293,10 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
             renderRoutes();
             renderGuide();
             return data;
+          })
+          .catch((error) => {
+            $("catalogState").textContent = "模型列表刷新失败，请稍后重试。";
+            throw error;
           })
           .finally(() => {
             catalogPromise = null;

@@ -15,6 +15,8 @@ import {
   responsesToOpenAIRequest,
 } from "../../packages/core/protocol-ir.ts";
 import { StringDecoder } from "node:string_decoder";
+import { BackendError } from "../../packages/backend-adapters/error.ts";
+import { emitErrorEvent } from "../../packages/core/error-log.ts";
 
 export type BridgeProtocol = "anthropic" | "openai-responses";
 
@@ -33,6 +35,16 @@ export async function handleBridgedProtocol(
   try {
     rawBody = await body(req);
   } catch {
+    emitErrorEvent({
+      event: "bridge_invalid_json",
+      request_id: deps.id,
+      endpoint: protocol === "anthropic" ? "/v1/messages" : "/v1/responses",
+      http_status: 400,
+      stage: "parse_request",
+      error_code: "invalid_json",
+      error_reason: "bridge_invalid_json",
+      duration_ms: Date.now() - deps.started,
+    });
     return json(res, 400, {
       error: {
         type: "invalid_request_error",
@@ -91,7 +103,16 @@ export async function handleBridgedProtocol(
         output += translator.finish();
         continue;
       }
-      const parsed = JSON.parse(joined);
+      let parsed: any;
+      try {
+        parsed = JSON.parse(joined);
+      } catch {
+        throw new BackendError(
+          "internal_error",
+          "Failed to parse internal SSE frame during protocol translation",
+          "bridge_sse_parse_failed",
+        );
+      }
       if (parsed.error) {
         const { code, message } = parsed.error;
         const failure =
@@ -122,7 +143,11 @@ export async function handleBridgedProtocol(
   });
   capture.destroy = () => res.destroy();
   const onDrain = () => capture.emit("drain");
-  const onFailure = () => res.destroy();
+  const onFailure = (err: Error) => {
+    capture.destroyed = true;
+    if (capture.listenerCount("error") > 0) capture.emit("error", err);
+    res.destroy();
+  };
   res.on("drain", onDrain);
   res.on("error", onFailure);
   capture.headersSent = false;
@@ -144,11 +169,17 @@ export async function handleBridgedProtocol(
     headersSent = true;
     capture.headersSent = true;
     if (isSse && !res.headersSent) {
-      res.writeHead(status, {
+      const forwarded: Record<string, any> = {
         "content-type": "text/event-stream; charset=utf-8",
         "cache-control": "no-cache, no-transform",
         connection: "keep-alive",
-      });
+      };
+      for (const [k, v] of Object.entries(capturedHeaders)) {
+        if (k.startsWith("x-gateway-") || k === "x-cortex-request-id") {
+          forwarded[k] = v;
+        }
+      }
+      res.writeHead(status, forwarded);
     }
     return capture;
   };
@@ -165,7 +196,16 @@ export async function handleBridgedProtocol(
     if (isSse) {
       sseBuffer += decoder.write(buf);
       const output = translateFrames();
-      if (output) return res.write(output, callback);
+      if (output) {
+        if (res.destroyed || res.writableEnded) {
+          if (callback)
+            queueMicrotask(() =>
+              callback(new Error("Client response stream closed")),
+            );
+          return false;
+        }
+        return res.write(output, callback);
+      }
     } else {
       jsonChunks.push(buf);
     }

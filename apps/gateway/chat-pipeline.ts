@@ -10,6 +10,14 @@ import {
 import { schedulingIdentity } from "../../packages/core/workloads.ts";
 import { SseWriter } from "../../packages/core/sse-writer.ts";
 import {
+  emitErrorEvent,
+  FAILURE_STAGES,
+  FAILURE_STAGE_NAMES,
+  SSE_DIAGNOSTIC_KEYS,
+  UPSTREAM_STREAM_DIAGNOSTIC_KEYS,
+  WORKBUDDY_INIT_DETAIL_NAMES,
+} from "../../packages/core/error-log.ts";
+import {
   isFailoverEligibleError,
   sanitizePublicErrorMessage,
   type DecisionCandidateTrace,
@@ -114,6 +122,9 @@ export async function handleChatCompletions(
     let consumed: string | null = null,
       dispatched = false,
       backendCompleted = false;
+    let currentStage: number = FAILURE_STAGES.parse_request;
+    let streamRequested = false;
+    let lastHttpStatus: number | undefined;
     const record = (
       status: string,
       errorCode?: string,
@@ -121,6 +132,18 @@ export async function handleChatCompletions(
     ) => {
       if (recorded) return;
       recorded = true;
+      if (sse) {
+        for (const [k, v] of Object.entries(sse.snapshot())) {
+          if (Number.isFinite(v) && requestShape[k] === undefined) {
+            requestShape[k] = v;
+          }
+        }
+      }
+      if (status !== "succeeded") {
+        requestShape.failure_stage ??= currentStage;
+        if (lastHttpStatus !== undefined)
+          requestShape.http_status = lastHttpStatus;
+      }
       progress.update(
         progressId,
         status === "succeeded"
@@ -153,6 +176,7 @@ export async function handleChatCompletions(
         if (extraUsage)
           requestShape.additional_total_tokens = extraUsage.totalTokens;
       }
+      const durationMs = Date.now() - started;
       store.record({
         id,
         alias,
@@ -163,7 +187,7 @@ export async function handleChatCompletions(
         status,
         errorCode,
         errorReason,
-        durationMs: Date.now() - started,
+        durationMs,
         ignoredParameters,
         usage: meteredUsage,
         usageStatus: meteredUsage
@@ -189,6 +213,70 @@ export async function handleChatCompletions(
         workload: execution?.kind,
         workloadSource: execution?.source,
       });
+      if (status !== "succeeded") {
+        const endpoint =
+          deps.bridgeProtocol === "anthropic"
+            ? "/v1/messages"
+            : deps.bridgeProtocol === "openai-responses"
+              ? "/v1/responses"
+              : "/v1/chat/completions";
+        const sseMetrics: Record<string, number> = {};
+        for (const k of SSE_DIAGNOSTIC_KEYS) {
+          if (Number.isFinite(requestShape[k])) sseMetrics[k] = requestShape[k];
+        }
+        const extraMetrics: Record<string, number> = {};
+        for (const k of [
+          "model_attempts",
+          "fallback_attempts",
+          "format_repairs",
+          "backend_dispatched",
+          "backend_completed",
+          "client_content_exposed",
+          "upstream_response_bytes",
+          "upstream_sse_frames",
+          "upstream_tool_deltas",
+          "upstream_done_received",
+          "upstream_finish_code",
+          "model_elapsed_ms",
+          "model_idle_ms",
+          "model_progress_events",
+          "model_body_chars",
+          "model_summary_chars",
+          "tool_json_error_category",
+        ]) {
+          if (Number.isFinite(requestShape[k]))
+            extraMetrics[k] = requestShape[k];
+        }
+        const wbDetail =
+          Number.isFinite(requestShape.workbuddy_init_detail) &&
+          requestShape.workbuddy_init_detail > 0
+            ? WORKBUDDY_INIT_DETAIL_NAMES[requestShape.workbuddy_init_detail]
+            : undefined;
+        emitErrorEvent({
+          event: status === "cancelled" ? "request_cancelled" : "request_failed",
+          request_id: id,
+          endpoint,
+          alias,
+          backend: selected?.adapter,
+          model: selected?.model,
+          status,
+          http_status: lastHttpStatus,
+          stage: FAILURE_STAGE_NAMES[requestShape.failure_stage] ?? "unknown",
+          error_code: errorCode,
+          error_reason: errorReason,
+          detail: wbDetail,
+          duration_ms: durationMs,
+          first_content_ms: firstContentMs,
+          first_reasoning_ms: firstReasoningMs,
+          stream: streamRequested,
+          task_id: execution?.task,
+          upstream_status: requestShape.upstream_status,
+          exit_code: requestShape.workbuddy_exit_code,
+          timings: backendTimings,
+          sse: sseMetrics,
+          metrics: extraMetrics,
+        });
+      }
     };
     const cancel = new AbortController();
     const responseCancel = new AbortController();
@@ -198,7 +286,22 @@ export async function handleChatCompletions(
       if (!res.writableEnded) {
         cancel.abort();
         responseCancel.abort();
-        if (alias) record("cancelled", "cancelled", "downstream_closed");
+        if (alias) {
+          const sseErr = sse?.error instanceof BackendError ? sse.error : null;
+          if (sseErr) {
+            for (const key of SSE_DIAGNOSTIC_KEYS)
+              if (Number.isFinite(sseErr.diagnostics[key]))
+                requestShape[key] = sseErr.diagnostics[key];
+            currentStage = FAILURE_STAGES.downstream_write;
+            record(
+              sseErr.code === "cancelled" ? "cancelled" : "failed",
+              sseErr.code,
+              sseErr.reason,
+            );
+          } else {
+            record("cancelled", "cancelled", "downstream_closed");
+          }
+        }
       }
     });
   Object.assign(requestShape, execution.numeric);
@@ -233,6 +336,8 @@ export async function handleChatCompletions(
       )
         fail("invalid_request", "Expected an object with model");
       alias = value.model;
+      streamRequested = Boolean(value.stream);
+      currentStage = FAILURE_STAGES.route_select;
       selected = Object.hasOwn(config.aliases, alias!)
         ? config.aliases[alias!]
         : null;
@@ -594,6 +699,7 @@ export async function handleChatCompletions(
             capabilities: { ...selected.capabilities, reasoning },
           }),
       );
+      currentStage = FAILURE_STAGES.tool_ledger;
       consumed = ledger.consume(
         scope,
         definitions,
@@ -729,6 +835,7 @@ export async function handleChatCompletions(
           : undefined;
         try {
           if (readiness) {
+            currentStage = FAILURE_STAGES.preflight;
             const checking = Date.now();
             const checked = await readiness.assertRoute(selected, {
               images: normalized.images.length > 0,
@@ -741,6 +848,7 @@ export async function handleChatCompletions(
             backendTimings.preflight_ms = Date.now() - checking;
             requestShape.preflight_passed = 1;
           }
+          currentStage = FAILURE_STAGES.queue;
           const runResult = await scheduler.run<{
             output: { content: string; usage: unknown; reasoning?: string };
             parsed: { content: string; toolCalls: any[] };
@@ -786,6 +894,7 @@ export async function handleChatCompletions(
                     ]
                   : normalized.messages;
                 try {
+                  currentStage = FAILURE_STAGES.backend_connect;
                   progress.update(progressId, "connecting_client");
                   backendTimings.backend_started_ms ??= Date.now() - started;
                   attemptsStarted++;
@@ -858,6 +967,13 @@ export async function handleChatCompletions(
                         if (states[stage]) {
                           progress.update(progressId, states[stage]);
                           backendTimings[stage] ??= Date.now() - started;
+                          if (
+                            stage === "turn_ack_ms" ||
+                            stage === "first_summary_ms" ||
+                            stage === "first_body_ms"
+                          ) {
+                            currentStage = FAILURE_STAGES.backend_stream;
+                          }
                         }
                       },
                       onInputStats: (stats: Record<string, number>) => {
@@ -887,6 +1003,8 @@ export async function handleChatCompletions(
                           "modified_response_chars",
                           "raw_frame_present",
                           "modified_frame_present",
+                          "upstream_status",
+                          ...UPSTREAM_STREAM_DIAGNOSTIC_KEYS,
                         ])
                           if (Number.isFinite(stats[key]) && stats[key] >= 0)
                             requestShape[key] =
@@ -947,6 +1065,7 @@ export async function handleChatCompletions(
                       "Answer exceeds the local memory protection limit",
                       "output_size_limit",
                     );
+                  currentStage = FAILURE_STAGES.tool_parse;
                   const parsed = nativeTools
                     ? nativeToolResult(
                         output,
@@ -1232,6 +1351,7 @@ export async function handleChatCompletions(
         }
       }
       const finish = parsed.toolCalls.length ? "tool_calls" : "stop";
+      currentStage = FAILURE_STAGES.downstream_write;
       if (value.stream) {
         flushReasoning(true);
         if (mwCtx.privacyMasking && emitted) {
@@ -1303,7 +1423,10 @@ export async function handleChatCompletions(
         cancel.signal.reason.reason === "request_total_timeout"
       )
         error = cancel.signal.reason;
-      else if (sse?.error) error = sse.error;
+      else if (sse?.error) {
+        error = sse.error;
+        currentStage = FAILURE_STAGES.downstream_write;
+      }
       // Display summaries are not executable output. A known-completed invalid
       // response may release an identical continuation even after a summary.
       // Body/tool output or an uncertain backend outcome still blocks replay.
@@ -1352,6 +1475,8 @@ export async function handleChatCompletions(
           "timeout_first_progress_ms",
           "timeout_idle_ms",
           "timeout_total_ms",
+          ...SSE_DIAGNOSTIC_KEYS,
+          ...UPSTREAM_STREAM_DIAGNOSTIC_KEYS,
         ])
           if (Number.isFinite(error.diagnostics[key]))
             requestShape[key] = error.diagnostics[key];
@@ -1369,6 +1494,39 @@ export async function handleChatCompletions(
           : cancel.signal.aborted
             ? "cancelled"
             : "internal_error";
+      const status =
+        code === "quota_exceeded" ? 402 : code === "request_too_large"
+          ? 400
+          : [
+                "invalid_tool_response",
+                "phanthy_stream_error",
+                "phanthy_rejected",
+                "workbuddy_initialization_failed",
+                "codex_turn_failed",
+                "backend_not_ready",
+                "upstream_too_large",
+                "downstream_too_large",
+                "downstream_timeout",
+                "queue_timeout",
+                "codex_cleanup_failed",
+                "upstream_timeout",
+                "codex_disconnected",
+              ].includes(code)
+            ? 422
+            : code === "model_unavailable" || code === "key_not_found"
+              ? 404
+              : code.endsWith("_conflict")
+                ? 409
+                : code === "queue_full" || code === "resource_limit" || code === "rate_limited"
+                  ? 429
+                  : ["upstream_timeout", "queue_timeout"].includes(code)
+                    ? 504
+                    : /^(invalid_request|invalid_config|unsupported_)/.test(
+                          code,
+                        )
+                      ? 400
+                      : 502;
+      lastHttpStatus = res.headersSent ? 200 : status;
       record(
         code === "cancelled" ? "cancelled" : "failed",
         code,
@@ -1417,38 +1575,6 @@ export async function handleChatCompletions(
       sse?.dispose();
       // OpenCode v1 treats every HTTP 413 as model context overflow and compacts.
       // These are local transport/media limits, not model token-window failures.
-      const status =
-        code === "quota_exceeded" ? 402 : code === "request_too_large"
-          ? 400
-          : [
-                "invalid_tool_response",
-                "phanthy_stream_error",
-                "phanthy_rejected",
-                "workbuddy_initialization_failed",
-                "codex_turn_failed",
-                "backend_not_ready",
-                "upstream_too_large",
-                "downstream_too_large",
-                "downstream_timeout",
-                "queue_timeout",
-                "codex_cleanup_failed",
-                "upstream_timeout",
-                "codex_disconnected",
-              ].includes(code)
-            ? 422
-            : code === "model_unavailable" || code === "key_not_found"
-              ? 404
-              : code.endsWith("_conflict")
-                ? 409
-                : code === "queue_full" || code === "resource_limit" || code === "rate_limited"
-                  ? 429
-                  : ["upstream_timeout", "queue_timeout"].includes(code)
-                    ? 504
-                    : /^(invalid_request|invalid_config|unsupported_)/.test(
-                          code,
-                        )
-                      ? 400
-                      : 502;
       json(res, status, {
         error: {
           code,

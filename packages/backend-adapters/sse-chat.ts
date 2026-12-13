@@ -127,6 +127,33 @@ export async function runOpenAISseChat(
   headTimer.unref();
 
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  let bytes = 0;
+  let framesReceived = 0;
+  let toolDeltasReceived = 0;
+  let finish: string | null = null;
+  let done = false;
+  let upstreamStatus: number | undefined;
+  const finishCode = (value: string | null) =>
+    value === null
+      ? 0
+      : value === "stop"
+        ? 1
+        : value === "tool_calls"
+          ? 2
+          : value === "length"
+            ? 3
+            : value === "content_filter"
+              ? 4
+              : 5;
+  const streamDiagnostics = () => ({
+    ...deadline.diagnostics(),
+    upstream_response_bytes: bytes,
+    upstream_sse_frames: framesReceived,
+    upstream_tool_deltas: toolDeltasReceived,
+    upstream_done_received: done ? 1 : 0,
+    upstream_finish_code: finishCode(finish),
+    ...(upstreamStatus !== undefined ? { upstream_status: upstreamStatus } : {}),
+  });
   try {
     if (!options.nativeChat) {
       throw new BackendError(
@@ -155,6 +182,7 @@ export async function runOpenAISseChat(
 
     const response = await params.send(body, linked);
     clearTimeout(headTimer);
+    upstreamStatus = response.status;
     if (!response.ok) throw await params.onHttpError(response);
 
     options.onStage?.("turn_ack_ms");
@@ -162,10 +190,7 @@ export async function runOpenAISseChat(
       reasoning = "",
       usage = null as ReturnType<typeof normalizeChatUsage>;
     let contentBytes = 0,
-      reasoningBytes = 0,
-      bytes = 0;
-    let finish: string | null = null,
-      done = false;
+      reasoningBytes = 0;
     const calls = new Map<number, any>();
 
     const piece = (chunk: any) => {
@@ -266,6 +291,7 @@ export async function runOpenAISseChat(
           }
         }
         if (Array.isArray(delta.tool_calls)) {
+          toolDeltasReceived += delta.tool_calls.length;
           for (const c of delta.tool_calls) {
             if (!c || typeof c !== "object")
               throw new BackendError(
@@ -284,6 +310,15 @@ export async function runOpenAISseChat(
                     ([, item]) => item.id === c.id,
                   );
                   if (matches.length === 1) index = matches[0][0];
+                  else if (
+                    matches.length === 0 &&
+                    typeof c.function?.name === "string" &&
+                    c.function.name.length > 0
+                  ) {
+                    let next = calls.size;
+                    while (calls.has(next)) next++;
+                    index = next;
+                  }
                 } else if (
                   calls.size === 1 &&
                   c.id == null &&
@@ -326,7 +361,12 @@ export async function runOpenAISseChat(
               }
               item.id = c.id;
             }
-            if (strict && c.type != null && c.type !== "function") {
+            if (
+              strict &&
+              c.type != null &&
+              c.type !== "" &&
+              c.type !== "function"
+            ) {
               throw new BackendError(
                 "invalid_upstream_response",
                 "Unsupported tool type",
@@ -397,6 +437,7 @@ export async function runOpenAISseChat(
         done = true;
         return;
       }
+      framesReceived++;
       try {
         piece(JSON.parse(data));
       } catch (e) {
@@ -494,10 +535,7 @@ export async function runOpenAISseChat(
       .sort(([a], [b]) => a - b)
       .map(([, c], idx) => (strict ? c : { ...c, id: c.id || `call_${idx}` }));
 
-    options.onInputStats?.({
-      ...deadline.diagnostics(),
-      upstream_response_bytes: bytes,
-    });
+    options.onInputStats?.(streamDiagnostics());
     return {
       content,
       usage,
@@ -505,9 +543,22 @@ export async function runOpenAISseChat(
       nativeToolCalls,
     };
   } catch (e) {
-    if (linked.aborted) throw linked.reason;
-    if (e instanceof BackendError) throw e;
-    throw params.onConnectionError(e);
+    const diag = streamDiagnostics();
+    options.onInputStats?.(diag);
+    if (linked.aborted) {
+      const reasonErr = linked.reason;
+      if (reasonErr instanceof BackendError) {
+        reasonErr.diagnostics = { ...diag, ...reasonErr.diagnostics };
+      }
+      throw reasonErr;
+    }
+    if (e instanceof BackendError) {
+      e.diagnostics = { ...diag, ...e.diagnostics };
+      throw e;
+    }
+    const connErr = params.onConnectionError(e);
+    connErr.diagnostics = { ...diag, ...connErr.diagnostics };
+    throw connErr;
   } finally {
     clearInterval(watch);
     clearTimeout(headTimer);

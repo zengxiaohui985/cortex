@@ -2223,9 +2223,45 @@
             "Trae 提示上下文已满，请压缩上下文或新建对话。",
           workbuddy_executor_exit_unconfirmed:
             "尚未确认 WorkBuddy 执行进程退出，请检查官方客户端。",
+          workbuddy_init_signature:
+            "WorkBuddy 签名校验失败，请检查官方安装来源。",
+          workbuddy_init_workspace:
+            "WorkBuddy 初始化临时目录校验失败，请检查系统临时目录权限。",
+          workbuddy_init_client_module:
+            "WorkBuddy 客户端核心模块接口不兼容，请检查客户端版本。",
+          workbuddy_init_native_init:
+            "WorkBuddy 原生存储模块初始化失败，请检查客户端版本与完整性。",
+          workbuddy_init_load_bootstrap:
+            "WorkBuddy 无法读取本地登录凭证，请确认官方客户端已登录且授权有效。",
+          workbuddy_init_ready_pipe:
+            "WorkBuddy 本地就绪管道监听失败。",
+          workbuddy_init_launch_cli:
+            "WorkBuddy 内置 CLI 启动失败。",
+          workbuddy_init_deliver_bootstrap:
+            "WorkBuddy 初始化凭证投递失败（CLI 未能及时建立管道或提前退出）。",
+          workbuddy_init_wait_ready:
+            "WorkBuddy 内置 CLI 启动后未在预期时间内返回就绪信号。",
+          workbuddy_init_early_exit:
+            "WorkBuddy 初始化进程在就绪前提前退出。",
+          workbuddy_init_timeout:
+            "WorkBuddy 初始化超时，请检查官方客户端状态。",
+          workbuddy_init_spawn:
+            "无法启动 WorkBuddy 官方执行文件，请检查渠道路径。",
+          workbuddy_init_protocol:
+            "WorkBuddy 初始化进程输出了异常协议数据。",
           phanthy_empty_response: "PhanthyWork 没有返回正文或工具调用。",
           phanthy_header_timeout:
             "PhanthyWork 在 90 秒内没有返回响应，请检查客户端和网络。",
+          phanthy_desktop_unavailable:
+            "未检测到运行中的 PhanthyWork 桌面客户端网关，请确认客户端已打开并登录。",
+          phanthy_catalog_timeout:
+            "获取 PhanthyWork 模型目录超时，请检查网络连接。",
+          downstream_closed: "调用方在响应结束前主动关闭了连接。",
+          downstream_aborted: "调用方中止了本次请求。",
+          downstream_stream_error: "向下游调用方写入响应时连接出错。",
+          downstream_write_failed: "向下游调用方写入流式分片失败。",
+          stream_drain_timeout:
+            "下游调用方超过 120 秒未继续读取流式响应（或写入回调未完成）。",
         };
         if (reasons[q.error_reason]) return reasons[q.error_reason];
         if (/^phanthy_http_\d{3}$/.test(q.error_reason || ""))
@@ -2303,8 +2339,98 @@
             details.append(text("small", q.recovery.message));
           try {
             const shape = JSON.parse(q.request_shape || "{}");
+            const timings = JSON.parse(q.backend_timings || "{}");
             const endpoint = ["/v1/chat/completions", "/v1/messages", "/v1/responses"][shape.wire_protocol];
             if (endpoint) details.append(text("small", "请求接口 " + endpoint));
+            const stageNames = {
+              1: "解析请求 (parse_request)",
+              2: "路由与能力检查 (route_select)",
+              3: "工具台账校验 (tool_ledger)",
+              4: "渠道预检 (preflight)",
+              5: "调度排队 (queue)",
+              6: "后端连接 (backend_connect)",
+              7: "上游流式读取 (backend_stream)",
+              8: "工具响应解析 (tool_parse)",
+              9: "下游流式写入 (downstream_write)",
+            };
+            if (stageNames[shape.failure_stage])
+              details.append(text("small", "失败阶段：" + stageNames[shape.failure_stage]));
+            if (Number.isInteger(shape.http_status))
+              details.append(text("small", "网关返回 HTTP " + shape.http_status));
+            if (Number.isInteger(shape.upstream_status) || Number.isInteger(shape.upstream_sse_frames)) {
+              const upParts = [];
+              if (Number.isInteger(shape.upstream_status)) upParts.push("HTTP " + shape.upstream_status);
+              if (Number.isInteger(shape.upstream_sse_frames)) upParts.push("收到 " + shape.upstream_sse_frames + " 帧");
+              if (Number.isInteger(shape.upstream_tool_deltas) && shape.upstream_tool_deltas > 0) upParts.push("工具分片 " + shape.upstream_tool_deltas);
+              if (Number.isInteger(shape.upstream_response_bytes)) upParts.push("共 " + shape.upstream_response_bytes + " B");
+              if (shape.upstream_done_received === 1) upParts.push("已收 [DONE]");
+              const finishMap = { 1: "stop", 2: "tool_calls", 3: "length", 4: "content_filter", 5: "other" };
+              if (finishMap[shape.upstream_finish_code]) upParts.push("finish=" + finishMap[shape.upstream_finish_code]);
+              if (upParts.length) details.append(text("small", "上游状态：" + upParts.join(" · ")));
+            }
+            if (Number.isInteger(shape.sse_writes) && (shape.sse_writes > 0 || shape.sse_close_cause > 0)) {
+              const closeCauses = {
+                1: "signal_abort",
+                2: "target_close",
+                3: "target_error",
+                4: "write_cb_error",
+                5: "drain_timeout",
+                6: "queue_limit",
+                7: "sync_throw",
+              };
+              const sseParts = [
+                "已写 " + shape.sse_writes + " 帧 (" + (shape.sse_bytes || 0) + " B)",
+                "待完成回调 " + (shape.sse_pending_writes || 0),
+                "阻塞=" + (shape.sse_blocked ? "是" : "否"),
+              ];
+              if (shape.sse_drain_waits > 0 || shape.sse_drain_wait_ms > 0)
+                sseParts.push("等待 drain " + (shape.sse_drain_wait_ms || 0) + "ms (" + (shape.sse_drain_waits || 0) + "次)");
+              if (closeCauses[shape.sse_close_cause])
+                sseParts.push("关闭原因=" + closeCauses[shape.sse_close_cause]);
+              details.append(text("small", "下游流状态：" + sseParts.join(" · ")));
+            }
+            const wbDetails = {
+              1: "consent_required",
+              2: "unverified_official_runtime",
+              3: "unsupported_runtime",
+              4: "invalid_signature",
+              5: "invalid_config",
+              6: "invalid_workspace",
+              7: "bootstrap_interface_unavailable",
+              8: "bootstrap_unavailable",
+              9: "unsafe_keyblob",
+              10: "invalid_runtime_mode",
+              11: "child_spawn_failed",
+              12: "child_exited",
+              13: "unsafe_bootstrap_receiver",
+              14: "unverified_bootstrap_receiver",
+              15: "bootstrap_timeout",
+              16: "invalid_bootstrap_ack",
+              17: "bootstrap_rejected",
+              18: "bootstrap_transport_failed",
+              19: "bootstrap_transport_closed",
+              20: "bootstrap_receiver_missing",
+              21: "ready_timeout",
+            };
+            if (wbDetails[shape.workbuddy_init_detail] || Number.isInteger(shape.workbuddy_exit_code)) {
+              const wbParts = [];
+              if (wbDetails[shape.workbuddy_init_detail]) wbParts.push("细分原因=" + wbDetails[shape.workbuddy_init_detail]);
+              if (Number.isInteger(shape.workbuddy_exit_code)) wbParts.push("进程退出码=" + shape.workbuddy_exit_code);
+              details.append(text("small", "WorkBuddy 初始化：" + wbParts.join(" · ")));
+            }
+            const timingParts = [];
+            for (const [tk, label] of [
+              ["preflight_ms", "预检"],
+              ["queue_ms", "排队"],
+              ["client_ready_ms", "客户端就绪"],
+              ["turn_ack_ms", "响应确认"],
+              ["first_summary_ms", "首段思考"],
+              ["first_body_ms", "首段正文"],
+            ]) {
+              if (Number.isFinite(timings[tk])) timingParts.push(label + " " + duration(timings[tk]));
+            }
+            if (timingParts.length)
+              details.append(text("small", "阶段耗时：" + timingParts.join(" · ")));
             if (Number.isInteger(shape.model_attempts))
               details.append(text("small", "本次请求发起模型调用 " + shape.model_attempts +
                 " 次，切换渠道 " + (shape.fallback_attempts || 0) + " 次，格式修复 " +

@@ -974,7 +974,12 @@ export function nativeToolResult(
     const tool = tools.get(c?.function?.name);
     let args;
     try {
-      args = JSON.parse(c.function.arguments);
+      const rawArgs =
+        typeof c?.function?.arguments === "string" &&
+        !c.function.arguments.trim()
+          ? "{}"
+          : c.function.arguments;
+      args = JSON.parse(rawArgs);
     } catch {
       fail(
         "invalid_tool_response",

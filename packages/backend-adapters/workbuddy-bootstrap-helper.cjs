@@ -269,7 +269,7 @@ async function main() {
     process.env.CODEBUDDY_CONFIG_DIR !== config
   )
     throw Error("invalid_config");
-  const cwd = process.cwd(),
+  const cwd = fs.realpathSync(process.cwd()),
     cwdStat = fs.lstatSync(cwd);
   const tmpPrefix = fs.realpathSync(os.tmpdir()) + path.sep;
   if (
@@ -478,9 +478,44 @@ async function main() {
       throw Error("child_exited");
     announced = true;
     send({ ready: true, pid: child.pid, port, policy: "fields" });
-  } catch {
+  } catch (err) {
+    const allowedDetails = new Set([
+      "consent_required",
+      "unverified_official_runtime",
+      "unsupported_runtime",
+      "invalid_signature",
+      "invalid_config",
+      "invalid_workspace",
+      "bootstrap_interface_unavailable",
+      "bootstrap_unavailable",
+      "unsafe_keyblob",
+      "invalid_runtime_mode",
+      "child_spawn_failed",
+      "child_exited",
+      "unsafe_bootstrap_receiver",
+      "unverified_bootstrap_receiver",
+      "bootstrap_timeout",
+      "invalid_bootstrap_ack",
+      "bootstrap_rejected",
+      "bootstrap_transport_failed",
+      "bootstrap_transport_closed",
+      "bootstrap_receiver_missing",
+      "ready_timeout",
+    ]);
+    const detail =
+      typeof err?.message === "string" && allowedDetails.has(err.message)
+        ? err.message
+        : "unknown";
+    const exitCode = Number.isInteger(child?.exitCode)
+      ? child.exitCode
+      : undefined;
     await stop();
-    send({ error: "official_initialization_failed", stage: phase });
+    send({
+      error: "official_initialization_failed",
+      stage: phase,
+      detail,
+      ...(exitCode !== undefined ? { exitCode } : {}),
+    });
     process.exitCode = 1;
     process.stdin.destroy();
   }

@@ -6,6 +6,11 @@ import { setTimeout as delay } from "node:timers/promises";
 import { BackendError } from "./error.ts";
 import { JsonLineReader } from "./ndjson.ts";
 import type { WorkBuddyEndpoint } from "./workbuddy-client.ts";
+import {
+  emitErrorEvent,
+  WORKBUDDY_INIT_DETAILS,
+  type WorkBuddyInitDetail,
+} from "../core/error-log.ts";
 export const workBuddyBootstrapEnabled = () =>
   process.env.CORTEX_WORKBUDDY_BOOTSTRAP_CONSENT === "1";
 const stages = new Set([
@@ -24,14 +29,45 @@ const stages = new Set([
   "timeout",
   "protocol",
 ]);
-const failed = (stage?: string) =>
-  new BackendError(
+const failed = (
+  stage?: string,
+  detail?: string,
+  exitCode?: number | null,
+) => {
+  const safeStage = stage && stages.has(stage) ? stage : undefined;
+  const safeDetail: WorkBuddyInitDetail | undefined =
+    detail && Object.hasOwn(WORKBUDDY_INIT_DETAILS, detail)
+      ? (detail as WorkBuddyInitDetail)
+      : undefined;
+  const diagnostics: Record<string, number> = {};
+  if (safeDetail) {
+    diagnostics.workbuddy_init_detail = WORKBUDDY_INIT_DETAILS[safeDetail];
+  }
+  if (typeof exitCode === "number" && Number.isInteger(exitCode)) {
+    diagnostics.workbuddy_exit_code = exitCode;
+  }
+  const reason = safeStage
+    ? "workbuddy_init_" + safeStage
+    : "workbuddy_initialization_failed";
+  emitErrorEvent({
+    event: "workbuddy_init_failed",
+    backend: "workbuddy-client",
+    stage: safeStage ?? "unknown",
+    error_code: "workbuddy_initialization_failed",
+    error_reason: reason,
+    detail: safeDetail,
+    exit_code:
+      typeof exitCode === "number" && Number.isInteger(exitCode)
+        ? exitCode
+        : undefined,
+  });
+  return new BackendError(
     "workbuddy_initialization_failed",
     "WorkBuddy 官方登录初始化失败，未发送模型请求。请检查客户端版本和登录状态。",
-    stage && stages.has(stage)
-      ? "workbuddy_init_" + stage
-      : "workbuddy_initialization_failed",
+    reason,
+    { diagnostics },
   );
+};
 type Ready = { ready: true; pid: number; port: number; policy: "fields" };
 export class WorkBuddyBootstrapHost {
   private child: ChildProcessWithoutNullStreams;
@@ -113,7 +149,7 @@ export class WorkBuddyBootstrapHost {
           reader.push(chunk, (line) => {
             const value = JSON.parse(line);
             if (value.error) {
-              reject(failed(value.stage));
+              reject(failed(value.stage, value.detail, value.exitCode));
               return false;
             }
             if (
@@ -135,9 +171,9 @@ export class WorkBuddyBootstrapHost {
         }
       });
       this.child.once("error", () => reject(failed("spawn")));
-      this.child.once("close", () => {
+      this.child.once("close", (code) => {
         this.closed = true;
-        reject(failed("early_exit"));
+        reject(failed("early_exit", undefined, code));
       });
     });
     void this.ready.catch(() => {});

@@ -11,6 +11,7 @@ import {
 } from "./phanthywork/identity.mjs";
 import { createDeviceHeader } from "./phanthywork/device.mjs";
 import { BackendError } from "./error.ts";
+import { emitErrorEvent } from "../core/error-log.ts";
 import { resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 
@@ -130,13 +131,33 @@ export class PhanthyClient {
         });
         this.until = Date.now() + 60000;
         return this.catalog;
-      } catch {
+      } catch (err: any) {
         this.catalog = [];
         this.until = 0;
+        const code = err?.cause?.code ?? err?.code;
+        const status = err?.statusCode ?? err?.status;
+        const reason =
+          code === "PHANTHY_GATEWAY_UNAVAILABLE"
+            ? "phanthy_desktop_unavailable"
+            : status === 401 || status === 403
+              ? "phanthy_auth_rejected"
+              : err?.name === "TimeoutError" ||
+                  err?.name === "AbortError" ||
+                  code === "ETIMEDOUT"
+                ? "phanthy_catalog_timeout"
+                : "phanthy_catalog_unavailable";
+        emitErrorEvent({
+          event: "catalog_failed",
+          backend: "phanthy-client",
+          stage: "catalog_load",
+          error_code: "phanthy_unavailable",
+          error_reason: reason,
+          upstream_status: Number.isFinite(status) ? status : undefined,
+        });
         throw new BackendError(
           "phanthy_unavailable",
           "无法读取 PhanthyWork 模型列表，请确认官方客户端已启动并登录。",
-          "phanthy_catalog_unavailable",
+          reason,
         );
       }
     })();

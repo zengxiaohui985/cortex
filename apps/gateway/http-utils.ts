@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { readFile, writeFile, stat, rename, unlink } from "node:fs/promises";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import { BackendError } from "../../packages/backend-adapters/error.ts";
+import { emitErrorEvent } from "../../packages/core/error-log.ts";
 import { resourceLimits } from "../../packages/core/resource-limits.ts";
 import { fail } from "../../packages/core/protocol.ts";
 
@@ -123,9 +124,18 @@ export function sendGatewayError(
   error: unknown,
   recovery?: unknown,
 ) {
-  if (res.destroyed || res.headersSent) return;
   const code = error instanceof BackendError ? error.code : "gateway_error";
-  json(res, gatewayErrorStatus(code), {
+  const reason = error instanceof BackendError ? error.reason : undefined;
+  const status = gatewayErrorStatus(code);
+  emitErrorEvent({
+    event: "gateway_error",
+    request_id: id,
+    http_status: status,
+    error_code: code,
+    error_reason: reason,
+  });
+  if (res.destroyed || res.headersSent) return;
+  json(res, status, {
     error: {
       code,
       ...(error instanceof BackendError && error.reason

@@ -171,3 +171,35 @@ test("hasSelfHop and isSelfGatewayUrl detect proxy loops and self-pointing Base 
   assert.equal(isSelfGatewayUrl("http://127.0.0.1:11434/v1", 18870), false);
   assert.equal(isSelfGatewayUrl("https://api.deepseek.com/v1", 18870), false);
 });
+
+test("KeyRegistry.create supports pasting custom keys and rejects invalid or duplicate keys", () => {
+  const store = new RequestStore(":memory:");
+  const primary = new InferenceKeys("sk-primary-test-key-0123456789abcdef");
+  const registry = new KeyRegistry(primary, store.db);
+
+  const custom = "sk-cortex-shared-lan-key-0123456789abcdef";
+  const created = registry.create({ name: "跨设备复用", key: `  ${custom}  ` });
+  assert.equal(created.key, custom);
+  assert.ok(registry.authenticate(`Bearer ${custom}`));
+
+  // Duplicate custom key rejected
+  assert.throws(
+    () => registry.create({ name: "重复", key: custom }),
+    (e: any) => e.code === "key_conflict",
+  );
+  // Duplicate of primary key rejected
+  assert.throws(
+    () => registry.create({ name: "主密钥重复", key: "sk-primary-test-key-0123456789abcdef" }),
+    (e: any) => e.code === "key_conflict",
+  );
+  // Too short or whitespace rejected
+  assert.throws(
+    () => registry.create({ name: "太短", key: "short-key" }),
+    (e: any) => e.code === "invalid_request",
+  );
+  assert.throws(
+    () => registry.create({ name: "含空格", key: "sk-cortex-has space-0123456789abcdef" }),
+    (e: any) => e.code === "invalid_request",
+  );
+  store.close();
+});

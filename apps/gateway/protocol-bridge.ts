@@ -14,7 +14,7 @@ import {
   openAIToResponsesResponse,
   responsesToOpenAIRequest,
 } from "../../packages/core/protocol-ir.ts";
-import { resourceLimits } from "../../packages/core/resource-limits.ts";
+import { StringDecoder } from "node:string_decoder";
 
 export type BridgeProtocol = "anthropic" | "openai-responses";
 
@@ -75,7 +75,9 @@ export async function handleBridgedProtocol(
       ? new AnthropicStreamTranslator(requestModel || "")
       : new ResponsesStreamTranslator(requestModel || "");
 
-  const flushSseLines = (final = false) => {
+  const decoder = new StringDecoder("utf8");
+  const translateFrames = (final = false) => {
+    let output = "";
     const parts = sseBuffer.split("\n\n");
     sseBuffer = final ? "" : (parts.pop() ?? "");
     for (const frame of parts) {
@@ -86,20 +88,43 @@ export async function handleBridgedProtocol(
       if (!dataLines.length) continue;
       const joined = dataLines.join("\n");
       if (joined === "[DONE]") {
-        const tail = translator.finish();
-        if (tail && !res.destroyed) res.write(tail);
+        output += translator.finish();
         continue;
       }
-      try {
-        const parsed = JSON.parse(joined);
-        const out = translator.pushOpenAIChunk(parsed);
-        if (out && !res.destroyed) res.write(out);
-      } catch {
-        /* ignore malformed comment/heartbeat lines */
+      const parsed = JSON.parse(joined);
+      if (parsed.error) {
+        const { code, message } = parsed.error;
+        const failure =
+          protocol === "anthropic"
+            ? {
+                type: "error",
+                error: { type: code || "api_error", message },
+                request_id: deps.id,
+              }
+            : {
+                type: "error",
+                code,
+                message,
+                param: null,
+                request_id: deps.id,
+              };
+        output += "event: error\ndata: " + JSON.stringify(failure) + "\n\n";
+      } else {
+        output += translator.pushOpenAIChunk(parsed);
       }
     }
+    return output;
   };
 
+  // Forward the real HTTP response's backpressure and lifetime to SseWriter.
+  Object.defineProperty(capture, "writableLength", {
+    get: () => res.writableLength,
+  });
+  capture.destroy = () => res.destroy();
+  const onDrain = () => capture.emit("drain");
+  const onFailure = () => res.destroy();
+  res.on("drain", onDrain);
+  res.on("error", onFailure);
   capture.headersSent = false;
   capture.destroyed = false;
   capture.writableEnded = false;
@@ -130,23 +155,31 @@ export async function handleBridgedProtocol(
   capture.flushHeaders = () => {
     if (!headersSent) capture.writeHead(capturedStatus);
   };
-  capture.write = (chunk: any, _enc?: any, cb?: () => void) => {
+  capture.write = (
+    chunk: any,
+    enc?: any,
+    cb?: (error?: Error | null) => void,
+  ) => {
+    const callback = typeof enc === "function" ? enc : cb;
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
     if (isSse) {
-      sseBuffer += buf.toString("utf8");
-      flushSseLines(false);
+      sseBuffer += decoder.write(buf);
+      const output = translateFrames();
+      if (output) return res.write(output, callback);
     } else {
       jsonChunks.push(buf);
     }
-    if (typeof cb === "function") cb();
+    // Even an incomplete UTF-8 character or an event without output must
+    // acknowledge its input, otherwise SseWriter.flush() cannot resolve.
+    if (callback) queueMicrotask(callback);
     return true;
   };
   capture.end = (chunk?: any) => {
     if (chunk !== undefined) capture.write(chunk);
     capture.writableEnded = true;
     if (isSse) {
-      if (sseBuffer.trim()) flushSseLines(true);
-      if (!res.writableEnded && !res.destroyed) res.end();
+      sseBuffer += decoder.end();
+      if (!res.writableEnded && !res.destroyed) res.end(translateFrames(true));
       return capture;
     }
     const rawOut = Buffer.concat(jsonChunks).toString("utf8");
@@ -186,12 +219,17 @@ export async function handleBridgedProtocol(
   };
 
   res.on("close", () => {
+    res.off("drain", onDrain);
+    res.off("error", onFailure);
     capture.destroyed = true;
     capture.emit("close");
   });
 
   try {
-    await handleChatCompletions(syntheticReq, capture, deps);
+    await handleChatCompletions(syntheticReq, capture, {
+      ...deps,
+      bridgeProtocol: protocol,
+    });
   } finally {
     req.off("close", forwardClose);
   }

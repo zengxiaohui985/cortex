@@ -50,6 +50,7 @@ import {
 import { body, json, sendGatewayError } from "./http-utils.ts";
 
 export type ChatPipelineDeps = {
+  bridgeProtocol?: "anthropic" | "openai-responses";
   id: string;
   started: number;
   config: any;
@@ -107,7 +108,9 @@ export async function handleChatCompletions(
     let progressId: string | null = null;
     let releaseReservation = () => {};
     const backendTimings: Record<string, number> = {};
-    const requestShape: Record<string, number> = {};
+    const requestShape: Record<string, number> = {
+      wire_protocol: deps.bridgeProtocol === "anthropic" ? 1 : deps.bridgeProtocol === "openai-responses" ? 2 : 0,
+    };
     let consumed: string | null = null,
       dispatched = false,
       backendCompleted = false;

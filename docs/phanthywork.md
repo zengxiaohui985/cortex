@@ -51,3 +51,9 @@ HTTP 错误、模糊网络失败、断流、缺少结束标记、达到输出上
 ### 关联请求
 
 Cortex 在 /v1/ 响应头 x-cortex-request-id 返回 chatcmpl- 开头的标识。管理端请求日志的错误详情显示同一 ID。TRAE 提示的 req_ 标识不能直接当作 Cortex 主键使用。按本机时间、模型和耗时对照，保留 error_code、error_reason 以及首段正文和摘要时间。未找到匹配记录时，先检查请求是否到达对应的 Cortex 实例，不能仅凭外层 HTTP 500 判断模型不可用。
+
+### 2026-12-13 流式响应结束超时
+
+Windows 的三条 Kimi 请求在约 122 秒后报告 downstream_timeout / stream_drain_timeout。旧记录缺少入口协议，无法逐条确认原因。复现发现 /v1/messages 和 /v1/responses 转换层遗漏了 write(chunk, callback) 的完成回调，导致正文已发送但写入计数无法归零。修复后按实际 HTTP 写入结果通知完成、转发 drain 和错误事件，并保留跨块的 UTF-8 字符。新记录的 request_shape.wire_protocol 中，0 表示 Chat Completions，1 表示 Messages，2 表示 Responses。
+
+Mac 临时实例实测 kimi-k2.7-code，Messages 收到 message_stop，Responses 收到 response.completed，耗时分别为 1.24 秒和 1.08 秒。Windows 端仍需部署后复测。

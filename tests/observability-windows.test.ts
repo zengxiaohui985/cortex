@@ -15,6 +15,10 @@ import { createGateway } from "../apps/gateway/main.ts";
 import { RequestStore } from "../packages/core/store.ts";
 import { WorkBuddyBootstrapHost } from "../packages/backend-adapters/workbuddy-bootstrap.ts";
 import { BackendError } from "../packages/backend-adapters/error.ts";
+import {
+  ResponsesStreamTranslator,
+  responsesToOpenAIRequest,
+} from "../packages/core/protocol-ir.ts";
 
 const KEY = "cortex_test_key_0123456789abcdef";
 
@@ -317,4 +321,91 @@ test("WorkBuddyBootstrapHost preserves allowlisted detail and exitCode in diagno
     if (prevConsent === undefined) delete process.env.CORTEX_WORKBUDDY_BOOTSTRAP_CONSENT;
     else process.env.CORTEX_WORKBUDDY_BOOTSTRAP_CONSENT = prevConsent;
   }
+});
+
+test("ResponsesStreamTranslator emits full OpenAI Responses SSE lifecycle with matching IDs and sequence numbers", () => {
+  const tr = new ResponsesStreamTranslator("Phai-A1");
+  let raw = "";
+  raw += tr.pushOpenAIChunk({
+    choices: [{ delta: { reasoning_content: "think " } }],
+  });
+  raw += tr.pushOpenAIChunk({
+    choices: [{ delta: { content: "hello" } }],
+  });
+  raw += tr.pushOpenAIChunk({
+    choices: [
+      {
+        delta: {
+          tool_calls: [
+            {
+              id: "call_1",
+              type: "function",
+              function: { name: "read", arguments: '{"path":"a.ts"}' },
+            },
+          ],
+        },
+      },
+    ],
+  });
+  raw += tr.finish();
+  raw += tr.finish(); // idempotent
+
+  const frames = raw
+    .trim()
+    .split("\n\n")
+    .map((block) => {
+      const ev = block.match(/^event: (.+)$/m)?.[1];
+      const data = JSON.parse(block.match(/^data: (.+)$/m)?.[1] ?? "{}");
+      return { ev, data };
+    });
+
+  const types = frames.map((f) => f.ev);
+  assert.deepEqual(types, [
+    "response.created",
+    "response.in_progress",
+    "response.output_item.added",
+    "response.reasoning_summary_part.added",
+    "response.reasoning_summary_text.delta",
+    "response.reasoning_summary_text.done",
+    "response.reasoning_summary_part.done",
+    "response.output_item.done",
+    "response.output_item.added",
+    "response.content_part.added",
+    "response.output_text.delta",
+    "response.output_text.done",
+    "response.content_part.done",
+    "response.output_item.done",
+    "response.output_item.added",
+    "response.function_call_arguments.delta",
+    "response.function_call_arguments.done",
+    "response.output_item.done",
+    "response.completed",
+  ]);
+  frames.forEach((f, idx) => assert.equal(f.data.sequence_number, idx));
+  const completed = frames[frames.length - 1].data.response;
+  assert.equal(completed.output.length, 3);
+  assert.equal(completed.output[0].id, frames[2].data.item.id);
+  assert.equal(completed.output[1].id, frames[8].data.item.id);
+  assert.equal(completed.output[2].id, frames[14].data.item.id);
+  assert.equal(completed.output[2].call_id, "call_1");
+});
+
+test("responsesToOpenAIRequest merges parallel function_calls and skips display reasoning items", () => {
+  const oai = responsesToOpenAIRequest({
+    model: "Phai-A1",
+    input: [
+      { role: "user", content: "check" },
+      { type: "reasoning", summary: [{ type: "summary_text", text: "hmm" }] },
+      { type: "function_call", call_id: "c1", name: "a", arguments: "{}" },
+      { type: "function_call", call_id: "c2", name: "b", arguments: "{}" },
+      { type: "function_call_output", call_id: "c1", output: "ok1" },
+      { type: "function_call_output", call_id: "c2", output: "ok2" },
+    ],
+  });
+  assert.equal(oai.messages.length, 4);
+  assert.equal(oai.messages[0].role, "user");
+  assert.equal(oai.messages[1].role, "assistant");
+  assert.equal(oai.messages[1].tool_calls.length, 2);
+  assert.equal(oai.messages[2].role, "tool");
+  assert.equal(oai.messages[3].role, "tool");
 });

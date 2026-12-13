@@ -260,6 +260,10 @@ export function responsesToOpenAIRequest(body: any): any {
         continue;
       }
       if (!item || typeof item !== "object") continue;
+      if (item.type === "reasoning") {
+        // Display-only reasoning items from previous turns are not user input.
+        continue;
+      }
       if (item.type === "function_call_output") {
         messages.push({
           role: "tool",
@@ -272,23 +276,29 @@ export function responsesToOpenAIRequest(body: any): any {
         continue;
       }
       if (item.type === "function_call") {
-        messages.push({
-          role: "assistant",
-          content: null,
-          tool_calls: [
-            {
-              id: String(item.call_id ?? item.id ?? `call_${randomUUID().slice(0, 8)}`),
-              type: "function",
-              function: {
-                name: String(item.name ?? ""),
-                arguments:
-                  typeof item.arguments === "string"
-                    ? item.arguments
-                    : JSON.stringify(item.arguments ?? {}),
-              },
-            },
-          ],
-        });
+        const tc = {
+          id: String(item.call_id ?? item.id ?? `call_${randomUUID().slice(0, 8)}`),
+          type: "function",
+          function: {
+            name: String(item.name ?? ""),
+            arguments:
+              typeof item.arguments === "string"
+                ? item.arguments
+                : JSON.stringify(item.arguments ?? {}),
+          },
+        };
+        const prev = messages[messages.length - 1];
+        if (prev && prev.role === "assistant") {
+          prev.tool_calls = Array.isArray(prev.tool_calls)
+            ? [...prev.tool_calls, tc]
+            : [tc];
+        } else {
+          messages.push({
+            role: "assistant",
+            content: null,
+            tool_calls: [tc],
+          });
+        }
         continue;
       }
       const role =
@@ -572,9 +582,14 @@ export class ResponsesStreamTranslator {
   private model: string;
   private createdAt: number;
   private started = false;
+  private finished = false;
+  private seq = 0;
+  private nextOutputIndex = 0;
   private fullText = "";
   private fullReasoning = "";
-  private toolCalls: any[] = [];
+  private activeReasoning: { id: string; outputIndex: number } | null = null;
+  private activeMessage: { id: string; outputIndex: number } | null = null;
+  private completedItems: any[] = [];
   private usage = { input_tokens: 0, output_tokens: 0, total_tokens: 0 };
 
   constructor(model: string) {
@@ -584,23 +599,161 @@ export class ResponsesStreamTranslator {
   }
 
   private sse(event: string, data: any): string {
-    return `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+    return `event: ${event}\ndata: ${JSON.stringify({
+      ...data,
+      sequence_number: this.seq++,
+    })}\n\n`;
   }
 
   private ensureStarted(): string {
     if (this.started) return "";
     this.started = true;
-    return this.sse("response.created", {
-      type: "response.created",
-      response: {
-        id: this.respId,
-        object: "response",
-        created_at: this.createdAt,
+    const baseResponse = {
+      id: this.respId,
+      object: "response",
+      created_at: this.createdAt,
+      status: "in_progress",
+      model: this.model,
+      output: [],
+    };
+    return (
+      this.sse("response.created", {
+        type: "response.created",
+        response: baseResponse,
+      }) +
+      this.sse("response.in_progress", {
+        type: "response.in_progress",
+        response: baseResponse,
+      })
+    );
+  }
+
+  private closeReasoning(): string {
+    if (!this.activeReasoning) return "";
+    const { id, outputIndex } = this.activeReasoning;
+    this.activeReasoning = null;
+    const summaryPart = { type: "summary_text", text: this.fullReasoning };
+    const item = {
+      id,
+      type: "reasoning",
+      status: "completed",
+      summary: [summaryPart],
+    };
+    this.completedItems.push(item);
+    return (
+      this.sse("response.reasoning_summary_text.done", {
+        type: "response.reasoning_summary_text.done",
+        item_id: id,
+        output_index: outputIndex,
+        summary_index: 0,
+        text: this.fullReasoning,
+      }) +
+      this.sse("response.reasoning_summary_part.done", {
+        type: "response.reasoning_summary_part.done",
+        item_id: id,
+        output_index: outputIndex,
+        summary_index: 0,
+        part: summaryPart,
+      }) +
+      this.sse("response.output_item.done", {
+        type: "response.output_item.done",
+        output_index: outputIndex,
+        item,
+      })
+    );
+  }
+
+  private closeMessage(): string {
+    if (!this.activeMessage) return "";
+    const { id, outputIndex } = this.activeMessage;
+    this.activeMessage = null;
+    const contentPart = {
+      type: "output_text",
+      text: this.fullText,
+      annotations: [],
+    };
+    const item = {
+      id,
+      type: "message",
+      role: "assistant",
+      status: "completed",
+      content: [contentPart],
+    };
+    this.completedItems.push(item);
+    return (
+      this.sse("response.output_text.done", {
+        type: "response.output_text.done",
+        item_id: id,
+        output_index: outputIndex,
+        content_index: 0,
+        text: this.fullText,
+      }) +
+      this.sse("response.content_part.done", {
+        type: "response.content_part.done",
+        item_id: id,
+        output_index: outputIndex,
+        content_index: 0,
+        part: contentPart,
+      }) +
+      this.sse("response.output_item.done", {
+        type: "response.output_item.done",
+        output_index: outputIndex,
+        item,
+      })
+    );
+  }
+
+  private ensureReasoning(): string {
+    if (this.activeReasoning) return "";
+    let out = this.closeMessage();
+    const id = `rs_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
+    const outputIndex = this.nextOutputIndex++;
+    this.activeReasoning = { id, outputIndex };
+    out += this.sse("response.output_item.added", {
+      type: "response.output_item.added",
+      output_index: outputIndex,
+      item: {
+        id,
+        type: "reasoning",
         status: "in_progress",
-        model: this.model,
-        output: [],
+        summary: [],
       },
     });
+    out += this.sse("response.reasoning_summary_part.added", {
+      type: "response.reasoning_summary_part.added",
+      item_id: id,
+      output_index: outputIndex,
+      summary_index: 0,
+      part: { type: "summary_text", text: "" },
+    });
+    return out;
+  }
+
+  private ensureMessage(): string {
+    if (this.activeMessage) return "";
+    let out = this.closeReasoning();
+    const id = `msg_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
+    const outputIndex = this.nextOutputIndex++;
+    this.activeMessage = { id, outputIndex };
+    out += this.sse("response.output_item.added", {
+      type: "response.output_item.added",
+      output_index: outputIndex,
+      item: {
+        id,
+        type: "message",
+        role: "assistant",
+        status: "in_progress",
+        content: [],
+      },
+    });
+    out += this.sse("response.content_part.added", {
+      type: "response.content_part.added",
+      item_id: id,
+      output_index: outputIndex,
+      content_index: 0,
+      part: { type: "output_text", text: "", annotations: [] },
+    });
+    return out;
   }
 
   pushOpenAIChunk(chunk: any): string {
@@ -618,54 +771,85 @@ export class ResponsesStreamTranslator {
     const delta = chunk?.choices?.[0]?.delta;
     if (!delta) return out;
     if (typeof delta.reasoning_content === "string" && delta.reasoning_content) {
+      out += this.ensureReasoning();
       this.fullReasoning += delta.reasoning_content;
       out += this.sse("response.reasoning_summary_text.delta", {
         type: "response.reasoning_summary_text.delta",
+        item_id: this.activeReasoning!.id,
+        output_index: this.activeReasoning!.outputIndex,
+        summary_index: 0,
         delta: delta.reasoning_content,
       });
     }
     if (typeof delta.content === "string" && delta.content) {
+      out += this.ensureMessage();
       this.fullText += delta.content;
       out += this.sse("response.output_text.delta", {
         type: "response.output_text.delta",
+        item_id: this.activeMessage!.id,
+        output_index: this.activeMessage!.outputIndex,
+        content_index: 0,
         delta: delta.content,
       });
     }
     if (Array.isArray(delta.tool_calls)) {
-      this.toolCalls.push(...delta.tool_calls);
+      out += this.closeReasoning();
+      out += this.closeMessage();
+      for (const tc of delta.tool_calls) {
+        const id = `fc_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
+        const callId = tc.id || `call_${randomUUID().slice(0, 8)}`;
+        const name = tc.function?.name || "tool";
+        const args = tc.function?.arguments ?? "{}";
+        const outputIndex = this.nextOutputIndex++;
+        const item = {
+          id,
+          type: "function_call",
+          call_id: callId,
+          name,
+          arguments: args,
+          status: "completed",
+        };
+        this.completedItems.push(item);
+        out += this.sse("response.output_item.added", {
+          type: "response.output_item.added",
+          output_index: outputIndex,
+          item: {
+            id,
+            type: "function_call",
+            call_id: callId,
+            name,
+            arguments: "",
+            status: "in_progress",
+          },
+        });
+        out += this.sse("response.function_call_arguments.delta", {
+          type: "response.function_call_arguments.delta",
+          item_id: id,
+          output_index: outputIndex,
+          delta: args,
+        });
+        out += this.sse("response.function_call_arguments.done", {
+          type: "response.function_call_arguments.done",
+          item_id: id,
+          output_index: outputIndex,
+          arguments: args,
+        });
+        out += this.sse("response.output_item.done", {
+          type: "response.output_item.done",
+          output_index: outputIndex,
+          item,
+        });
+      }
     }
     return out;
   }
 
   finish(): string {
+    if (this.finished) return "";
+    this.finished = true;
     let out = this.ensureStarted();
-    const output: any[] = [];
-    if (this.fullReasoning) {
-      output.push({
-        id: `rs_${randomUUID().slice(0, 12)}`,
-        type: "reasoning",
-        summary: [{ type: "summary_text", text: this.fullReasoning }],
-      });
-    }
-    if (this.fullText) {
-      output.push({
-        id: `msg_${randomUUID().slice(0, 12)}`,
-        type: "message",
-        role: "assistant",
-        status: "completed",
-        content: [{ type: "output_text", text: this.fullText, annotations: [] }],
-      });
-    }
-    for (const tc of this.toolCalls) {
-      output.push({
-        id: `fc_${randomUUID().slice(0, 12)}`,
-        type: "function_call",
-        call_id: tc.id || `call_${randomUUID().slice(0, 8)}`,
-        name: tc.function?.name || "tool",
-        arguments: tc.function?.arguments ?? "{}",
-        status: "completed",
-      });
-    }
+    out += this.closeReasoning();
+    out += this.closeMessage();
     out += this.sse("response.completed", {
       type: "response.completed",
       response: {
@@ -674,7 +858,7 @@ export class ResponsesStreamTranslator {
         created_at: this.createdAt,
         status: "completed",
         model: this.model,
-        output,
+        output: this.completedItems,
         output_text: this.fullText,
         usage: this.usage,
       },

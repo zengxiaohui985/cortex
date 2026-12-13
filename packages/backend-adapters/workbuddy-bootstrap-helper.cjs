@@ -312,7 +312,8 @@ async function main() {
     bootstrap,
     server,
     stopping = false,
-    stage = "load_bootstrap";
+    announced = false;
+  phase = "load_bootstrap";
   async function stop() {
     if (stopping) return;
     stopping = true;
@@ -321,13 +322,19 @@ async function main() {
       bootstrap = undefined;
     }
     server?.close();
-    if (child && child.exitCode === null) {
+    if (child?.pid && child.exitCode === null && child.signalCode == null) {
       child.kill("SIGTERM");
       const deadline = Date.now() + 3000;
-      while (child.exitCode === null && Date.now() < deadline)
+      while (
+        child.exitCode === null &&
+        child.signalCode == null &&
+        Date.now() < deadline
+      )
         await timers.setTimeout(25);
-      if (child.exitCode === null) child.kill("SIGKILL");
-      while (child.exitCode === null) await timers.setTimeout(25);
+      if (child.exitCode === null && child.signalCode == null)
+        child.kill("SIGKILL");
+      while (child.exitCode === null && child.signalCode == null)
+        await timers.setTimeout(25);
     }
   }
   process.stdin.resume();
@@ -343,7 +350,7 @@ async function main() {
       config,
       owner,
     });
-    stage = "ready_pipe";
+    phase = "ready_pipe";
     let resolveReady, rejectReady;
     const ready = new Promise((r, j) => {
       resolveReady = r;
@@ -381,7 +388,7 @@ async function main() {
       server.once("error", j);
       server.listen(readySocket, r);
     });
-    stage = "launch_cli";
+    phase = "startup";
     let args = [
       cli,
       "--serve",
@@ -417,6 +424,7 @@ async function main() {
     };
     delete env.CORTEX_WORKBUDDY_BOOTSTRAP_CONSENT;
     delete env.CORTEX_WORKBUDDY_RUNTIME_MODE;
+    phase = "launch_cli";
     child = isWin
       ? cp.spawn(process.execPath, args, {
           cwd,
@@ -437,9 +445,9 @@ async function main() {
     child.once("error", () => rejectReady(Error("child_spawn_failed")));
     child.once("exit", () => {
       rejectReady(Error("child_exited"));
-      if (!stopping) void stop().finally(() => process.exit(1));
+      if (announced && !stopping) void stop().finally(() => process.exit(1));
     });
-    stage = "deliver_bootstrap";
+    phase = "deliver_bootstrap";
     await deliverBootstrap({
       socketPath: bootstrapSocket,
       pid: child.pid,
@@ -447,11 +455,12 @@ async function main() {
       token,
       bootstrap: material.T(bootstrap),
       owner,
-      isAlive: () => child.exitCode === null,
+      isAlive: () =>
+        !!child.pid && child.exitCode === null && child.signalCode == null,
     });
     material.w(bootstrap);
     bootstrap = undefined;
-    stage = "wait_ready";
+    phase = "wait_ready";
     let readyTimer;
     let port;
     try {
@@ -465,10 +474,13 @@ async function main() {
       clearTimeout(readyTimer);
     }
     server.close();
+    if (child.exitCode !== null || child.signalCode != null)
+      throw Error("child_exited");
+    announced = true;
     send({ ready: true, pid: child.pid, port, policy: "fields" });
   } catch {
     await stop();
-    send({ error: "official_initialization_failed", stage });
+    send({ error: "official_initialization_failed", stage: phase });
     process.exitCode = 1;
     process.stdin.destroy();
   }

@@ -2110,10 +2110,12 @@
           phanthy_context_exceeded: "请求超过模型上下文上限，请减少输入。",
           phanthy_service_error: "PhanthyWork 上游服务暂时不可用。",
           phanthy_invalid_request: "PhanthyWork 拒绝了请求参数。",
+          phanthy_desktop_unavailable: "未能连接本机 PhanthyWork 模型服务，请检查桌面客户端或刷新渠道。",
           phanthy_dns_failed: "无法解析 PhanthyWork 服务地址。",
           phanthy_connection_refused: "PhanthyWork 连接被拒绝。",
           phanthy_connection_reset: "PhanthyWork 连接被中断。",
           phanthy_connect_timeout: "连接 PhanthyWork 超时。",
+          phanthy_tool_entry_invalid: "模型返回了无效的工具调用记录。",
           phanthy_tool_index_invalid: "无法确定工具调用片段所属的调用。",
           phanthy_tool_id_changed: "同一次工具调用的标识发生变化。",
           phanthy_tool_type_invalid: "模型返回了不支持的工具类型。",
@@ -2292,6 +2294,7 @@
         if (q.error_code || q.error_reason || q.recovery?.message) {
           const details = document.createElement("details");
           details.append(text("summary", "查看错误详情"));
+          if (q.id) details.append(text("small", "Cortex 请求 ID " + q.id));
           if (q.error_code)
             details.append(text("small", "错误码：" + q.error_code));
           if (q.error_reason)
@@ -2817,6 +2820,7 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
         const info = catalog[backend];
         const preview = backend === "workbuddy-client" && items.find(m => m.runtimeError);
         const step = {
+          workbuddy_init_startup: "启动初始化进程",
           workbuddy_init_signature: "校验客户端签名",
           workbuddy_init_workspace: "检查运行目录",
           workbuddy_init_client_module: "加载官方客户端模块",

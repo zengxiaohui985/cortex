@@ -31,15 +31,40 @@ const adapter = new PhanthyAdapter({
                 type: "function",
                 function: {
                   name: "read",
-                  arguments: JSON.stringify({ filePath: path }),
+                  arguments: "",
                 },
               },
             ],
           },
-          finish_reason: "tool_calls",
+          finish_reason: null,
         };
     const events = [
       { choices: [{ index: 0, ...choice }] },
+      ...(hasResult
+        ? []
+        : [
+            {
+              choices: [
+                {
+                  index: 0,
+                  delta: {
+                    tool_calls: [
+                      {
+                        index: 0,
+                        id: null,
+                        type: "function",
+                        function: {
+                          arguments: JSON.stringify({ filePath: path }),
+                        },
+                      },
+                    ],
+                  },
+                  finish_reason: null,
+                },
+              ],
+            },
+            { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+          ]),
       {
         choices: [],
         usage: {
@@ -80,7 +105,7 @@ await once(server, "listening");
 try {
   const config = {
     provider: {
-      "cortex": {
+      cortex: {
         npm: "@ai-sdk/openai-compatible",
         options: {
           baseURL: `http://127.0.0.1:${(server.address() as any).port}/v1`,

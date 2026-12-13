@@ -1069,9 +1069,9 @@ export class WorkBuddyClient {
     this.dependencies = dependencies;
   }
   // Admin preview only. Never cache a failed runtime as callable.
-  async adminModels() {
+  async adminModels(refresh = false) {
     try {
-      return await this.models(true);
+      return await this.models(refresh);
     } catch (error) {
       if (
         !(error instanceof BackendError) ||
@@ -1096,8 +1096,8 @@ export class WorkBuddyClient {
     }
   }
   async models(refresh = false) {
-    if (!refresh && this.until > Date.now()) return this.catalog;
     if (this.pending) return this.pending;
+    if (!refresh && this.until > Date.now()) return this.catalog;
     this.pending = (async () => {
       let runtime: WorkBuddyRuntime;
       try {
@@ -1142,6 +1142,10 @@ export class WorkBuddyClient {
     })();
     try {
       return await this.pending;
+    } catch (error) {
+      this.until = 0;
+      this.catalog = [];
+      throw error;
     } finally {
       this.pending = undefined;
     }

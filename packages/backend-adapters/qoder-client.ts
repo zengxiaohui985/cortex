@@ -213,12 +213,15 @@ export class QoderClient {
     })();
     try {
       return await this.pending;
+    } catch (error) {
+      this.until = 0;
+      throw error;
     } finally {
       this.pending = undefined;
     }
   }
   async models(refresh = false) {
-    if (refresh || Date.now() >= this.until || !this.catalog.length)
+    if (this.pending || refresh || Date.now() >= this.until || !this.catalog.length)
       await this.snapshot();
     return this.catalog;
   }
@@ -233,7 +236,7 @@ export class QoderClient {
   }
 }
 export const qoderClient = new QoderClient();
-export const qoderModels = () => qoderClient.models(true);
+export const qoderModels = (refresh = true) => qoderClient.models(refresh);
 export async function inspectQoder() {
   try {
     return { models: await qoderClient.models() };

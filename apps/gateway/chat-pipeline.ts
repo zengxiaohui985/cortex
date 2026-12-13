@@ -661,13 +661,15 @@ export async function handleChatCompletions(
         if (!hasNew && !final) return;
         const raw = hasNew ? reasoningText.slice(reasoningSent) : "";
         if (hasNew) {
-          firstReasoningMs ??= Date.now() - started;
           reasoningSent = reasoningText.length;
         }
         const outText = mwCtx.privacyMasking
           ? runOnStreamChunk(activeMiddlewares, raw, mwCtx, final, "reasoning")
           : raw;
-        if (outText) event({ role: "assistant", reasoning_content: outText });
+        if (outText) {
+          event({ role: "assistant", reasoning_content: outText });
+          firstReasoningMs ??= Date.now() - started;
+        }
         if (final) reasoningClosed = true;
       };
       const receiveReasoning = (text: string) => {

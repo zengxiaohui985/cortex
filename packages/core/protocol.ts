@@ -376,7 +376,7 @@ export function normalizeMessages(input: any): {
       fail("invalid_request", "Unknown message role");
     let content: string;
     if (typeof m.content === "string") content = m.content;
-    else if (m.content === null && m.role === "assistant") content = "";
+    else if (m.role === "assistant" && (m.content === null || (m.content === undefined && Array.isArray(m.tool_calls) && m.tool_calls.length))) content = "";
     else if (Array.isArray(m.content))
       content = m.content
         .map((p: any) => {
@@ -1013,5 +1013,7 @@ export function nativeToolResult(
       function: { name: c.function.name, arguments: stable(args) },
     });
   }
-  return { content: output.content, toolCalls: canonicalCalls };
+  // Clients can omit whitespace-only assistant content on a tool turn.
+  const content = canonicalCalls.length && !output.content.trim() ? "" : output.content;
+  return { content, toolCalls: canonicalCalls };
 }

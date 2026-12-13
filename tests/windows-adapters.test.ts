@@ -88,14 +88,11 @@ test("platform primitives resolve userDataDir, desktop candidates, Electron layo
     candidates.some((c) => c.endsWith("Program Files/NewClient/NewClient.exe")),
   );
 
-  const winLayout = resolveElectronAppLayout(
-    "/win/Programs/Qoder/Qoder.exe",
-    {
-      platform: "win32",
-      macExecutable: "Qoder",
-      winExecutable: "Qoder.exe",
-    },
-  );
+  const winLayout = resolveElectronAppLayout("/win/Programs/Qoder/Qoder.exe", {
+    platform: "win32",
+    macExecutable: "Qoder",
+    winExecutable: "Qoder.exe",
+  });
   assert.match(winLayout.executable, /Qoder\.exe$/);
   assert.match(winLayout.asarPath, /resources[\\/]app\.asar$/);
   assert.match(winLayout.unpackedDir, /resources[\\/]app\.asar\.unpacked$/);
@@ -126,7 +123,13 @@ test("platform primitives resolve userDataDir, desktop candidates, Electron layo
     readText: () => "@echo off\r\ntool.exe %*\r\n",
   });
   assert.equal(fallbackCmd.command, "C:\\Windows\\System32\\cmd.exe");
-  assert.deepEqual(fallbackCmd.args, ["/d", "/s", "/c", "/bin/tool.cmd", "--version"]);
+  assert.deepEqual(fallbackCmd.args, [
+    "/d",
+    "/s",
+    "/c",
+    "/bin/tool.cmd",
+    "--version",
+  ]);
 
   // Isolated helper env preserves OS vars on win32 while stripping secrets
   const winEnv = buildIsolatedHelperEnv(
@@ -167,10 +170,10 @@ test("win32-process parsers handle CIM JSON, PowerShell listening ports, netstat
     { pid: 4242, csrf: "tok-win-1234", stdinAuth: true },
   ]);
 
-  assert.deepEqual(parseWin32ListeningPorts("[51234, 51235, 51234]"), [
-    51234,
-    51235,
-  ]);
+  assert.deepEqual(
+    parseWin32ListeningPorts("[51234, 51235, 51234]"),
+    [51234, 51235],
+  );
   const netstatOut = [
     "  TCP    127.0.0.1:49152        0.0.0.0:0              LISTENING       4242",
     "  TCP    127.0.0.1:49999        0.0.0.0:0              LISTENING       9999",
@@ -239,7 +242,10 @@ test("TRAE credits and checkin helpers resolve Windows APPDATA and resources/app
     reads[0],
     "/win/Roaming/Trae CN/User/globalStorage/storage.json",
   );
-  assert.equal(reads[1], "/win/Local/Programs/Trae CN/resources/app/product.json");
+  assert.equal(
+    reads[1],
+    "/win/Local/Programs/Trae CN/resources/app/product.json",
+  );
 
   const checkinReads: string[] = [];
   const checkinResult = await queryTraeCheckin(
@@ -341,5 +347,18 @@ test("workbuddy-account-helper resolves Windows APPDATA sharedDataPath", async (
   assert.equal(
     capturedStorage.filePathService.sharedDataPath,
     "C:/Users/dev/AppData/Roaming/CodeBuddyExtension/Data/Public",
+  );
+});
+
+test("Windows version probing resolves a quoted PATH with opencode.cmd", async () => {
+  const { windowsVersionCommand } = await import("../packages/core/locator.ts");
+  const found = windowsVersionCommand(
+    "opencode",
+    { Path: '"C:\\Program Files\\npm"' },
+    (file) => file.endsWith("opencode.cmd"),
+  );
+  assert.equal(
+    found.replaceAll("\\", "/"),
+    "C:/Program Files/npm/opencode.cmd",
   );
 });

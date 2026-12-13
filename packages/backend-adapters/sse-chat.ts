@@ -44,6 +44,7 @@ for (const [keys, code, reason] of [
       "504",
       "server_error",
       "overloaded_error",
+      "overloaded",
       "service_unavailable",
     ],
     "phanthy_transient",
@@ -172,10 +173,14 @@ export async function runOpenAISseChat(
         if (strict && errorPrefix === "phanthy") {
           // Never persist upstream messages or arbitrary identifiers.
           const raw = chunk.error;
-          const category = [raw.code, raw.type, raw.status, raw.status_code]
+          const candidates =
+            typeof raw === "string" || typeof raw === "number"
+              ? [raw]
+              : [raw.code, raw.type, raw.status, raw.status_code];
+          const category = candidates
             .map((v) =>
               typeof v === "string" || typeof v === "number"
-                ? String(v).toLowerCase()
+                ? String(v).trim().toLowerCase()
                 : "",
             )
             .find((v) => Object.hasOwn(streamFailures, v));
@@ -268,17 +273,29 @@ export async function runOpenAISseChat(
                 "Invalid tool entry",
                 errorPrefix + "_tool_entry_invalid",
               );
-            const index =
-              c.index ??
-              (choice.message || !strict
-                ? calls.size
-                : delta.tool_calls.length === 1 &&
-                    typeof c.id === "string" &&
-                    c.id &&
-                    (calls.size === 0 ||
-                      (calls.size === 1 && calls.get(0)?.id === c.id))
-                  ? 0
-                  : undefined);
+            let index = c.index;
+            if (index == null) {
+              if (choice.message || !strict) index = calls.size;
+              else if (delta.tool_calls.length === 1) {
+                const hasId = typeof c.id === "string" && c.id.length > 0;
+                if (hasId && calls.size === 0) index = 0;
+                else if (hasId) {
+                  const matches = [...calls.entries()].filter(
+                    ([, item]) => item.id === c.id,
+                  );
+                  if (matches.length === 1) index = matches[0][0];
+                } else if (
+                  calls.size === 1 &&
+                  c.id == null &&
+                  c.function?.name == null &&
+                  typeof c.function?.arguments === "string"
+                ) {
+                  // Only attach argument fragments to an unambiguous named call.
+                  const [key, prior] = calls.entries().next().value!;
+                  if (prior.id && prior.function.name) index = key;
+                }
+              }
+            }
             if (!Number.isSafeInteger(index) || index < 0) {
               if (!strict) continue;
               throw new BackendError(
@@ -292,7 +309,14 @@ export async function runOpenAISseChat(
               type: "function",
               function: { name: "", arguments: "" },
             };
-            if (c.id !== undefined) {
+            // Phai-A1 sends id:null on argument deltas. Null is not a replacement ID.
+            if (c.id != null && c.id !== "") {
+              if (strict && typeof c.id !== "string")
+                throw new BackendError(
+                  "invalid_upstream_response",
+                  "Invalid tool ID",
+                  errorPrefix + "_tool_field_invalid",
+                );
               if (strict && item.id && item.id !== c.id) {
                 throw new BackendError(
                   "invalid_upstream_response",
@@ -300,9 +324,9 @@ export async function runOpenAISseChat(
                   errorPrefix + "_tool_id_changed",
                 );
               }
-              if (c.id) item.id = c.id;
+              item.id = c.id;
             }
-            if (strict && c.type !== undefined && c.type !== "function") {
+            if (strict && c.type != null && c.type !== "function") {
               throw new BackendError(
                 "invalid_upstream_response",
                 "Unsupported tool type",
@@ -310,7 +334,7 @@ export async function runOpenAISseChat(
               );
             }
             for (const key of ["name", "arguments"] as const) {
-              if (c.function?.[key] !== undefined) {
+              if (c.function?.[key] != null) {
                 if (typeof c.function[key] !== "string") {
                   if (!strict) continue;
                   throw new BackendError(

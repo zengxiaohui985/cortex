@@ -130,10 +130,10 @@ export function createGateway(
         const results = await Promise.allSettled([
           codexModels(),
           antigravityModels(undefined, true),
-          phanthyModels(),
-          workBuddyClient.adminModels(),
-          traeModels(),
-          qoderModels(),
+          phanthyModels(force),
+          workBuddyClient.adminModels(force),
+          traeModels(force),
+          qoderModels(force),
           miniMaxModels(force),
           lobsterAIModels(force),
           ...providerEntries.map(([pid, p]) => {

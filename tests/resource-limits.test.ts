@@ -242,3 +242,19 @@ test("steady write completions refresh the stall deadline until the entire queue
   writer.dispose();
   output.destroy();
 });
+
+test("callback-only write failure settles flush even with a missing or delayed error event", async () => {
+  const stream = new Writable();
+  stream.write = ((_data: any, cb: any) => {
+    setImmediate(() => cb(Error("fixture")));
+    return true;
+  }) as any;
+  const cancel = new AbortController();
+  const writer = new SseWriter(stream, cancel.signal, () => cancel.abort(), {
+    drainTimeoutMs: 200,
+  });
+  writer.write("sample");
+  await assert.rejects(writer.flush(), { code: "cancelled" });
+  stream.emit("error", Error("late fixture"));
+  stream.destroy();
+});

@@ -103,3 +103,23 @@ test("an expired round does not block a complete history after Windows service r
   assert.equal(ledger.consume("scope", "defs", history), null);
   assert.equal(ledger.calls.has(calls[0].id), false);
 });
+
+test("tool continuations tolerate omitted padding but preserve actual assistant text", () => {
+  const ledger = new ToolLedger();
+  ledger.register("scope", "defs", [user], "\n\n", calls);
+  const { messages } = normalizeMessages([
+    user,
+    { role: "assistant", tool_calls: calls },
+    history[2],
+  ]);
+  assert.throws(
+    () =>
+      ledger.consume("scope", "defs", [
+        user,
+        { ...messages[1], content: "changed" },
+        messages[2],
+      ]),
+    { reason: "context_changed" },
+  );
+  assert.equal(ledger.consume("scope", "defs", messages), calls[0].id);
+});

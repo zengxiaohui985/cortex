@@ -96,13 +96,19 @@ export class SseWriter {
             this.pendingWrites--;
             // Writable emits the error event after a failing write callback.
             // Keep the listener until that event; disposing here can make it unhandled.
-            if (!error && !this.disposed) {
+            if (error && !this.disposed) {
+              // Some wrappers never emit error after a failed callback.
+              // Reject flush immediately and absorb any later stream error.
+              this.target.once("error", () => {});
+              this.closed();
+            } else if (!this.disposed) {
               // The timeout bounds inactivity, not the lifetime of a busy queue.
               this.timer?.refresh();
               this.settle();
             }
           })
         ) {
+          if (this.disposed) return;
           this.blocked = true;
           this.ensureTimeout();
           return;
@@ -120,7 +126,7 @@ export class SseWriter {
         this.fail(
           new BackendError(
             "downstream_timeout",
-            "Client response stalled for 120 seconds; automatic replay is disabled",
+            "Client response stalled for " + this.drainTimeoutMs + " ms; automatic replay is disabled",
             "stream_drain_timeout",
           ),
         ),

@@ -562,3 +562,176 @@ test("unambiguous single function with an id can omit its stream index", async (
     "one",
   );
 });
+
+test("Phai-A1 reconstructs one indexless tool across fragmented argument deltas", async () => {
+  for (const idx of [undefined, 3]) {
+    const answer = await adapterFor(async () =>
+      sse([
+        chunk({
+          tool_calls: [
+            {
+              index: idx,
+              id: "single",
+              type: "function",
+              function: { name: "lookup", arguments: '{"ke' },
+            },
+          ],
+        }),
+        chunk({ tool_calls: [{ function: { arguments: 'y":"中' } }] }),
+        chunk({ tool_calls: [{ function: { arguments: '文"}' } }] }),
+        chunk({}, "tool_calls"),
+      ]),
+    ).complete("Phai-A1", [], undefined, {
+      nativeChat: { messages: [], tools: [tool] },
+    });
+    const parsed = nativeToolResult(answer, compileTools([tool]));
+    assert.equal(parsed.toolCalls.length, 1);
+    assert.equal(parsed.toolCalls[0].function.arguments, '{"key":"中文"}');
+  }
+});
+test("Phai-A1 never attaches an anonymous fragment to parallel calls", async () => {
+  const entries = [0, 1].map((index) => ({
+    index,
+    id: "id" + index,
+    function: { name: "lookup", arguments: "{" },
+  }));
+  await assert.rejects(
+    adapterFor(async () =>
+      sse([
+        chunk({ tool_calls: entries }),
+        chunk({ tool_calls: [{ function: { arguments: "}" } }] }),
+        chunk({}, "tool_calls"),
+      ]),
+    ).complete("Phai-A1", [], undefined, {
+      nativeChat: { messages: [], tools: [tool] },
+    }),
+    { reason: "phanthy_tool_index_invalid" },
+  );
+});
+test("Phanthy string and numeric errors use only exact allowlisted categories", async () => {
+  for (const [error, code] of [
+    [" rate_limit_exceeded ", "rate_limited"],
+    [429, "rate_limited"],
+    ["OVERLOADED", "phanthy_transient"],
+    ["insufficient_quota", "quota_exceeded"],
+    ["PRIVATE_429", "phanthy_stream_error"],
+  ] as const) {
+    await assert.rejects(
+      adapterFor(async () => sse([{ error }])).complete(
+        "Phai-A1",
+        [],
+        undefined,
+        { nativeChat: { messages: [] } },
+      ),
+      (e: any) => e.code === code && !JSON.stringify(e).includes("PRIVATE"),
+    );
+  }
+});
+
+test("Phai-A1 live wire shape preserves the original tool ID when later deltas explicitly send null", async () => {
+  const frames = [
+    chunk({
+      tool_calls: [
+        {
+          index: 0,
+          id: "initial",
+          type: "function",
+          function: { name: "lookup", arguments: "" },
+        },
+      ],
+    }),
+    ...["{", '"key":"ready"', "}"].map((args) =>
+      chunk({
+        tool_calls: [
+          {
+            index: 0,
+            id: null,
+            type: "function",
+            function: { name: null, arguments: args },
+          },
+        ],
+      }),
+    ),
+    chunk({}, "tool_calls"),
+  ];
+  const run = () =>
+    adapterFor(async () => sse(frames)).complete("Phai-A1", [], undefined, {
+      nativeChat: { messages: [], tools: [tool] },
+    });
+  const call = nativeToolResult(await run(), compileTools([tool])).toolCalls[0];
+  assert.equal(call.id, "initial");
+  assert.equal(call.function.arguments, '{"key":"ready"}');
+  frames[2] = chunk({
+    tool_calls: [
+      { index: 0, id: "different", function: { arguments: '"key":"ready"' } },
+    ],
+  });
+  await assert.rejects(run(), { reason: "phanthy_tool_id_changed" });
+});
+
+test("fallback keeps non-stream summaries private and never replays after emitting reasoning", async () => {
+  for (const stream of [false, true]) {
+    const calls: string[] = [];
+    const key = "isolated-test-key-".repeat(3);
+    const server = createGateway(
+      {
+        port: 18870,
+        aliases: {
+          test: {
+            enabled: true,
+            adapter: "phanthy-client",
+            model: "a",
+            fallbackEnabled: true,
+            routingStrategy: "ordered",
+            stages: [
+              { adapter: "phanthy-client", model: "a" },
+              { adapter: "phanthy-client", model: "b" },
+            ],
+            capabilities: { reasoning: true, tools: true },
+          },
+        },
+      },
+      key,
+      {
+        adapters: {
+          "phanthy-client": adapterFor(async (body: any) => {
+            calls.push(body.model);
+            return body.model === "a"
+              ? sse([
+                  chunk({ reasoning_content: "first-summary" }),
+                  { error: "overloaded" },
+                ])
+              : sse([chunk({ content: "fallback-result" }), chunk({}, "stop")]);
+          }),
+        },
+      },
+    );
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    try {
+      const r = await fetch(
+        "http://127.0.0.1:" +
+          (server.address() as any).port +
+          "/v1/chat/completions",
+        {
+          method: "POST",
+          headers: {
+            authorization: "Bearer " + key,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({
+            stream,
+            model: "test",
+            messages: [{ role: "user", content: "ok" }],
+          }),
+        },
+      );
+      const text = await r.text();
+      assert.deepEqual(calls, stream ? ["a"] : ["a", "b"]);
+      assert.equal(text.includes("first-summary"), stream);
+      assert.equal(text.includes("fallback-result"), !stream);
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
+    }
+  }
+});

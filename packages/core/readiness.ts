@@ -21,7 +21,7 @@ import {
   findInstalledDesktop,
   readDesktopVersion,
 } from "../backend-adapters/desktop-layout.mjs";
-import { locateClients } from "./locator.ts";
+import { locateClients, windowsVersionCommand } from "./locator.ts";
 import { resolveCliSpawn } from "./platform.ts";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -86,7 +86,7 @@ export async function installedClientVersions() {
                 "-NoProfile",
                 "-NonInteractive",
                 "-Command",
-                "(Get-Item -LiteralPath $env:CORTEX_VERSION_FILE).VersionInfo.ProductVersion",
+                "$v = (Get-Item -LiteralPath $env:CORTEX_VERSION_FILE).VersionInfo; if ($v.ProductVersion) { $v.ProductVersion } else { $v.FileVersion }",
               ],
               {
                 timeout: 5000,
@@ -97,7 +97,13 @@ export async function installedClientVersions() {
             );
             return [c.id, stdout.match(/\d+\.\d+[^\s]*/)?.[0] ?? null];
           }
-          const target = resolveCliSpawn(located || c.file, c.args);
+          const binary =
+            located ||
+            (process.platform === "win32" &&
+            (c.id === "opencode" || c.id === "codex")
+              ? windowsVersionCommand(c.id)
+              : c.file);
+          const target = resolveCliSpawn(binary, c.args);
           const r = await exec(target.command, target.args, {
             windowsHide: true,
             timeout: 3000,

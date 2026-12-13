@@ -4,11 +4,7 @@ import { delimiter, join } from "node:path";
 import { desktopAppCandidates } from "./platform.ts";
 
 export type ClientDiscoverySource =
-  | "override"
-  | "env"
-  | "auto"
-  | "not_found"
-  | "unsupported_platform";
+  "override" | "env" | "auto" | "not_found" | "unsupported_platform";
 
 export type ClientOverrideConfig = Record<string, { path?: string }>;
 
@@ -52,6 +48,21 @@ function findOnPath(
     }
   }
   return null;
+}
+
+export function windowsVersionCommand(
+  name: "opencode" | "codex",
+  env: NodeJS.ProcessEnv = process.env,
+  exists: (p: string) => boolean = existsSync,
+) {
+  return (
+    findOnPath(
+      [name + ".exe", name + ".cmd", name + ".bat"],
+      env,
+      "win32",
+      exists,
+    ) ?? name
+  );
 }
 
 function firstExisting(

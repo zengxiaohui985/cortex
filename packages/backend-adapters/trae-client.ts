@@ -418,6 +418,7 @@ export async function verifyTraeBinary(selected = traeBinary()) {
       throw Error();
     const target = resolveCliSpawn(bin, ["--version"]);
     const { stdout } = await exec(target.command, target.args, {
+      windowsHide: true,
       timeout: 5000,
       maxBuffer: 8192,
     });

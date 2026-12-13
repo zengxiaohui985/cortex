@@ -70,6 +70,8 @@ export class PhanthyAdapter {
 }
 
 function connectionReason(code: unknown) {
+  if (code === "PHANTHY_GATEWAY_UNAVAILABLE")
+    return "phanthy_desktop_unavailable";
   if (code === "ENOTFOUND" || code === "EAI_AGAIN") return "phanthy_dns_failed";
   if (code === "ECONNREFUSED") return "phanthy_connection_refused";
   if (code === "ECONNRESET" || code === "UND_ERR_SOCKET")

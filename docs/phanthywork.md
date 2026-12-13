@@ -41,3 +41,13 @@ HTTP 错误、模糊网络失败、断流、缺少结束标记、达到输出上
 管理台 → 模型管理 → 添加模型 → 接入客户端选择 PhanthyWork → 从模型列表选择 → 设置公开调用名称与能力后保存。PhanthyWork 官方桌面保持运行并登录。OpenCode 继续连接 Aether，不需要另装 Phanthy 插件。
 
 真实组合探针说明：单独的纯蓝图片识别返回 Blue；图片与强制工具选择的组合探针曾把颜色参数识别为 orange。原图消息透传和工具 ID/nonce 接续均正确，但该组合不作为识图准确性通过的证据。模型回答的语义准确性需要调用方核对。
+
+## 2026-12-13 Windows 报错排查与 Phai-A1 流式兼容
+
+在 macOS 上通过真实 PhanthyWork 复现了 Phai-A1 的工具调用异常。首片有工具 ID，后续片段的索引仍为 0，ID 为 null。此前 Cortex 将 null 判定为替换 ID，抛出 phanthy_tool_id_changed。现在忽略空占位符，保留首片 ID。真实 ID 改变、并行调用归属不明或参数不符合工具定义时仍拒绝。工具回传兼容客户端省略仅包含空白的助手文本，非空文本和工具参数仍参与校验。
+
+验证使用临时回环端口、内存数据库和合成的 cortex_echo 工具。Phai-A1 与 deepseek-v4.1-flash-1017 均完成工具请求和模拟结果续接，各两轮 HTTP 200，均收到流式结束标记，最终回复 OK。独立的 npm run check:opencode-phanthy 使用真实 OpenCode 和模拟上游，检查原始工具 ID、工具结果和缓存用量。未在 Windows TRAE 复现截图中的 HTTP 500。
+
+### 关联请求
+
+Cortex 在 /v1/ 响应头 x-cortex-request-id 返回 chatcmpl- 开头的标识。管理端请求日志的错误详情显示同一 ID。TRAE 提示的 req_ 标识不能直接当作 Cortex 主键使用。按本机时间、模型和耗时对照，保留 error_code、error_reason 以及首段正文和摘要时间。未找到匹配记录时，先检查请求是否到达对应的 Cortex 实例，不能仅凭外层 HTTP 500 判断模型不可用。

@@ -77,8 +77,8 @@ export class PhanthyClient {
         }));
   }
   async models(refresh = false): Promise<any[]> {
-    if (!refresh && this.until > Date.now()) return this.catalog;
     if (this.pending) return this.pending;
+    if (!refresh && this.until > Date.now()) return this.catalog;
     this.pending = (async () => {
       try {
         // A closed desktop must fail before accessing credentials or contacting the catalog.
@@ -131,6 +131,8 @@ export class PhanthyClient {
         this.until = Date.now() + 60000;
         return this.catalog;
       } catch {
+        this.catalog = [];
+        this.until = 0;
         throw new BackendError(
           "phanthy_unavailable",
           "无法读取 PhanthyWork 模型列表，请确认官方客户端已启动并登录。",
@@ -183,7 +185,7 @@ export class PhanthyClient {
   }
 }
 export const phanthyClient = new PhanthyClient();
-export const phanthyModels = () => phanthyClient.models(true);
+export const phanthyModels = (refresh = true) => phanthyClient.models(refresh);
 export const inspectPhanthy = async () => ({
   models: await phanthyClient.models(),
 });

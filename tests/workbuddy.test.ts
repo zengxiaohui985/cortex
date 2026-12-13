@@ -646,3 +646,39 @@ test("WorkBuddy admin can preview declarations after init failure without markin
   assert.equal(item.runtimeReason, "workbuddy_init_signature");
   await assert.rejects(client.models(), (e) => e === error);
 });
+
+test("failed WorkBuddy manual refresh invalidates earlier ACP model limits and never serves a stale runtime", async () => {
+  let opens = 0;
+  const client = new WorkBuddyClient({
+    open: async () => {
+      opens++;
+      throw new BackendError(
+        "workbuddy_initialization_failed",
+        "fixture",
+        "workbuddy_init_wait_ready",
+      );
+    },
+    desktop: async () => ({ version: "5.12.3" }) as any,
+    product: async () => ({
+      productName: "WorkBuddy",
+      genieVersion: "5.12.3",
+      models: [{ id: "preview" }],
+      agents: [{ name: "cli", models: ["preview"] }],
+    }),
+  });
+  Object.assign(client, {
+    until: Date.now() + 60000,
+    catalog: [{ id: "cached", limits: { context: 10 } }],
+  });
+  assert.equal((await client.adminModels())[0].id, "cached");
+  assert.equal(opens, 0);
+  assert.equal(
+    (await client.adminModels(true))[0].runtimeReason,
+    "workbuddy_init_wait_ready",
+  );
+  assert.equal(client.modelLimits("cached"), null);
+  await assert.rejects(client.models(), {
+    code: "workbuddy_initialization_failed",
+  });
+  assert.equal(opens, 2);
+});

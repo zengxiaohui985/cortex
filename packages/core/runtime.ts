@@ -6,7 +6,11 @@ import { digest, fail } from "./protocol.ts";
 // executable context and do not authorize or invalidate a tool continuation.
 const conversationDigest = (messages: any[]) =>
   digest(
-    messages.map(({ reasoning_content: _displayOnly, ...message }) => message),
+    messages.map(({ reasoning_content: _displayOnly, ...message }) =>
+      message.role === "assistant" && message.tool_calls?.length && typeof message.content === "string" && !message.content.trim()
+        ? { ...message, content: "" }
+        : message,
+    ),
   );
 export class ToolLedger {
   rounds = new Map<string, any>();

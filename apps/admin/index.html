@@ -3646,31 +3646,16 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
             controls.append(b);
           };
           if (key.status !== "revoked") {
-            if (key.canReveal) {
-              add("复制密钥", (b) =>
-                busy(b, async () => {
-                  const revealed = await api(`keys/${key.id}/reveal`, {
-                    method: "POST",
-                    body: JSON.stringify({ reveal: true }),
-                  });
-                  await copy(revealed.key);
-                  notice("密钥已复制到剪贴板。");
-                }),
-              );
-              add("查看完整密钥", (b) =>
-                busy(b, async () =>
-                  showKeySecret(
-                    await api(`keys/${key.id}/reveal`, {
-                      method: "POST",
-                      body: JSON.stringify({ reveal: true }),
-                    }),
-                    true,
-                  ),
-                ),
-              );
-            } else {
-              add("重新生成", () => confirmKeyAction(key, "rotate"));
-            }
+            add("复制密钥", (b) =>
+              busy(b, async () => {
+                const revealed = await api(`keys/${key.id}/reveal`, {
+                  method: "POST",
+                  body: JSON.stringify({ reveal: true }),
+                });
+                await copy(revealed.key);
+                notice("密钥已复制到剪贴板。");
+              }),
+            );
             add("编辑", () => openKeyEditor(key));
             add("撤销", () => confirmKeyAction(key, "revoke"), true);
           } else controls.append(text("span", "已撤销", "muted"));

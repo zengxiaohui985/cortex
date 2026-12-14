@@ -17,8 +17,150 @@ import {
 import { StringDecoder } from "node:string_decoder";
 import { BackendError } from "../../packages/backend-adapters/error.ts";
 import { emitErrorEvent } from "../../packages/core/error-log.ts";
+import {
+  PRIVACY_RULES,
+  loadPrivacyEngine,
+  mergeAdjacentTextParts,
+  privacyBlocked,
+  privacyConfigured,
+  type PrivacyRule,
+} from "../../packages/core/privacy-pipeline.ts";
 
 export type BridgeProtocol = "anthropic" | "openai-responses";
+
+const ATTACHMENT_BLOCK_TYPES = new Set([
+  "image",
+  "input_image",
+  "image_url",
+  "file",
+  "input_file",
+  "file_url",
+  "document",
+  "audio",
+  "input_audio",
+  "audio_url",
+  "video",
+  "input_video",
+  "video_url",
+]);
+
+const ATTACHMENT_BLOCK_KEYS = new Set([
+  "image_url",
+  "input_image",
+  "file",
+  "input_file",
+  "file_data",
+  "file_url",
+  "input_audio",
+  "audio_url",
+  "input_video",
+  "video_url",
+]);
+
+/**
+ * The bridge silently drops protocol blocks it cannot represent (attachments,
+ * signed thinking, encrypted reasoning). With privacy enabled that would make
+ * the request unscannable, so reject those blocks before conversion instead of
+ * forwarding or silently rewriting them.
+ */
+function assertBridgeContentScannable(block: any): void {
+  if (Array.isArray(block)) {
+    for (const item of block) assertBridgeContentScannable(item);
+    return;
+  }
+  if (!block || typeof block !== "object") return;
+  const type = typeof block.type === "string" ? block.type : "";
+  if (ATTACHMENT_BLOCK_TYPES.has(type))
+    throw privacyBlocked("privacy_binary_attachment");
+  for (const key of Object.keys(block)) {
+    if (
+      key === "signature" ||
+      key === "thinking_signature" ||
+      key === "encrypted_content" ||
+      key === "redacted_thinking"
+    )
+      throw privacyBlocked("privacy_signed_content");
+    if (key === "source") throw privacyBlocked("privacy_binary_attachment");
+    if (ATTACHMENT_BLOCK_KEYS.has(key))
+      throw privacyBlocked("privacy_binary_attachment");
+  }
+  // Only follow nested content containers; tool input/arguments must be
+  // masked by the unified pipeline instead of being rejected as attachments.
+  if ("content" in block) assertBridgeContentScannable(block.content);
+  if (Array.isArray((block as any).output))
+    assertBridgeContentScannable((block as any).output);
+}
+
+function assertBridgeRequestScannable(
+  body: any,
+  protocol: BridgeProtocol,
+): void {
+  if (protocol === "anthropic") {
+    assertBridgeContentScannable(body?.system);
+    for (const message of Array.isArray(body?.messages) ? body.messages : [])
+      assertBridgeContentScannable(message?.content);
+    return;
+  }
+  for (const item of Array.isArray(body?.input) ? body.input : []) {
+    if (item && typeof item === "object") {
+      assertBridgeContentScannable(item?.content);
+      assertBridgeContentScannable(item);
+    }
+  }
+}
+
+async function bridgePrivacyRules(
+  config: any,
+): Promise<readonly PrivacyRule[]> {
+  try {
+    const engine = await loadPrivacyEngine();
+    const policy = engine.resolvePolicy(config);
+    if (Array.isArray(policy.rules)) return policy.rules as PrivacyRule[];
+  } catch {
+    // The privacy pipeline re-resolves the policy and reports invalid config.
+  }
+  return PRIVACY_RULES;
+}
+
+function mergeTextRuns(value: any, rules: readonly PrivacyRule[]): any {
+  if (!Array.isArray(value)) return value;
+  return mergeAdjacentTextParts(value, rules).map((part) => {
+    if (!part || typeof part !== "object") return part;
+    const next: Record<string, any> = { ...part };
+    if (Array.isArray(next.content))
+      next.content = mergeTextRuns(next.content, rules);
+    if (Array.isArray(next.output))
+      next.output = mergeTextRuns(next.output, rules);
+    return next;
+  });
+}
+
+function mergeBridgeRequestText(
+  body: any,
+  protocol: BridgeProtocol,
+  rules: readonly PrivacyRule[],
+): void {
+  if (protocol === "anthropic") {
+    if (Array.isArray(body?.system))
+      body.system = mergeTextRuns(body.system, rules);
+    for (const message of Array.isArray(body?.messages) ? body.messages : []) {
+      if (
+        message &&
+        typeof message === "object" &&
+        Array.isArray(message.content)
+      )
+        message.content = mergeTextRuns(message.content, rules);
+    }
+    return;
+  }
+  for (const item of Array.isArray(body?.input) ? body.input : []) {
+    if (!item || typeof item !== "object") continue;
+    if (Array.isArray(item.content))
+      item.content = mergeTextRuns(item.content, rules);
+    if (Array.isArray(item.output))
+      item.output = mergeTextRuns(item.output, rules);
+  }
+}
 
 /**
  * Bridge an Anthropic Messages (/v1/messages) or OpenAI Responses (/v1/responses)
@@ -52,6 +194,52 @@ export async function handleBridgedProtocol(
         message: "Request body must be valid JSON",
       },
     });
+  }
+
+  if (privacyConfigured(deps.config)) {
+    try {
+      assertBridgeRequestScannable(rawBody, protocol);
+      mergeBridgeRequestText(
+        rawBody,
+        protocol,
+        await bridgePrivacyRules(deps.config),
+      );
+    } catch (error) {
+      const failure =
+        error instanceof BackendError
+          ? error
+          : privacyBlocked("privacy_bridge_content_blocked");
+      emitErrorEvent({
+        event: "bridge_privacy_blocked",
+        request_id: deps.id,
+        endpoint: protocol === "anthropic" ? "/v1/messages" : "/v1/responses",
+        http_status: 422,
+        stage: "parse_request",
+        error_code: failure.code,
+        error_reason: failure.reason,
+        duration_ms: Date.now() - deps.started,
+      });
+      if (protocol === "anthropic") {
+        return json(res, 422, {
+          type: "error",
+          error: {
+            type: failure.code,
+            ...(failure.reason ? { reason: failure.reason } : {}),
+            message: failure.message,
+          },
+          request_id: deps.id,
+        });
+      }
+      return json(res, 422, {
+        error: {
+          code: failure.code,
+          type: failure.code,
+          ...(failure.reason ? { reason: failure.reason } : {}),
+          message: failure.message,
+        },
+        request_id: deps.id,
+      });
+    }
   }
 
   const requestModel =

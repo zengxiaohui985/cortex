@@ -1,6 +1,15 @@
 import type { IncomingMessage, ServerResponse, Server } from "node:http";
 import { networkInterfaces } from "node:os";
-import { VALID_ADAPTERS } from "../../packages/core/config.ts";
+import {
+  normalizePrivacyPolicy,
+  resolvePrivacyPolicy,
+  VALID_ADAPTERS,
+} from "../../packages/core/config.ts";
+import {
+  createPrivacySession,
+  PrivacyKeyring,
+  assertSivSupport,
+} from "../../packages/privacy/index.ts";
 import { executionPolicies } from "../../packages/core/execution-policy.ts";
 import { failureAdvice } from "../../packages/core/failure-advice.ts";
 import { fail } from "../../packages/core/protocol.ts";
@@ -41,6 +50,100 @@ export type AdminApiDeps = {
   json: (res: ServerResponse, status: number, value: unknown) => void;
   body: (req: IncomingMessage) => Promise<any>;
 };
+
+const PRIVACY_POLICY_FIELDS = new Set([
+  "enabled",
+  "preset",
+  "rules",
+  "customKeywords",
+  "whitelist",
+]);
+const PRIVACY_KEY_FIELDS = new Set([
+  "key",
+  "keys",
+  "keyring",
+  "keyStore",
+  "keyStorePath",
+  "keyStoreId",
+  "masterKey",
+  "secretKey",
+  "cryptoKey",
+  "allowFileKeyStore",
+]);
+
+function privacyPolicyView(policy: any) {
+  return {
+    enabled: Boolean(policy?.enabled),
+    preset: policy?.preset,
+    rules: Array.isArray(policy?.rules) ? [...policy.rules] : [],
+    customKeywords: Array.isArray(policy?.customKeywords)
+      ? [...policy.customKeywords]
+      : [],
+    whitelist: Array.isArray(policy?.whitelist) ? [...policy.whitelist] : [],
+  };
+}
+
+function privacyEngineStatus() {
+  try {
+    assertSivSupport();
+    return { supported: true };
+  } catch (error: any) {
+    return {
+      supported: false,
+      code:
+        typeof error?.code === "string"
+          ? error.code
+          : "privacy_engine_unavailable",
+      message: "当前运行环境缺少 AES-256-SIV，隐私保护无法启用。",
+    };
+  }
+}
+
+function privacyLegacyActive(config: any): boolean {
+  return (
+    config?.privacy === undefined && config?.privacyMasking !== undefined
+  );
+}
+
+const PRIVACY_PREVIEW_ERRORS: Record<string, string> = {
+  privacy_value_too_large: "预览内容中的单个敏感值超过长度上限，请缩短后重试。",
+  privacy_engine_unavailable:
+    "当前运行环境不支持所需的加密算法，预览与启用都会被阻断。",
+  privacy_invalid_config: "预览策略无效，请检查预设与规则。",
+  privacy_security_block: "预览触发了安全阻断，未返回任何明文。",
+};
+
+function privacyPreviewError(code: string) {
+  return PRIVACY_PREVIEW_ERRORS[code] ?? "预览失败，请检查策略或稍后重试。";
+}
+
+function privacyPolicyPayloadError(value: any) {
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    return {
+      code: "invalid_privacy_policy",
+      message: "privacy 必须是对象",
+    };
+  const extra = Object.keys(value).filter(
+    (key) => !PRIVACY_POLICY_FIELDS.has(key),
+  );
+  if (extra.length === 0) return null;
+  if (extra.some((key) => PRIVACY_KEY_FIELDS.has(key)))
+    return {
+      code: "privacy_key_import_forbidden",
+      message: "管理 API 不允许导入密钥或指定本地密钥存储路径",
+    };
+  return {
+    code: "invalid_privacy_policy",
+    message: "privacy 仅支持 enabled、preset、rules",
+  };
+}
+
+function privacyStatsFor(store: any) {
+  if (store && typeof store.privacyStats === "function")
+    return store.privacyStats();
+  const empty = () => ({ requests: 0, hits: 0, blocked: 0, byRule: {} });
+  return { today: empty(), week: empty() };
+}
 
 export async function handleAdminApi(
   req: IncomingMessage,
@@ -639,13 +742,195 @@ export async function handleAdminApi(
       snapshot: routingPool.snapshot(),
     });
   }
+  if (path === "/admin/api/privacy" && method === "GET") {
+    const snapshot = configs.snapshot();
+    return json(res, 200, {
+      privacy: privacyPolicyView(resolvePrivacyPolicy(snapshot.config)),
+      revision: snapshot.revision,
+      legacy: privacyLegacyActive(snapshot.config),
+      engine: privacyEngineStatus(),
+      stats: privacyStatsFor(store),
+    });
+  }
+  if (path === "/admin/api/privacy" && method === "PUT") {
+    const payload = await body(req);
+    if (!payload || typeof payload !== "object" || Array.isArray(payload))
+      return json(res, 400, {
+        error: {
+          code: "invalid_privacy_policy",
+          message: "请求体必须是对象",
+        },
+      });
+    const extraTop = Object.keys(payload).filter(
+      (key) => key !== "privacy" && key !== "revision",
+    );
+    if (extraTop.length)
+      return json(res, 400, {
+        error: {
+          code: extraTop.some((key) => PRIVACY_KEY_FIELDS.has(key))
+            ? "privacy_key_import_forbidden"
+            : "invalid_privacy_policy",
+          message: "请求体仅支持 privacy、revision",
+        },
+      });
+    const policyError = privacyPolicyPayloadError(payload.privacy);
+    if (policyError) return json(res, 400, { error: policyError });
+    if (!Number.isSafeInteger(payload.revision))
+      return json(res, 400, {
+        error: {
+          code: "invalid_revision",
+          message: "保存隐私策略必须携带当前 revision，请刷新后重试",
+        },
+      });
+    let normalized: any;
+    try {
+      normalized = normalizePrivacyPolicy(
+        payload.privacy,
+        configs.value?.privacyMasking,
+      );
+    } catch {
+      return json(res, 400, {
+        error: {
+          code: "invalid_privacy_policy",
+          message: "隐私配置无效",
+        },
+      });
+    }
+    const expectedRevision = payload.revision;
+    try {
+      const updated = await configs.updatePrivacy(normalized, expectedRevision);
+      return json(res, 200, {
+        privacy: privacyPolicyView(resolvePrivacyPolicy(updated.config)),
+        revision: updated.revision,
+      });
+    } catch (error: any) {
+      const conflict = error?.code === "config_conflict";
+      return json(res, conflict ? 409 : 400, {
+        error: {
+          code: conflict ? "config_conflict" : "invalid_privacy_policy",
+          message: conflict
+            ? "配置已被其他操作更新，请重新加载后再保存"
+            : "隐私配置无效",
+        },
+      });
+    }
+  }
+  if (path === "/admin/api/privacy/preview" && method === "POST") {
+    const payload = await body(req);
+    if (!payload || typeof payload !== "object" || Array.isArray(payload))
+      return json(res, 400, {
+        error: { code: "invalid_request", message: "请求体必须是对象" },
+      });
+    const extraTop = Object.keys(payload).filter(
+      (key) => key !== "privacy" && key !== "text",
+    );
+    if (extraTop.length)
+      return json(res, 400, {
+        error: {
+          code: extraTop.some((key) => PRIVACY_KEY_FIELDS.has(key))
+            ? "privacy_key_import_forbidden"
+            : "invalid_request",
+          message: "请求体仅支持 privacy、text",
+        },
+      });
+    const policyError = privacyPolicyPayloadError(payload.privacy);
+    if (policyError) return json(res, 400, { error: policyError });
+    if (typeof payload.text !== "string")
+      return json(res, 400, {
+        error: { code: "invalid_preview_text", message: "text 必须是字符串" },
+      });
+    if (payload.text.length > 200_000)
+      return json(res, 400, {
+        error: {
+          code: "privacy_preview_too_large",
+          message: "预览文本过长",
+        },
+      });
+    let normalized: any;
+    try {
+      normalized = normalizePrivacyPolicy(payload.privacy);
+    } catch {
+      return json(res, 400, {
+        error: {
+          code: "invalid_privacy_policy",
+          message: "隐私配置无效",
+        },
+      });
+    }
+    try {
+      const tempKeyring = PrivacyKeyring.generate(1);
+      const session = await createPrivacySession(
+        { ...normalized, keyring: tempKeyring },
+        "admin-preview",
+        false,
+      );
+      const masked = session.mask(payload.text);
+      const restored = session.restore(masked, "text");
+      return json(res, 200, {
+        masked,
+        restored,
+        counts: { ...session.counts },
+        restore: {
+          highRiskRestored: true,
+          note: "发往上游前自动加密脱敏，模型返回（正文与工具参数）时全部自动还原。",
+        },
+        attachmentsBlocked: Boolean(normalized.enabled),
+      });
+    } catch (error: any) {
+      const code =
+        typeof error?.code === "string" ? error.code : "privacy_preview_failed";
+      return json(res, code === "privacy_engine_unavailable" ? 503 : 400, {
+        error: {
+          code,
+          message: privacyPreviewError(code),
+        },
+      });
+    }
+  }
   if (path === "/admin/api/privacy-masking" && method === "PUT") {
     const payload = await body(req);
-    const enabled = Boolean(payload?.enabled);
-    const snap = configs.snapshot();
-    const expectedRev =
-      typeof payload?.revision === "number" ? payload.revision : snap.revision;
-    const updated = await configs.updatePrivacyMasking(enabled, expectedRev);
+    if (!payload || typeof payload !== "object" || Array.isArray(payload))
+      return json(res, 400, {
+        error: { code: "invalid_request", message: "请求体必须是对象" },
+      });
+    const extra = Object.keys(payload).filter(
+      (key) => key !== "enabled" && key !== "revision",
+    );
+    if (extra.length)
+      return json(res, 400, {
+        error: {
+          code: "invalid_request",
+          message: "请求体仅支持 enabled、revision",
+        },
+      });
+    if (typeof payload.enabled !== "boolean")
+      return json(res, 400, {
+        error: { code: "invalid_request", message: "enabled 必须是布尔值" },
+      });
+    if (!Number.isSafeInteger(payload.revision))
+      return json(res, 400, {
+        error: {
+          code: "invalid_revision",
+          message: "修改开关必须携带当前 revision，请刷新后重试",
+        },
+      });
+    let updated: any;
+    try {
+      updated = await configs.updatePrivacyMasking(
+        payload.enabled,
+        payload.revision,
+      );
+    } catch (error: any) {
+      const conflict = error?.code === "config_conflict";
+      return json(res, conflict ? 409 : 400, {
+        error: {
+          code: conflict ? "config_conflict" : "invalid_privacy_policy",
+          message: conflict
+            ? "配置已被其他操作更新，请重新加载后再保存"
+            : "隐私配置无效，无法切换开关",
+        },
+      });
+    }
     return json(res, 200, {
       privacyMasking: Boolean(updated.config.privacyMasking),
       revision: updated.revision,

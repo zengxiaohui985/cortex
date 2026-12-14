@@ -13,13 +13,13 @@ import {
 } from "../packages/core/routing-pool.ts";
 import { validateConfig } from "../packages/core/config.ts";
 import {
-  PrivacyMaskSession,
   privacyMaskingMiddleware,
   runAfterResponse,
   runBeforeRoute,
   runOnStreamChunk,
   type GatewayMiddlewareContext,
 } from "../packages/core/middleware.ts";
+import { FakePrivacySession } from "./helpers/fake-privacy.ts";
 import {
   AnthropicStreamTranslator,
   ResponsesStreamTranslator,
@@ -280,11 +280,13 @@ test("RoutingPool persists recent decisions to SQLite across restarts and caps a
   db.close();
 });
 
-test("PrivacyMaskSession uses realistic synthetic tokens and unmasks split content + reasoning SSE chunks cleanly", () => {
+test("privacy middleware uses a deterministic authenticated session across content, tools and SSE", () => {
+  const session = new FakePrivacySession();
   const ctx: GatewayMiddlewareContext = {
     alias: "test",
     stream: true,
     privacyMasking: true,
+    privacySession: session,
     state: {},
   };
   const secretKey = "sk-proj-1234567890abcdefghijklmnop";
@@ -317,24 +319,20 @@ test("PrivacyMaskSession uses realistic synthetic tokens and unmasks split conte
   assert.ok(!maskedMsgs[0].content.includes(secretKey));
   assert.ok(!maskedMsgs[0].content.includes(email));
   assert.ok(!maskedMsgs[0].content.includes(phone));
-  assert.match(maskedMsgs[0].content, /sk-cortex-masked-key-0001/);
-  assert.match(maskedMsgs[0].content, /user1@example\.com/);
-  assert.match(maskedMsgs[0].content, /19900000001/);
-  // Deterministic mapping across turns and tool_calls
-  assert.equal(maskedMsgs[1].content, "Got user1@example.com");
-  assert.equal(
-    maskedMsgs[1].tool_calls[0].function.arguments,
-    JSON.stringify({ to: "user1@example.com" }),
-  );
+  assert.match(maskedMsgs[0].content, /cx1:api_key:/);
+  assert.match(maskedMsgs[0].content, /cx1:email:/);
+  assert.match(maskedMsgs[0].content, /cx1:phone:/);
+  // Stable tokenization across turns and tool_calls.
+  assert.equal(maskedMsgs[1].content, "Got " + session.mask(email));
+  assert.deepEqual(JSON.parse(maskedMsgs[1].tool_calls[0].function.arguments), {
+    to: session.mask(email),
+  });
+  assert.ok((session.counts.email ?? 0) >= 2);
+  assert.ok((session.counts.api_key ?? 0) >= 1);
 
-  // Interleaved split SSE chunks on separate "reasoning" and "content" channels
-  const reasoningParts = ["Thinking about user", "1@example.", "com and 1990000", "0001..."];
-  const contentParts = [
-    "Sure, key is sk-cortex-",
-    "masked-key-0001 and mail ",
-    "user1@ex",
-    "ample.com!",
-  ];
+  // Interleaved split SSE chunks restore only on final flush per channel.
+  const reasoningParts = ["Thinking about ", session.mask(email), " and ", session.mask(phone), "..."];
+  const contentParts = ["Sure, key is ", session.mask(secretKey), " and mail ", session.mask(email), "!"];
   let streamedReasoning = "";
   let streamedContent = "";
   for (let i = 0; i < reasoningParts.length; i++) {
@@ -370,15 +368,15 @@ test("PrivacyMaskSession uses realistic synthetic tokens and unmasks split conte
   assert.equal(streamedReasoning, `Thinking about ${email} and ${phone}...`);
   assert.equal(streamedContent, `Sure, key is ${secretKey} and mail ${email}!`);
 
-  // Non-streaming afterResponse unmask
+  // Non-streaming afterResponse unmask.
   const full = runAfterResponse(
     [privacyMaskingMiddleware],
-    "Reply: sk-cortex-masked-key-0001 / user1@example.com",
+    "Reply: " + session.mask(secretKey) + " / " + session.mask(email),
     ctx,
   );
   assert.equal(full, `Reply: ${secretKey} / ${email}`);
 
-  // Disabled by default: passes through untouched
+  // Disabled by default: passes through untouched without a session.
   const offCtx: GatewayMiddlewareContext = {
     alias: "test",
     stream: false,

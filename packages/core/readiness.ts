@@ -30,7 +30,6 @@ import { resolveCliSpawn } from "./platform.ts";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { inspectCodex, sharedCodexServer } from "../backend-adapters/codex.ts";
-import { inspectPhanthy } from "../backend-adapters/phanthy-client.ts";
 import { antigravityModels } from "../backend-adapters/antigravity.ts";
 import { BackendError } from "../backend-adapters/error.ts";
 const exec = promisify(execFile);
@@ -175,7 +174,6 @@ export class ReadinessService {
     this.probes = options.probes ?? {
       "codex-client": () =>
         inspectCodex(options.useSharedPool ? sharedCodexServer : undefined),
-      "phanthy-client": () => inspectPhanthy(),
       "workbuddy-client": () => inspectWorkBuddy(),
       "trae-client": () => inspectTrae(options.useSharedPool === true),
       "qoder-client": () => inspectQoder(),

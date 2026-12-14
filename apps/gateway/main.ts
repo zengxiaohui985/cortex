@@ -77,8 +77,6 @@ import {
   codexModels,
   sharedCodexServer,
 } from "../../packages/backend-adapters/codex.ts";
-import { PhanthyAdapter } from "../../packages/backend-adapters/phanthy.ts";
-import { phanthyModels } from "../../packages/backend-adapters/phanthy-client.ts";
 import { ToolLedger, Scheduler } from "../../packages/core/runtime.ts";
 import {
   ConfigStore,
@@ -96,7 +94,6 @@ const defaultAdapters: Record<string, any> = {
     reuseThreads: true,
   }),
   "antigravity-client": new AntigravityAdapter({ reuseCascades: true }),
-  "phanthy-client": new PhanthyAdapter(),
   "workbuddy-client": new WorkBuddyAdapter(undefined, { reuseSessions: true }),
   "trae-client": new TraeAdapter(),
   "qoder-client": new QoderAdapter(),
@@ -133,7 +130,6 @@ export function createGateway(
         const results = await Promise.allSettled([
           codexModels(),
           antigravityModels(undefined, true),
-          phanthyModels(force),
           workBuddyClient.adminModels(force),
           traeModels(force),
           qoderModels(force),
@@ -149,7 +145,6 @@ export function createGateway(
         const keys = [
           "codex-client",
           "antigravity-client",
-          "phanthy-client",
           "workbuddy-client",
           "trae-client",
           "qoder-client",

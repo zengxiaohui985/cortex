@@ -6,7 +6,6 @@ import { join } from "node:path"
 import { isIP } from "node:net"
 
 const execFileAsync = promisify(execFile)
-export const LOGICAL_BASE_URL = "http://127.0.0.1:1/v1"
 const COMMAND_OPTIONS = { timeout: 5000, maxBuffer: 1024 * 1024, windowsHide: true }
 const WINDOWS_COMMAND_OPTIONS = { ...COMMAND_OPTIONS, timeout: 15_000 }
 
@@ -319,12 +318,6 @@ ConvertTo-Json -InputObject @($items) -Compress
   throw gatewayError("当前系统不支持自动发现；可用 PHANTHY_GATEWAY_URL 指定已确认的官方网关")
 }
 
-function connectionRefused(error) {
-  if (error?.code === "ECONNREFUSED") return true
-  if (error?.cause) return connectionRefused(error.cause)
-  return Array.isArray(error?.errors) && error.errors.length > 0 && error.errors.every(connectionRefused)
-}
-
 function withSignal(promise, signal) {
   if (!signal) return promise
   signal.throwIfAborted()
@@ -333,64 +326,4 @@ function withSignal(promise, signal) {
     signal.addEventListener("abort", abort, { once: true })
     promise.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort))
   })
-}
-
-export function createDesktopGatewayFetch({
-  discover = discoverDesktopGateway,
-  fetchImpl = fetch,
-  logger = { log() {} },
-  cacheTtlMs = 30_000,
-  now = Date.now,
-} = {}) {
-  let cached
-  let cachedUntil = 0
-  let pending
-  async function resolveGateway(signal) {
-    signal?.throwIfAborted()
-    if (cached && now() < cachedUntil) return cached
-    cached = undefined
-    if (!pending) {
-      pending = Promise.resolve().then(discover).then((gateway) => {
-        cached = { ...gateway, baseURL: validateGatewayUrl(gateway.baseURL) }
-        cachedUntil = now() + cacheTtlMs
-        logger.log(`phase=gateway_ready source=${cached.source || "custom"} baseURL=${cached.baseURL}`)
-        return cached
-      }).finally(() => { pending = undefined })
-    }
-    return withSignal(pending, signal)
-  }
-  async function desktopGatewayFetch(input, init) {
-    const request = new Request(input, init)
-    request.signal.throwIfAborted()
-    const logical = new URL(request.url)
-    if (logical.origin !== new URL(LOGICAL_BASE_URL).origin || !logical.pathname.startsWith("/v1/")) {
-      throw new Error("Phanthy 插件拒绝发送非模型网关请求")
-    }
-    let gateway = await resolveGateway(request.signal)
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      request.signal.throwIfAborted()
-      const target = new URL(gateway.baseURL)
-      target.pathname = logical.pathname
-      target.search = logical.search
-      try {
-        // Preserve headers, JSON, tool calls, images and SSE without protocol conversion.
-        // Block redirects so a local response cannot forward credentials to another origin.
-        const routed = new Request(target, request.clone())
-        // Bind directly to the original request signal. Do not rely on the
-        // temporary clone's dependent signal remaining alive during a long POST.
-        return await fetchImpl(new Request(routed, { signal: request.signal }), { redirect: "error" })
-      } catch (error) {
-        if (request.signal.aborted || !connectionRefused(error) || attempt > 0) throw error
-        // ECONNREFUSED occurs before a TCP request is delivered. Other network errors,
-        // HTTP errors and partially received streams must never be replayed here.
-        const previous = gateway
-        if (cached === previous) cached = undefined
-        logger.log("phase=gateway_reconnect reason=connection_refused")
-        gateway = await resolveGateway(request.signal)
-        if (gateway.baseURL === previous.baseURL) throw gatewayError("网关连接被拒绝，客户端可能正在退出或尚未就绪")
-      }
-    }
-  }
-  desktopGatewayFetch.resolveGateway = resolveGateway
-  return desktopGatewayFetch
 }

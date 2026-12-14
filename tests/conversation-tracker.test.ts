@@ -129,12 +129,12 @@ test("End-to-end RoutingPool soft-budget stickiness works with ZERO client plugi
       aliases: {
         "DeepSeek-V4-Pro": {
           enabled: true,
-          adapter: "phanthy-client",
+          adapter: "lobsterai-client",
           model: "ds-v4",
           fallbackEnabled: true,
           stages: [
             {
-              adapter: "phanthy-client",
+              adapter: "lobsterai-client",
               model: "ds-v4",
             },
             {
@@ -149,14 +149,14 @@ test("End-to-end RoutingPool soft-budget stickiness works with ZERO client plugi
     {
       store,
       adapters: {
-        "phanthy-client": mockAdapter("phanthy-client"),
+        "lobsterai-client": mockAdapter("lobsterai-client"),
         "workbuddy-client": mockAdapter("workbuddy-client"),
       },
       quotas: {
         cachedSnapshot: () =>
           new Map([
             [
-              "phanthy-client",
+              "lobsterai-client",
               {
                 status: "available",
                 groups: [{ credits: { remainingPercent: phanthyRemainingPct } }],
@@ -192,24 +192,24 @@ test("End-to-end RoutingPool soft-budget stickiness works with ZERO client plugi
   };
 
   try {
-    // 1. Window A Turn 1 (within 300 budget) -> phanthy-client
+    // 1. Window A Turn 1 (within 300 budget) -> lobsterai-client
     const a1 = await post([
       { role: "system", content: "ts=1" },
       { role: "user", content: "写个接口" },
     ]);
-    assert.equal(calls[0].adapter, "phanthy-client");
+    assert.equal(calls[0].adapter, "lobsterai-client");
 
     // Budget is now exceeded (301 > 300)
     phanthyRemainingPct = 5;
 
-    // 2. Window A Turn 2 (with changed system prompt, NO headers!) -> stays sticky on phanthy-client!
+    // 2. Window A Turn 2 (with changed system prompt, NO headers!) -> stays sticky on lobsterai-client!
     const a2 = await post([
       { role: "system", content: "ts=2" },
       { role: "user", content: "写个接口" },
       { role: "assistant", content: a1 },
       { role: "user", content: "加参数校验" },
     ]);
-    assert.equal(calls[1].adapter, "phanthy-client");
+    assert.equal(calls[1].adapter, "lobsterai-client");
     assert.equal(calls[1].sessionId, calls[0].sessionId);
 
     // 3. Window B Turn 1 (brand new chat with IDENTICAL opening prompt!) -> switches to workbuddy-client!
@@ -221,7 +221,7 @@ test("End-to-end RoutingPool soft-budget stickiness works with ZERO client plugi
     assert.notEqual(calls[2].sessionId, calls[0].sessionId);
 
     // 4. Window A after /compact -> history rewritten, switches cleanly to workbuddy-client!
-    assert.ok(a2.includes("phanthy-client"));
+    assert.ok(a2.includes("lobsterai-client"));
     await post([
       { role: "system", content: "ts=4" },
       { role: "user", content: "[Compacted summary] 继续优化性能" },

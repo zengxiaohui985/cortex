@@ -1,14 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdtemp, rm } from "node:fs/promises";
-import { join } from "node:path";
-import { tmpdir } from "node:os";
 import {
-  PhanthyAdapter,
+  LegacyStreamFixture,
   phanthyUsage,
-} from "../packages/backend-adapters/phanthy.ts";
-import { PhanthyClient } from "../packages/backend-adapters/phanthy-client.ts";
+} from "./legacy-stream-fixture.ts";
 import { nativeToolResult, compileTools } from "../packages/core/protocol.ts";
 import { createGateway } from "../apps/gateway/main.ts";
 
@@ -52,7 +48,7 @@ const chunk = (delta: any, finish: string | null = null) => ({
   choices: [{ index: 0, delta, finish_reason: finish }],
 });
 function adapterFor(chat: any) {
-  return new PhanthyAdapter({ chat, modelLimits: () => null });
+  return new LegacyStreamFixture({ chat, modelLimits: () => null });
 }
 test("native stream joins fragmented UTF-8, real reasoning and measured cache usage without guessing missing counters", async () => {
   let request: any;
@@ -275,32 +271,6 @@ test("caller cancellation interrupts the native response and does not issue a se
   assert.equal(calls, 1);
   assert.equal(aborted, true);
 });
-test("cancelling shared credential preparation returns promptly and never dispatches a late model request", async () => {
-  let release!: (v: string) => void,
-    calls = 0;
-  const token = new Promise<string>((resolve) => {
-    release = resolve;
-  });
-  const client = new PhanthyClient({
-    gateway: { resolveGateway: async () => {} },
-    identity: { refresh: async () => ({}) },
-    getToken: () => token,
-    fetchModel: async () => {
-      calls++;
-      return new Response();
-    },
-  });
-  const controller = new AbortController();
-  const request = client.chat(
-    { model: "fixture", messages: [] },
-    controller.signal,
-  );
-  setTimeout(() => controller.abort(new Error("cancel-preparation")), 5);
-  await assert.rejects(request, /cancel-preparation/);
-  release("owned-fixture-token");
-  await new Promise((resolve) => setTimeout(resolve, 1));
-  assert.equal(calls, 0);
-});
 test("native JSON fallback has the same measured usage and summary opt-out only hides display content", async () => {
   const a = adapterFor(
     async () =>
@@ -328,55 +298,6 @@ test("native JSON fallback has the same measured usage and summary opt-out only 
   assert.equal(out.reasoning, "");
   assert.equal(shown, 0);
   assert.equal(out.usage?.totalTokens, 120);
-});
-test("Phanthy model inspection uses the official catalog and no guessed limits; closed desktop never reads credentials", async () => {
-  let tokenReads = 0;
-  const root = await mkdtemp(join(tmpdir(), "phanthy-catalog-test-"));
-  const client = new PhanthyClient({
-    cachePath: join(root, "models.json"),
-    gateway: { resolveGateway: async () => {} },
-    identity: { refresh: async () => ({ version: "0.2.17" }) },
-    getToken: async () => {
-      tokenReads++;
-      return "owned-fixture-token";
-    },
-    catalogFetch: async () =>
-      new Response(
-        JSON.stringify({
-          schema_version: 1,
-          default_model: "fixture",
-          models: [
-            {
-              id: "fixture",
-              capabilities: { glm_reasoning_effort: true },
-              context_window: 1000000,
-              max_output_tokens: 128000,
-            },
-            { id: "unknown" },
-          ],
-        }),
-      ),
-  });
-  const models = await client.models();
-  await rm(root, { recursive: true, force: true });
-  assert.equal(models.length, 2);
-  assert.equal(tokenReads, 1);
-  assert.equal(models[0].limits.limit.context, 1000000);
-  assert.equal(models[1].limits, undefined);
-  assert.ok(models[0].inputModalities.includes("image"));
-  const closed = new PhanthyClient({
-    gateway: {
-      resolveGateway: async () => {
-        throw Error("closed");
-      },
-    },
-    getToken: async () => {
-      tokenReads++;
-      return "unused";
-    },
-  });
-  await assert.rejects(closed.models());
-  assert.equal(tokenReads, 1);
 });
 test("Aether native tool roundtrip forwards real messages/images/budgets, preserves IDs, records usage and rejects replay", async () => {
   const seen: any[] = [];
@@ -410,19 +331,19 @@ test("Aether native tool roundtrip forwards real messages/images/budgets, preser
   const server = createGateway(
     {
       port: 18870,
-      parameterPolicy: "strict",
+      parameterPolicy: "compatible",
       experimentalToolProtocol: false,
       aliases: {
         owned: {
           enabled: true,
-          adapter: "phanthy-client",
+          adapter: "lobsterai-client",
           model: "fixture",
           capabilities: { tools: true, images: true, reasoning: true },
         },
       },
     },
     "owned-client-key-".repeat(3),
-    { adapters: { "phanthy-client": model } },
+    { adapters: { "lobsterai-client": model } },
   );
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -679,13 +600,13 @@ test("fallback keeps non-stream summaries private and never replays after emitti
         aliases: {
           test: {
             enabled: true,
-            adapter: "phanthy-client",
+            adapter: "lobsterai-client",
             model: "a",
             fallbackEnabled: true,
             routingStrategy: "ordered",
             stages: [
-              { adapter: "phanthy-client", model: "a" },
-              { adapter: "phanthy-client", model: "b" },
+              { adapter: "lobsterai-client", model: "a" },
+              { adapter: "lobsterai-client", model: "b" },
             ],
             capabilities: { reasoning: true, tools: true },
           },
@@ -694,7 +615,7 @@ test("fallback keeps non-stream summaries private and never replays after emitti
       key,
       {
         adapters: {
-          "phanthy-client": adapterFor(async (body: any) => {
+          "lobsterai-client": adapterFor(async (body: any) => {
             calls.push(body.model);
             return body.model === "a"
               ? sse([

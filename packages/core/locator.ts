@@ -287,7 +287,7 @@ const CLIENT_SPECS: ClientSpec[] = [
     name: "PhanthyWork",
     envVar: "CORTEX_PHANTHY_APP",
     supportedPlatforms: ["darwin", "win32"],
-    hint: "启动本机 PhanthyWork / Aether 桌面端并登录账号即可自动接入。",
+    hint: "模型任务使用 phanthy-codeo ACP。桌面端仅用于签到和积分查询。",
     auto(plat, env, exists) {
       return firstExisting(
         desktopAppCandidates(

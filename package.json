@@ -32,7 +32,6 @@
     "check:opencode-slow-turn": "node scripts/check-opencode-slow-turn.ts",
     "verify:release": "node scripts/verify-release.ts",
     "check:opencode-workbuddy": "node scripts/check-opencode-workbuddy.ts",
-    "check:opencode-phanthy": "node scripts/check-opencode-phanthy.ts",
     "check:opencode-qoder": "node scripts/check-opencode-qoder.ts",
     "check:opencode-minimax": "node scripts/check-opencode-minimax.ts"
   },

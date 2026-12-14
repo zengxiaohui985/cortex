@@ -10,7 +10,7 @@ import {
   WORKBUDDY_INIT_DETAILS,
   setErrorLogSink,
 } from "../packages/core/error-log.ts";
-import { PhanthyAdapter } from "../packages/backend-adapters/phanthy.ts";
+import { LegacyStreamFixture } from "./legacy-stream-fixture.ts";
 import { compileTools, nativeToolResult } from "../packages/core/protocol.ts";
 import { createGateway } from "../apps/gateway/main.ts";
 import { RequestStore } from "../packages/core/store.ts";
@@ -66,7 +66,7 @@ test("SseWriter records pending writes, drain wait and close cause on timeout", 
 
 test("PhanthyWork SSE preserves upstream stream telemetry on mid-stream failure", async () => {
   const observed: Record<string, number>[] = [];
-  const adapter = new PhanthyAdapter({
+  const adapter = new LegacyStreamFixture({
     modelLimits: () => null,
     chat: async () =>
       new Response(
@@ -114,7 +114,7 @@ test("PhanthyWork reconstructs parallel indexless tool calls with distinct IDs a
       },
     },
   };
-  const adapter = new PhanthyAdapter({
+  const adapter = new LegacyStreamFixture({
     modelLimits: () => null,
     chat: async () =>
       sseResponse([
@@ -191,7 +191,7 @@ test("Chat pipeline records failure_stage and emits sanitized structured error l
       aliases: {
         "test-model": {
           enabled: true,
-          adapter: "phanthy-client",
+          adapter: "lobsterai-client",
           model: "DeepSeek-V4",
           capabilities: { tools: true, reasoning: true, images: false },
         },
@@ -201,7 +201,7 @@ test("Chat pipeline records failure_stage and emits sanitized structured error l
     {
       store,
       adapters: {
-        "phanthy-client": {
+        "lobsterai-client": {
           toolCallMode: "native",
           supportsImages: true,
           supportsReasoningSummary: true,

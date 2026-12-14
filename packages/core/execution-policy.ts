@@ -10,11 +10,6 @@ export const executionPolicies = {
     isolation: "cascade",
     source: "request_scoped_cascades",
   },
-  "phanthy-client": {
-    concurrency: "global",
-    isolation: "request",
-    source: "native_chat_completions",
-  },
   "workbuddy-client": {
     concurrency: "global",
     isolation: "process",

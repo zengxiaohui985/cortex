@@ -4,7 +4,6 @@ import { fail } from "./protocol.ts";
 export const VALID_ADAPTERS = [
   "codex-client",
   "antigravity-client",
-  "phanthy-client",
   "workbuddy-client",
   "trae-client",
   "qoder-client",
@@ -337,7 +336,8 @@ export function validateConfig(config: any) {
       any,
     ][]) {
       if (
-        !(VALID_ADAPTERS as readonly string[]).includes(cid) ||
+        (cid !== "phanthy-client" &&
+          !(VALID_ADAPTERS as readonly string[]).includes(cid)) ||
         !entry ||
         typeof entry !== "object" ||
         Array.isArray(entry)

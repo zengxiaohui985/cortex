@@ -1,21 +1,29 @@
-import { PhanthyClient, phanthyClient } from "./phanthy-client.ts";
-import { BackendError, parseRetryAfterMs } from "./error.ts";
-import { normalizeChatUsage, runOpenAISseChat } from "./sse-chat.ts";
+// Offline SSE regression fixture. No live client, discovery or credentials.
+type MockTransport = {
+  chat(body: any, signal: AbortSignal, options?: any): Promise<Response>;
+  modelLimits(model: string): any;
+};
+import {
+  BackendError,
+  parseRetryAfterMs,
+} from "../packages/backend-adapters/error.ts";
+import {
+  normalizeChatUsage,
+  runOpenAISseChat,
+} from "../packages/backend-adapters/sse-chat.ts";
 
 export function phanthyUsage(raw: any) {
   return normalizeChatUsage(raw, "phanthy-client");
 }
 
-export class PhanthyAdapter {
+export class LegacyStreamFixture {
   readonly id = "phanthy-client";
   readonly supportsImages = true;
   readonly supportsReasoningSummary = true;
   readonly toolCallMode = "native";
-  private client: Pick<PhanthyClient, "chat" | "modelLimits">;
+  private client: MockTransport;
 
-  constructor(
-    client: Pick<PhanthyClient, "chat" | "modelLimits"> = phanthyClient,
-  ) {
+  constructor(client: MockTransport) {
     this.client = client;
   }
 

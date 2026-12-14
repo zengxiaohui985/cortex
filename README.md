@@ -20,7 +20,7 @@
 
 </div>
 
-如果你电脑上装了多个 AI 编程客户端（Codex、Antigravity、TRAE、WorkBuddy、PhanthyWork、Qoder、MiniMax 等），又同时在用 DeepSeek、OpenRouter 或本机 Ollama，每个工具各有各的入口和额度——**Cortex** 在本机把它们聚合成一个统一的网关入口（原生兼容 `/v1/chat/completions`、`/v1/responses` 与 `/v1/messages`），让你在 **OpenCode、Claude Code、Codex、ZCode** 或任何支持 OpenAI / Anthropic 协议的客户端里统一调用，自带**智能路由与分级容灾、自适应缓存亲和、本地隐私脱敏、额度看板与每日签到管理**。
+如果你电脑上装了多个 AI 编程客户端（Codex、Antigravity、TRAE、WorkBuddy、Qoder、MiniMax 等），又同时在用 DeepSeek、OpenRouter 或本机 Ollama，每个工具各有各的入口和额度——**Cortex** 在本机把它们聚合成一个统一的网关入口（原生兼容 `/v1/chat/completions`、`/v1/responses` 与 `/v1/messages`），让你在 **OpenCode、Claude Code、Codex、ZCode** 或任何支持 OpenAI / Anthropic 协议的客户端里统一调用，自带**智能路由与分级容灾、自适应缓存亲和、本地隐私脱敏、额度看板与每日签到管理**。
 
 ---
 
@@ -53,7 +53,7 @@
 
 | 类型 | 支持范围 | 接入方式 |
 | --- | --- | --- |
-| **本机 AI 客户端** | `Codex` · `Antigravity` · `TRAE` · `WorkBuddy` · `PhanthyWork` · `Qoder` · `MiniMax Code` | 用户自行安装登录，Cortex 自动发现连接（支持手动指定路径，完整适配 macOS / Linux / Windows） |
+| **本机 AI 客户端** | `Codex` · `Antigravity` · `TRAE` · `WorkBuddy` · `Qoder` · `MiniMax Code` | 用户自行安装登录，Cortex 自动发现连接（支持手动指定路径，完整适配 macOS / Linux / Windows） |
 | **OpenAI 兼容服务商** | DeepSeek、OpenRouter、硅基流动、Ollama、vLLM 等任意 `/v1` 端点 | 在管理台填入 Base URL 与 API Key，支持一键拉取模型列表 |
 
 ### 下游协议入口
@@ -175,6 +175,7 @@ npm run key -- inference   # 查看默认推理 API Key
 如果你想深入了解配置细节、接入新的客户端后端，或查看技术演进与基准测试：
 
 - [使用与配置指南](docs/usage.md)
+- [PhanthyWork 仅支持本机 ACP 任务，桌面端用于签到和积分查询](docs/phanthy-local-acp.md)
 - [后端接入准则](docs/backend-integration.md)
 - [Cortex v2 健壮性加固、性能优化与架构演进报告](docs/cortex-v2-hardening-and-refactor-2026-12-06.md)
 - [Windows 客户端稳定性修复与验收步骤（2026-12-13）](docs/windows-reliability-2026-12-13.md)

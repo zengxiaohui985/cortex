@@ -36,11 +36,6 @@ const steps: {
   { name: "typecheck", command: "npm", args: ["run", "typecheck"] },
   { name: "protocol-regressions", command: "npm", args: ["test"] },
   {
-    name: "phanthy-native-opencode-tool-roundtrip",
-    command: node,
-    args: ["scripts/check-opencode-phanthy.ts"],
-  },
-  {
     name: "workbuddy-opencode-tool-roundtrip",
     command: node,
     args: ["scripts/check-opencode-workbuddy.ts"],

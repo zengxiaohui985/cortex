@@ -26,7 +26,7 @@ for (const [endpoint, marker] of [
             aliases: {
               demo: {
                 enabled: true,
-                adapter: "phanthy-client",
+                adapter: "lobsterai-client",
                 model: "kimi-k2.7-code",
                 capabilities: { reasoning: true },
               },
@@ -36,7 +36,7 @@ for (const [endpoint, marker] of [
           {
             store,
             adapters: {
-              "phanthy-client": {
+              "lobsterai-client": {
                 async complete(
                   _model: string,
                   _messages: unknown[],

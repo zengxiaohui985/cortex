@@ -379,9 +379,6 @@ export async function handleChatCompletions(
       ignoredParameters = negotiateParameters(
         value,
         config.parameterPolicy ?? "strict",
-        selected.adapter === "phanthy-client"
-          ? new Set(compatibilityFields)
-          : undefined,
       );
       if (ignoredParameters.length) {
         res.setHeader(
@@ -621,7 +618,6 @@ export async function handleChatCompletions(
       const supportsReasoningEffort = (adapter: string) =>
         [
           "codex-client",
-          "phanthy-client",
           "trae-client",
           "minimax-client",
           "lobsterai-client",

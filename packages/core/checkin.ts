@@ -6,6 +6,7 @@ export const checkinPlatforms = {
   "minimax-client": "MiniMax Code",
   "qoder-client": "Qoder",
   "lobsterai-client": "LobsterAI",
+  "phanthy-client": "PhanthyWork",
 } as const;
 export type CheckinStatus =
   | "unknown"
@@ -52,6 +53,10 @@ const messages: Record<string, string> = {
   unknown: "尚未查询今日签到状态",
 };
 const failureMessages: Record<string, string> = {
+  desktop_stale: "客户端跨日运行，无法核实提示日期，请在官方端查看今日记录",
+  desktop_missing: "未找到 PhanthyWork 桌面端",
+  desktop_unreadable: "无法读取官方奖励提示，请在桌面端核对签到记录",
+  desktop_waiting: "未确认到账，可打开桌面端的每日活动页面后刷新",
   daily_not_offered: "官方尚未向当前账号提供每日签到活动，稍后自动检查",
   official_server_error: "官方签到服务异常（HTTP 5xx），稍后自动重试查询",
   rate_limited: "官方签到接口限流，请稍后重试",
@@ -234,6 +239,10 @@ export class CheckinService {
       return Promise.reject(Error("unknown_checkin_platform"));
     if (this.pending.has(backend)) return this.pending.get(backend)!;
     if (this.readings.has(backend)) return this.readings.get(backend)!;
+    if (backend === "phanthy-client") {
+      const cached = this.cached(backend);
+      if (cached?.status === "claimed") return Promise.resolve(cached);
+    }
     const work = (async () => {
       try {
         if (this.stopped) throw Error();
@@ -245,6 +254,16 @@ export class CheckinService {
             signal: this.controller.signal,
           }),
         );
+        if (backend === "phanthy-client" && value.status === "claimed") {
+          this.record(
+            backend,
+            value,
+            "claimed",
+            value.earnedPoints ?? null,
+            this.task(backend, value)?.source ?? "manual",
+          );
+          return this.save(backend, value);
+        }
         const record = this.task(backend, value);
         if (record?.status === "claimed" && value.status === "claimed") {
           value.earnedPoints = record.earned_points;
@@ -319,6 +338,59 @@ export class CheckinService {
       const driver = this.drivers[backend];
       if (!driver)
         return this.save(backend, this.unavailable(backend, "unavailable"));
+      // Desktop launches are not API claims. Retry observation without replaying a reward request.
+      if (backend === "phanthy-client") {
+        const cached = this.cached(backend);
+        if (cached?.status === "claimed") return cached;
+        try {
+          const ctx = { salt: this.salt, signal: this.controller.signal };
+          const state = cleanCheckin(await driver.inspect(ctx));
+          if (this.stopped) return state;
+          const previous = this.task(backend, state);
+          if (
+            state.status === "available" &&
+            source === "automatic" &&
+            previous &&
+            previous.status === "pending"
+          )
+            return this.save(backend, {
+              ...state,
+              status: "failed",
+              failureCode: "desktop_waiting",
+            });
+          if (state.status === "available")
+            this.record(backend, state, "pending", null, source);
+          const result =
+            state.status === "available"
+              ? cleanCheckin(
+                  await driver.claim({
+                    ...ctx,
+                    expectedDay: state.day,
+                    expectedAccount: state.account,
+                  }),
+                )
+              : state;
+          if (
+            result.day !== checkinDay(this.now()) ||
+            result.account !== state.account ||
+            result.activity !== state.activity
+          )
+            throw Error("checkin_identity_changed");
+          if (result.status === "claimed") {
+            this.record(
+              backend,
+              result,
+              "claimed",
+              result.earnedPoints ?? null,
+              source,
+            );
+            if (!this.stopped) this.onClaimed(backend);
+          }
+          return this.save(backend, result);
+        } catch (error) {
+          return this.save(backend, this.failure(backend, error));
+        }
+      }
       let current: CheckinSnapshot;
       try {
         this.controller.signal.throwIfAborted();

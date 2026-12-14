@@ -1,3 +1,4 @@
+import { phanthyCheckin } from "./phanthy-checkin.ts";
 import { execFile } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -187,6 +188,7 @@ export const checkinDrivers: Record<string, CheckinDriver> = Object.fromEntries(
     "minimax-client": minimax,
     "qoder-client": qoder,
     "lobsterai-client": lobsterai,
+    "phanthy-client": phanthyCheckin,
   }).map(([id, run]) => [
     id,
     {

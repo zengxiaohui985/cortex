@@ -1925,7 +1925,9 @@
           ckAv.style.background = ckAvBg;
           const ckMeta = text("div", "", "q-name-meta");
           ckMeta.append(text("h3", p.name));
-          const subText = needsAuth
+          const subText = p.backend === "phanthy-client" && p.status === "available"
+            ? "将启动官方桌面端核验签到"
+            : needsAuth
             ? "需前往渠道管理完成授权"
             : p.status === "claimed"
               ? "今日已完成签到"
@@ -1940,7 +1942,7 @@
               p.status === "claimed"
                 ? "今日已签"
                 : p.status === "available"
-                  ? "今日未签"
+                  ? (p.backend === "phanthy-client" ? "待核验" : "今日未签")
                   : checkinLabels[p.status] || "尚未查询";
             head.append(badge(pillText, checkinBadgeKind(p.status)));
           } else {
@@ -2016,6 +2018,9 @@
                 toggle.disabled = false;
               });
           };
+          if (p.backend === "phanthy-client") {
+            card.append(text("div", "每天最多自动启动一次官方桌面端，签到后保持运行。请保持登录。", "q-tier"));
+          }
           label.append(toggle, text("span", "自动签到"));
 
           const button = text(

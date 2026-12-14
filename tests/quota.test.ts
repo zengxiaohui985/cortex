@@ -15,6 +15,7 @@ import {
   readPhanthyCredits,
   readWorkBuddyCredits,
 } from "../packages/backend-adapters/quota.ts";
+import { fetchPhanthyCloudCredits } from "../packages/backend-adapters/phanthywork/credits.mjs";
 import { createGateway } from "../apps/gateway/main.ts";
 
 test("Codex uses real window durations, Unix seconds and distinct multi-buckets without double counting", () => {
@@ -427,6 +428,80 @@ test("Phanthy unavailable wallet never becomes zero or leaks raw account errors;
     assert.deepEqual(phanthy.groups, []);
     assert.ok(!JSON.stringify(report).includes("PRIVATE"));
   }
+});
+test("Phanthy direct cloud credits query works without desktop, refreshes once on 401, and maps wallet/plan/usage fields", async () => {
+  let tokenPhase = 0;
+  let refreshCount = 0;
+  const seenUrls: string[] = [];
+  const raw = await fetchPhanthyCloudCredits({
+    getToken: async (opts) => {
+      if (opts?.forceRefresh) {
+        refreshCount++;
+        tokenPhase = 1;
+      }
+      return tokenPhase === 0 ? "expired-tok" : "fresh-tok";
+    },
+    fetchImpl: (async (input: any, init: any) => {
+      const url = String(input);
+      seenUrls.push(url);
+      assert.equal(init?.method, "GET");
+      assert.equal(init?.redirect, "error");
+      assert.equal(init?.credentials, "omit");
+      const auth = init?.headers?.Authorization;
+      if (auth === "Bearer expired-tok") {
+        return new Response("unauthorized", { status: 401 });
+      }
+      assert.equal(auth, "Bearer fresh-tok");
+      if (url.endsWith("/api/work/rewards?limit=5")) {
+        return new Response(
+          JSON.stringify({
+            wallet: {
+              available_by_source: { daily: 421, promo: 9000 },
+              reserved_points: 0,
+              total_points: 17700,
+              balance_points: 9421,
+            },
+          }),
+        );
+      }
+      if (url.endsWith("/api/oauth/usage")) {
+        return new Response(
+          JSON.stringify({
+            current_plan: {
+              window_kind: "monthly",
+              used_credits: 3000,
+              remaining_credits: 0,
+              total_credits: 3000,
+              resets_at: "2026-12-16T07:05:36Z",
+            },
+          }),
+        );
+      }
+      if (url.endsWith("/api/oauth/usage/summary")) {
+        return new Response(
+          JSON.stringify({
+            plan: { name: "体验版", expires_at: "2026-12-16T07:05:36Z" },
+            usage_by_day_and_model: [
+              { date: "2026-12-14", model: "Phai-A1", cost_points: 120, request_count: 3 },
+              { date: "2026-12-14", model: "baidu_search", cost_points: 999, request_count: 9 },
+            ],
+          }),
+        );
+      }
+      return new Response("not found", { status: 404 });
+    }) as typeof fetch,
+  });
+  assert.equal(refreshCount, 1);
+  assert.ok(seenUrls.some((u) => u === "https://code.phanthy.com/api/work/rewards?limit=5"));
+  const q = phanthyCreditQuota(raw);
+  assert.equal(q.groups.length, 1);
+  assert.equal(q.groups[0].credits?.availablePoints, 9421);
+  assert.equal(q.groups[0].credits?.totalPoints, 17700);
+  assert.equal(q.groups[0].credits?.usedPoints, 8279);
+  assert.equal(q.groups[0].credits?.planName, "体验版");
+  assert.equal(q.groups[0].credits?.planTotalCredits, 3000);
+  const direct = await readPhanthyCredits({ cloud: async () => raw });
+  assert.equal(direct.groups[0].credits?.availablePoints, 9421);
 });
 test("credit card labels points explicitly and keeps unknown distinct from measured zero", () => {
   const html = readFileSync(

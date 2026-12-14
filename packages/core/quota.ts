@@ -622,7 +622,7 @@ export class QuotaService {
     const backends = await Promise.all([
       this.read("codex-client", "Codex", force),
       this.read("antigravity-client", "Antigravity", force),
-      this.wallet?.read() ?? this.read("phanthy-client", "PhanthyWork", force),
+      this.wallet?.read(force) ?? this.read("phanthy-client", "PhanthyWork", force),
       this.read("workbuddy-client", "WorkBuddy", force),
       this.read("trae-client", "Trae", force),
       this.read("qoder-client", "Qoder", force),

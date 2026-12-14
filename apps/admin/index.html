@@ -5715,7 +5715,7 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
               const button = text("button", refreshingPhanthy ? "同步中…" : "刷新积分", "small");
               button.type = "button";
               button.disabled = refreshingPhanthy;
-              button.title = "若未运行，将临时启动 PhanthyWork，1 分钟后请求退出。";
+              button.title = "优先直接查询 PhanthyWork 云端积分；若本地登录态不可用，才回退临时启动桌面端。";
               button.onclick = () => busy(button, async () => {
                 if (refreshingPhanthy) return;
                 refreshingPhanthy = true;

@@ -61,16 +61,19 @@ test("manual refresh handles cold startup, shares one launch, check-in and passi
   w.stop();
   db.close();
 });
-test("only an explicit local admin POST can launch the desktop", async () => {
+test("only an explicit local admin POST can launch the desktop when direct read fails, and skips launch when already available", async () => {
   const db = new DatabaseSync(":memory:");
   let launches = 0;
+  let directReady = false;
   const w = new PhanthyWallet(
     db,
-    async () => data(35),
+    async () => (directReady || launches > 0 ? data(35) : { groups: [] }),
     async () => {
       launches++;
       return "desktop_running";
     },
+    Date.now,
+    async () => {},
   );
   const key = "test-admin-key-".repeat(3);
   const server = createGateway(
@@ -95,6 +98,17 @@ test("only an explicit local admin POST can launch the desktop", async () => {
     );
     assert.equal((await fetch(base + "?refresh=1", { headers })).status, 200);
     assert.equal(launches, 0);
+    // When direct cloud read succeeds, manual refresh does not launch desktop.
+    directReady = true;
+    const directRes = await fetch(url, {
+      headers,
+      method: "POST",
+      body: '{"confirm":true}',
+    });
+    assert.equal((await directRes.json()).groups[0].credits.availablePoints, 35);
+    assert.equal(launches, 0);
+    // When direct read fails, explicit manual POST falls back to launching desktop.
+    directReady = false;
     const r = await fetch(url, {
       headers,
       method: "POST",

@@ -16,6 +16,7 @@ import {
   discoverDesktopGateway,
   validateGatewayUrl,
 } from "./phanthywork/gateway.mjs";
+import { fetchPhanthyCloudCredits } from "./phanthywork/credits.mjs";
 import { WorkBuddyRuntime } from "./workbuddy-client.ts";
 import { sharedTraeServer, verifyTraeBinary } from "./trae-client.ts";
 import { resourceLimits } from "../core/resource-limits.ts";
@@ -44,7 +45,7 @@ export async function readAntigravityQuota() {
 }
 
 /** Read-only desktop wallet query; the official client owns authentication. */
-export async function readPhanthyCredits(
+async function readPhanthyDesktopCredits(
   io: { discover?: () => Promise<any>; fetch?: typeof fetch } = {},
 ) {
   const gateway = await (io.discover ?? discoverDesktopGateway)();
@@ -111,6 +112,29 @@ export async function readPhanthyCredits(
     await reader.cancel().catch(() => {});
     reader.releaseLock();
   }
+}
+
+/** Prefer direct read-only cloud credits query without launching desktop; fall back to desktop sidecar if running. */
+export async function readPhanthyCredits(
+  io: {
+    discover?: () => Promise<any>;
+    fetch?: typeof fetch;
+    cloud?: () => Promise<any>;
+  } = {},
+) {
+  if (io.discover) {
+    return readPhanthyDesktopCredits(io);
+  }
+  try {
+    const value = await (io.cloud ?? (() => fetchPhanthyCloudCredits({ fetchImpl: io.fetch })))();
+    if (value?.available === true) {
+      const quota = phanthyCreditQuota(value);
+      if (quota.groups.length > 0) return quota;
+    }
+  } catch {
+    // Fall back to a running desktop sidecar if local OAuth credentials are missing or expired.
+  }
+  return readPhanthyDesktopCredits(io);
 }
 
 /** No ACP session/prompt is created; the helper exposes only a whitelisted balance. */

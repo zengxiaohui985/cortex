@@ -116,19 +116,22 @@ export class PhanthyWallet {
   private async collect(manual: boolean) {
     const signal = this.controller.signal;
     signal.throwIfAborted();
+    // Try direct read (cloud API or already-running desktop) before launching desktop.
+    const initial = await this.read(true);
+    if (initial.status === "available") return initial;
     if (manual) {
       const status = await this.launch();
       if (status !== "desktop_running" && status !== "desktop_started")
         throw Error("desktop_launch_failed");
     }
     const start = this.now();
-    let result: Snapshot;
+    let result: Snapshot = initial;
     for (const ms of [0, 2000, 3000, 5000, 8000, 10000]) {
       if (ms) await this.wait(ms, signal);
       result = await this.read(true);
       if (result.status === "available" || this.now() - start >= 35000) break;
     }
-    return result!;
+    return result;
   }
   start() {
     if (this.timer) return;

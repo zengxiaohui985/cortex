@@ -1787,6 +1787,8 @@
         if ($("keySecret").open) $("keySecret").close();
       }
       const checkinLabels = {
+        desktop_started: "已启动",
+        desktop_running: "已跳过",
         unknown: "尚未查询",
         available: "未签到",
         claimed: "已签到",
@@ -1926,7 +1928,7 @@
           const ckMeta = text("div", "", "q-name-meta");
           ckMeta.append(text("h3", p.name));
           const subText = p.backend === "phanthy-client" && p.status === "available"
-            ? "将启动官方桌面端核验签到"
+            ? "等待启动官方桌面端"
             : needsAuth
             ? "需前往渠道管理完成授权"
             : p.status === "claimed"
@@ -1942,7 +1944,7 @@
               p.status === "claimed"
                 ? "今日已签"
                 : p.status === "available"
-                  ? (p.backend === "phanthy-client" ? "待核验" : "今日未签")
+                  ? (p.backend === "phanthy-client" ? "待启动" : "今日未签")
                   : checkinLabels[p.status] || "尚未查询";
             head.append(badge(pillText, checkinBadgeKind(p.status)));
           } else {
@@ -1952,7 +1954,9 @@
 
           const hero = text("div", "", "checkin-hero-row");
           const heroPoints =
-            confirmed != null
+            p.backend === "phanthy-client" && p.status !== "claimed"
+              ? (p.status === "available" ? "待启动" : checkinLabels[p.status] || "尚未查询")
+              : confirmed != null
               ? "+" + tokens(confirmed) + " 积分"
               : p.expectedPoints != null
                 ? "+" + tokens(p.expectedPoints) + " 积分"
@@ -2019,13 +2023,15 @@
               });
           };
           if (p.backend === "phanthy-client") {
-            card.append(text("div", "每天最多自动启动一次官方桌面端，签到后保持运行。请保持登录。", "q-tier"));
+            card.append(text("div", "每天启动一次，2 分钟后请求退出。已打开则跳过，不核验积分。", "q-tier"));
           }
           label.append(toggle, text("span", "自动签到"));
 
           const button = text(
             "button",
-            needsAuth
+            p.backend === "phanthy-client" && ["available", "desktop_started", "desktop_running"].includes(p.status)
+              ? (p.status === "available" ? "立即启动" : checkinLabels[p.status])
+              : needsAuth
               ? "前往授权"
               : p.status === "claimed"
                 ? "今日已签到"
@@ -2053,7 +2059,7 @@
               );
               notice(
                 p.name + "：" + (checkinLabels[result?.status] || "请刷新确认"),
-                result?.status !== "claimed",
+                !["claimed", "desktop_started", "desktop_running"].includes(result?.status),
               );
               if (result?.status === "claimed") void loadQuotas(true);
             });
@@ -7452,7 +7458,7 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
               (p) => p.status === "available",
             );
             if (!targets.length) return;
-            let claimed = 0;
+            let claimed = 0, desktop = 0;
             for (const p of targets) {
               try {
                 checkinReport = await api("checkins/" + p.backend + "/claim", {
@@ -7463,15 +7469,16 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
                   (x) => x.backend === p.backend,
                 );
                 if (res?.status === "claimed") claimed++;
+                if (["desktop_started", "desktop_running"].includes(res?.status)) desktop++;
               } catch {}
             }
             renderCheckins();
             if (claimed > 0) void loadQuotas(true);
             notice(
-              claimed === targets.length
+              desktop ? `已确认签到 ${claimed} 个平台，PhanthyWork 已单独处理，未核验积分。` : claimed === targets.length
                 ? `已完成 ${claimed} 个平台签到。`
                 : `已签到 ${claimed} / ${targets.length} 个平台，请查看各卡片状态。`,
-              claimed < targets.length,
+              claimed + desktop < targets.length,
             );
           });
       }

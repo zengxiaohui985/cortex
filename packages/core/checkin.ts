@@ -9,6 +9,8 @@ export const checkinPlatforms = {
   "phanthy-client": "PhanthyWork",
 } as const;
 export type CheckinStatus =
+  | "desktop_started"
+  | "desktop_running"
   | "unknown"
   | "available"
   | "claimed"
@@ -42,6 +44,8 @@ export type CheckinDriver = {
 export const checkinDay = (time = Date.now()) =>
   new Date(time + 8 * 3600000).toISOString().slice(0, 10);
 const messages: Record<string, string> = {
+  desktop_started: "今日已启动，未核验积分",
+  desktop_running: "客户端已打开，今日已跳过",
   available: "今日尚未签到",
   claimed: "今日已签到",
   unavailable: "今日暂不可领取",
@@ -53,10 +57,9 @@ const messages: Record<string, string> = {
   unknown: "尚未查询今日签到状态",
 };
 const failureMessages: Record<string, string> = {
-  desktop_stale: "客户端跨日运行，无法核实提示日期，请在官方端查看今日记录",
+  desktop_open: "客户端正在运行，已保持原样",
+  desktop_launch_failed: "未能启动桌面端，请检查安装路径和桌面会话",
   desktop_missing: "未找到 PhanthyWork 桌面端",
-  desktop_unreadable: "无法读取官方奖励提示，请在桌面端核对签到记录",
-  desktop_waiting: "未确认到账，可打开桌面端的每日活动页面后刷新",
   daily_not_offered: "官方尚未向当前账号提供每日签到活动，稍后自动检查",
   official_server_error: "官方签到服务异常（HTTP 5xx），稍后自动重试查询",
   rate_limited: "官方签到接口限流，请稍后重试",
@@ -241,7 +244,13 @@ export class CheckinService {
     if (this.readings.has(backend)) return this.readings.get(backend)!;
     if (backend === "phanthy-client") {
       const cached = this.cached(backend);
-      if (cached?.status === "claimed") return Promise.resolve(cached);
+      if (
+        cached &&
+        ["desktop_started", "desktop_running", "claimed"].includes(
+          cached.status,
+        )
+      )
+        return Promise.resolve(cached);
     }
     const work = (async () => {
       try {
@@ -254,15 +263,14 @@ export class CheckinService {
             signal: this.controller.signal,
           }),
         );
-        if (backend === "phanthy-client" && value.status === "claimed") {
-          this.record(
+        if (backend === "phanthy-client") {
+          // A refresh must not consume today's scheduled run.
+          return this.save(
             backend,
-            value,
-            "claimed",
-            value.earnedPoints ?? null,
-            this.task(backend, value)?.source ?? "manual",
+            value.status === "desktop_running"
+              ? { ...value, status: "unavailable", failureCode: "desktop_open" }
+              : value,
           );
-          return this.save(backend, value);
         }
         const record = this.task(backend, value);
         if (record?.status === "claimed" && value.status === "claimed") {
@@ -338,28 +346,26 @@ export class CheckinService {
       const driver = this.drivers[backend];
       if (!driver)
         return this.save(backend, this.unavailable(backend, "unavailable"));
-      // Desktop launches are not API claims. Retry observation without replaying a reward request.
       if (backend === "phanthy-client") {
         const cached = this.cached(backend);
-        if (cached?.status === "claimed") return cached;
+        if (
+          cached &&
+          ["desktop_started", "desktop_running", "claimed"].includes(
+            cached.status,
+          )
+        )
+          return cached;
         try {
           const ctx = { salt: this.salt, signal: this.controller.signal };
           const state = cleanCheckin(await driver.inspect(ctx));
-          if (this.stopped) return state;
-          const previous = this.task(backend, state);
+          if (this.stopped || state.day !== checkinDay(this.now()))
+            return state;
+          const old = this.task(backend, state);
           if (
-            state.status === "available" &&
-            source === "automatic" &&
-            previous &&
-            previous.status === "pending"
+            old?.status === "desktop_started" ||
+            old?.status === "desktop_running"
           )
-            return this.save(backend, {
-              ...state,
-              status: "failed",
-              failureCode: "desktop_waiting",
-            });
-          if (state.status === "available")
-            this.record(backend, state, "pending", null, source);
+            return this.save(backend, { ...state, status: old.status });
           const result =
             state.status === "available"
               ? cleanCheckin(
@@ -371,21 +377,16 @@ export class CheckinService {
                 )
               : state;
           if (
-            result.day !== checkinDay(this.now()) ||
+            result.day !== state.day ||
             result.account !== state.account ||
             result.activity !== state.activity
           )
             throw Error("checkin_identity_changed");
-          if (result.status === "claimed") {
-            this.record(
-              backend,
-              result,
-              "claimed",
-              result.earnedPoints ?? null,
-              source,
-            );
-            if (!this.stopped) this.onClaimed(backend);
-          }
+          if (
+            result.status === "desktop_started" ||
+            result.status === "desktop_running"
+          )
+            this.record(backend, result, result.status, null, source);
           return this.save(backend, result);
         } catch (error) {
           return this.save(backend, this.failure(backend, error));

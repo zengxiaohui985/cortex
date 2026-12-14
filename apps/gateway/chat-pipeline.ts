@@ -25,11 +25,18 @@ import {
 import { hasSelfHop } from "../../packages/core/loop-guard.ts";
 import {
   privacyMaskingMiddleware,
-  runAfterResponse,
-  runBeforeRoute,
   runOnStreamChunk,
   type GatewayMiddlewareContext,
 } from "../../packages/core/middleware.ts";
+import {
+  maskRequestPayload,
+  openPrivacy,
+  privacyConfigured,
+  privacyCounts,
+  restorePrivacyText,
+  restorePrivacyToolArguments,
+  type PrivacySession,
+} from "../../packages/core/privacy-pipeline.ts";
 import type { ConversationTracker } from "../../packages/core/conversation-tracker.ts";
 import { failureAdvice } from "../../packages/core/failure-advice.ts";
 import {
@@ -119,6 +126,10 @@ export async function handleChatCompletions(
     const requestShape: Record<string, number> = {
       wire_protocol: deps.bridgeProtocol === "anthropic" ? 1 : deps.bridgeProtocol === "openai-responses" ? 2 : 0,
     };
+    let privacySession: PrivacySession | null = null;
+    let privacyEnabled = false;
+    let privacyBlockedFlag = false;
+    let privacyMs = 0;
     let consumed: string | null = null,
       dispatched = false,
       backendCompleted = false;
@@ -158,6 +169,13 @@ export async function handleChatCompletions(
         backend_completed: backendCompleted ? 1 : 0,
         client_content_exposed: firstContentMs === null ? 0 : 1,
       });
+      requestShape.privacy_enabled = privacyEnabled ? 1 : 0;
+      requestShape.privacy_blocked = privacyBlockedFlag ? 1 : 0;
+      requestShape.privacy_ms = Math.max(0, Math.round(privacyMs));
+      const privacyHits = privacyCounts(privacySession);
+      for (const [rule, hits] of Object.entries(privacyHits.byRule))
+        requestShape[`privacy_${rule}`] = hits;
+      requestShape.privacy_hits = privacyHits.hits;
       const meteredUsage = sumKnownUsage([
         ...previousAttempts.map((a) => a.usage),
         usage,
@@ -324,7 +342,7 @@ export async function handleChatCompletions(
         Math.max(1, requestBudgetMs - (Date.now() - started)),
       );
       requestTimer.unref();
-      const value = await body(req, (size) => {
+      let value = await body(req, (size) => {
         requestShape.body_bytes = size;
       });
       Object.assign(requestShape, requestProfile(value));
@@ -392,7 +410,25 @@ export async function handleChatCompletions(
         typeof value.parallel_tool_calls !== "boolean"
       )
         fail("invalid_request", "parallel_tool_calls must be boolean");
+      privacyEnabled = privacyConfigured(config);
+      const privacyStartedAt = privacyEnabled ? Date.now() : 0;
+      const privacy = await openPrivacy(config, authenticatedOwner);
+      privacyEnabled = privacy.enabled;
+      privacySession = privacy.session;
+      if (privacy.enabled && privacy.session)
+        value = maskRequestPayload(value, privacy.session);
+      if (privacyStartedAt)
+        privacyMs += Math.max(0, Date.now() - privacyStartedAt);
       const normalized = normalizeMessages(value.messages);
+      if (
+        privacy.enabled &&
+        (normalized.images.length > 0 || normalized.media.length > 0)
+      )
+        fail(
+          "privacy_blocked",
+          "Privacy protection blocked this request",
+          "privacy_binary_attachment",
+        );
       const routeBase = selected;
       const conversationId = conversations.resolve(
         authenticatedOwner,
@@ -404,36 +440,24 @@ export async function handleChatCompletions(
         alias: alias!,
         sessionKey: poolSessionKey,
         stream: Boolean(value.stream),
-        privacyMasking: Boolean(config?.privacyMasking),
+        privacyMasking: privacy.enabled,
+        privacySession: privacy.session ?? undefined,
         state: {},
       };
-      if (mwCtx.privacyMasking) {
-        normalized.messages = runBeforeRoute(
-          activeMiddlewares,
-          normalized.messages,
-          mwCtx,
-        );
-        const maskSession = mwCtx.state.privacyMaskSession as any;
-        if (maskSession && Array.isArray(value.messages)) {
-          value.messages = value.messages.map((m: any) => {
-            if (!m || typeof m !== "object") return m;
-            if (typeof m.content === "string") {
-              return { ...m, content: maskSession.maskText(m.content) };
-            }
-            if (Array.isArray(m.content)) {
-              return {
-                ...m,
-                content: m.content.map((p: any) =>
-                  p && typeof p === "object" && p.type === "text" && typeof p.text === "string"
-                    ? { ...p, text: maskSession.maskText(p.text) }
-                    : p,
-                ),
-              };
-            }
-            return m;
-          });
+      const runChunk = (
+        chunk: string,
+        flush: boolean,
+        channel: string,
+      ): string => {
+        if (!mwCtx.privacyMasking)
+          return runOnStreamChunk(activeMiddlewares, chunk, mwCtx, flush, channel);
+        const startedAt = Date.now();
+        try {
+          return runOnStreamChunk(activeMiddlewares, chunk, mwCtx, flush, channel);
+        } finally {
+          privacyMs += Math.max(0, Date.now() - startedAt);
         }
-      }
+      };
       if (routeBase.fallbackEnabled) {
         void quotas.report(false).catch(() => {});
       }
@@ -741,7 +765,7 @@ export async function handleChatCompletions(
           reasoningSent = reasoningText.length;
         }
         const outText = mwCtx.privacyMasking
-          ? runOnStreamChunk(activeMiddlewares, raw, mwCtx, final, "reasoning")
+          ? runChunk(raw, final, "reasoning")
           : raw;
         if (outText) {
           event({ role: "assistant", reasoning_content: outText });
@@ -783,6 +807,7 @@ export async function handleChatCompletions(
       const queuedAt = Date.now();
       let output!: { content: string; usage: unknown; reasoning?: string };
       let parsed!: { content: string; toolCalls: any[] };
+      let ledgerReply: { content: string; toolCalls: any[] } | null = null;
       try {
       for (let candIdx = 0; candIdx < candidates.length; candIdx++) {
         const cand = candidates[candIdx];
@@ -835,14 +860,13 @@ export async function handleChatCompletions(
                 firstReasoningMs = null;
                 emitted = false;
                 reasoningClosed = false;
-                if (mwCtx.privacyMasking) {
-                  (mwCtx.state.privacyMaskSession as { resetStreamState?: () => void } | undefined)?.resetStreamState?.();
-                }
+                if (privacyEnabled && privacySession)
+                  privacySession.resetStreamState();
                 textStream = protocol?.textStream((text: string) => {
                   emitted = true;
                   flushReasoning(true);
                   const outText = mwCtx.privacyMasking
-                    ? runOnStreamChunk(activeMiddlewares, text, mwCtx, false, "content")
+                    ? runChunk(text, false, "content")
                     : text;
                   if (outText) event({ role: "assistant", content: outText });
                 });
@@ -1000,7 +1024,7 @@ export async function handleChatCompletions(
                               emitted = true;
                               flushReasoning(true);
                               const outText = mwCtx.privacyMasking
-                                ? runOnStreamChunk(activeMiddlewares, text, mwCtx, false, "content")
+                                ? runChunk(text, false, "content")
                                 : text;
                               if (outText) event({ role: "assistant", content: outText });
                             }
@@ -1162,6 +1186,56 @@ export async function handleChatCompletions(
           );
           output = runResult.output;
           parsed = runResult.parsed;
+          // Restore and validate the client-visible reply before the ledger
+          // or conversation state records the turn. A blocked tool ciphertext
+          // must not leave committed state behind. The masked form stays the
+          // fingerprint so a client that echoes the restored form re-masks to
+          // the same bytes on the next request.
+          let restoredReply:
+            | { content: string; reasoningText: string; toolCalls: any[] }
+            | null = null;
+          if (privacyEnabled && privacySession) {
+            const restoreStartedAt = Date.now();
+            const session = privacySession;
+            try {
+              const content = parsed.content
+                ? restorePrivacyText(parsed.content, session)
+                : parsed.content;
+              const restoredReasoning = reasoningText
+                ? restorePrivacyText(reasoningText, session)
+                : reasoningText;
+              const toolCalls = Array.isArray(parsed.toolCalls)
+                ? parsed.toolCalls.map((tc: any) => {
+                    if (
+                      tc?.function &&
+                      typeof tc.function.arguments === "string"
+                    )
+                      return {
+                        ...tc,
+                        function: {
+                          ...tc.function,
+                          arguments: restorePrivacyToolArguments(
+                            tc.function.arguments,
+                            session,
+                          ),
+                        },
+                      };
+                    return tc;
+                  })
+                : parsed.toolCalls;
+              restoredReply = {
+                content,
+                reasoningText: restoredReasoning,
+                toolCalls,
+              };
+            } finally {
+              privacyMs += Math.max(0, Date.now() - restoreStartedAt);
+            }
+          }
+          ledgerReply = {
+            content: parsed.content,
+            toolCalls: parsed.toolCalls,
+          };
           conversations.record(
             authenticatedOwner,
             normalized.messages,
@@ -1181,6 +1255,13 @@ export async function handleChatCompletions(
               },
               canonicalAssistant,
             );
+          }
+          if (restoredReply) {
+            parsed = {
+              content: restoredReply.content,
+              toolCalls: restoredReply.toolCalls,
+            };
+            reasoningText = restoredReply.reasoningText;
           }
           const observedTtft =
             firstContentMs ?? Math.max(1, Date.now() - candStarted);
@@ -1284,8 +1365,8 @@ export async function handleChatCompletions(
         scope,
         definitions,
         normalized.messages,
-        parsed.content,
-        parsed.toolCalls,
+        ledgerReply?.content ?? parsed.content,
+        ledgerReply?.toolCalls ?? parsed.toolCalls,
       );
       ledger.finish(consumed);
       flushReasoning();
@@ -1306,39 +1387,12 @@ export async function handleChatCompletions(
             },
           }
         : {};
-      if (mwCtx.privacyMasking) {
-        if (parsed.content) {
-          parsed.content = runAfterResponse(
-            activeMiddlewares,
-            parsed.content,
-            mwCtx,
-          );
-        }
-        if (reasoningText) {
-          reasoningText = runAfterResponse(
-            activeMiddlewares,
-            reasoningText,
-            mwCtx,
-          );
-        }
-        if (Array.isArray(parsed.toolCalls) && parsed.toolCalls.length) {
-          for (const tc of parsed.toolCalls) {
-            if (tc?.function && typeof tc.function.arguments === "string") {
-              tc.function.arguments = runAfterResponse(
-                activeMiddlewares,
-                tc.function.arguments,
-                mwCtx,
-              );
-            }
-          }
-        }
-      }
       const finish = parsed.toolCalls.length ? "tool_calls" : "stop";
       currentStage = FAILURE_STAGES.downstream_write;
       if (value.stream) {
         flushReasoning(true);
         if (mwCtx.privacyMasking && emitted) {
-          const tail = runOnStreamChunk(activeMiddlewares, "", mwCtx, true, "content");
+          const tail = runChunk("", true, "content");
           if (tail) event({ role: "assistant", content: tail });
         }
         if (parsed.toolCalls.length)
@@ -1477,8 +1531,9 @@ export async function handleChatCompletions(
           : cancel.signal.aborted
             ? "cancelled"
             : "internal_error";
+      if (code === "privacy_blocked") privacyBlockedFlag = true;
       const status =
-        code === "quota_exceeded" ? 402 : code === "request_too_large"
+        code === "privacy_blocked" ? 422 : code === "quota_exceeded" ? 402 : code === "request_too_large"
           ? 400
           : [
                 "invalid_tool_response",

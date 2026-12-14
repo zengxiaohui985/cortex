@@ -3631,3 +3631,609 @@ footer {
 .key-actions-left {
   justify-content: flex-start;
 }
+
+/* ==========================================================================
+   Privacy Protection (master switch, 4-category cards, rule detail, preview)
+   ========================================================================== */
+
+.privacy-settings-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 30px;
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.privacy-settings-link:hover {
+  background: var(--hover-bg);
+  border-color: var(--hover-border);
+  text-decoration: none;
+}
+
+.privacy-master {
+  display: grid;
+  gap: 14px;
+}
+
+.privacy-master-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.privacy-master-title {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.privacy-shield {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
+  background: var(--good-soft-bg);
+  border: 1px solid var(--good-soft-border);
+  font-size: 18px;
+  flex-shrink: 0;
+}
+
+.privacy-master-copy {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.privacy-master-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.privacy-master-line h2 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.privacy-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 42px;
+  height: 24px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.privacy-switch input {
+  position: absolute;
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+
+.privacy-switch-track {
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  background: var(--line);
+  border: 1px solid var(--line);
+  transition: background 0.18s ease, border-color 0.18s ease;
+}
+
+.privacy-switch-track::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.22);
+  transition: transform 0.18s ease;
+}
+
+.privacy-switch input:checked + .privacy-switch-track {
+  background: var(--good);
+  border-color: transparent;
+}
+
+.privacy-switch input:checked + .privacy-switch-track::after {
+  transform: translateX(18px);
+}
+
+.privacy-master-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-top: 12px;
+  border-top: 1px solid var(--line-soft);
+}
+
+.privacy-master-stats {
+  font-variant-numeric: tabular-nums;
+}
+
+.privacy-master-stats span {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.privacy-tabs-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
+.privacy-tabs {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 12px;
+  background: var(--seg-bg);
+  border: 1px solid var(--line-soft);
+}
+
+.privacy-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+  box-shadow: none;
+}
+
+.privacy-tab:hover {
+  color: var(--text);
+  background: var(--hover-bg);
+}
+
+.privacy-tab.active {
+  background: var(--seg-active-bg);
+  color: var(--text);
+  border-color: var(--line-soft);
+  box-shadow: var(--seg-active-shadow);
+  font-weight: 600;
+}
+
+.privacy-tab-count {
+  font-size: 11.5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.privacy-tab.active .privacy-tab-count {
+  color: var(--accent);
+}
+
+.privacy-tab-soon {
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px dashed var(--line);
+  color: var(--muted);
+}
+
+.privacy-tab-panels {
+  transition: opacity 0.18s ease;
+}
+
+.privacy-tab-panels.is-muted {
+  opacity: 0.68;
+}
+
+.privacy-category {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.privacy-rule-list {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 8px;
+}
+
+.privacy-rule-list-two {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.privacy-category-action {
+  padding: 4px 10px;
+  font-size: 12px;
+}
+
+.privacy-category-note {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.privacy-rule-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 12px;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: var(--surface-subtle);
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.privacy-rule-row:hover {
+  border-color: var(--hover-border);
+  background: var(--hover-bg);
+}
+
+.privacy-rule-row.checked {
+  border-color: var(--accent-soft-border);
+  background: var(--panel);
+}
+
+.privacy-rule {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.privacy-rule input {
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.privacy-rule-name {
+  font-size: 13px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.privacy-no-restore {
+  font-style: normal;
+  font-size: 11px;
+  font-weight: 500;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--danger-soft-bg);
+  border: 1px solid var(--danger-soft-border);
+  color: var(--danger);
+  flex-shrink: 0;
+}
+
+.privacy-help-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.privacy-help {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.privacy-help-wrap:hover .privacy-help,
+.privacy-help-wrap:focus-within .privacy-help {
+  border-color: var(--accent-soft-border);
+  color: var(--accent);
+  background: var(--accent-soft-bg);
+}
+
+.privacy-tooltip {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 8px);
+  width: 320px;
+  max-width: min(320px, 78vw);
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--tooltip-border);
+  background: var(--tooltip-bg);
+  box-shadow: var(--tooltip-shadow);
+  backdrop-filter: blur(18px);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.5;
+  display: grid;
+  gap: 5px;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translateY(4px);
+  transition: opacity 0.14s ease, transform 0.14s ease, visibility 0.14s ease;
+  z-index: 60;
+}
+
+.privacy-help-wrap:hover .privacy-tooltip,
+.privacy-help-wrap:focus-within .privacy-tooltip {
+  opacity: 1;
+  visibility: visible;
+  transform: translateY(0);
+}
+
+.privacy-tooltip strong {
+  font-size: 12.5px;
+  margin-bottom: 2px;
+}
+
+.privacy-tooltip-row {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr);
+  gap: 6px;
+  align-items: baseline;
+}
+
+.privacy-tooltip-row code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--code-bg);
+  border: 1px solid var(--line-soft);
+  word-break: break-all;
+}
+
+.privacy-todo-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--line);
+}
+
+.privacy-todo {
+  font-size: 11.5px;
+  color: var(--muted);
+  padding: 3px 9px;
+  border-radius: 8px;
+  border: 1px dashed var(--line);
+  background: var(--panel-2);
+  user-select: none;
+}
+
+.privacy-todo-tag {
+  font-size: 11px;
+  color: var(--muted);
+  opacity: 0.85;
+  margin-left: auto;
+}
+
+.privacy-policy-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line-soft);
+}
+
+.privacy-foot-hints {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.privacy-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: var(--backdrop);
+  backdrop-filter: blur(8px);
+}
+
+.privacy-modal-backdrop[hidden] {
+  display: none;
+}
+
+.privacy-modal {
+  width: min(860px, 100%);
+  max-height: 90vh;
+  overflow-y: auto;
+  padding: 20px 22px;
+  border-radius: 18px;
+  border: 1px solid var(--line);
+  background: var(--dialog-bg);
+  box-shadow: var(--dialog-shadow);
+  display: grid;
+  gap: 16px;
+}
+
+.privacy-preview-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+
+.privacy-preview-grid textarea {
+  width: 100%;
+  min-height: 150px;
+  resize: vertical;
+  line-height: 1.55;
+}
+
+.privacy-preview-results {
+  display: grid;
+  gap: 10px;
+}
+
+.privacy-output-block {
+  display: grid;
+  gap: 5px;
+  padding: 10px 12px;
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  background: var(--surface-subtle);
+  min-width: 0;
+}
+
+.privacy-output-block > small {
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.privacy-output {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  background: var(--code-bg);
+  color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  min-height: 34px;
+}
+
+.privacy-preview-counts {
+  min-height: 24px;
+}
+
+.privacy-tags {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.privacy-tags:empty {
+  display: none;
+}
+
+.privacy-custom-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.privacy-custom-box {
+  display: grid;
+  gap: 10px;
+  align-content: start;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface-subtle);
+}
+
+.privacy-custom-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.privacy-custom-head strong {
+  font-size: 13px;
+}
+
+.privacy-custom-input-row {
+  display: flex;
+  gap: 8px;
+}
+
+.privacy-custom-input-row input {
+  flex: 1;
+  min-width: 0;
+}
+
+.privacy-chip-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-height: 26px;
+  align-items: center;
+  font-size: 12px;
+}
+
+.privacy-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--accent-soft-border);
+  background: var(--accent-soft-bg);
+  color: var(--text);
+  font-size: 12px;
+}
+
+.privacy-chip-remove {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  padding: 0 2px;
+  min-height: auto;
+  line-height: 1;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.privacy-chip-remove:hover {
+  color: var(--danger);
+  background: transparent;
+}
+
+.privacy-rules-panel {
+  overflow: visible;
+}
+
+@media (max-width: 850px) {
+  .privacy-rule-list-two,
+  .privacy-custom-grid,
+  .privacy-preview-grid {
+    grid-template-columns: 1fr;
+  }
+}

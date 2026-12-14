@@ -115,6 +115,8 @@ test("GET /admin/api/privacy migrates the legacy privacyMasking switch", async (
       enabled: true,
       preset: "custom",
       rules: ["api_key", "secret", "email", "phone"],
+      customKeywords: [],
+      whitelist: [],
     });
     assert.equal(response.payload.revision, 1);
     assert.equal(response.payload.legacy, true);
@@ -148,6 +150,8 @@ test("PUT /admin/api/privacy validates policy, honours revision and rejects key 
         enabled: true,
         preset: "standard",
         rules: ["api_key", "secret", "email", "phone", "id"],
+        customKeywords: [],
+        whitelist: [],
       },
       revision: 2,
     });
@@ -396,15 +400,15 @@ test("POST /admin/api/privacy/preview masks and restores with a temporary key on
     assert.ok(first.payload.restored.includes("alice@example.org"));
     assert.ok(first.payload.restored.includes("13800138000"));
     assert.ok(
-      !first.payload.restored.includes("sk-test-1234567890abcdefghijklmnop"),
+      first.payload.restored.includes("sk-test-1234567890abcdefghijklmnop"),
     );
     assert.deepEqual(first.payload.counts, {
       api_key: 1,
       email: 1,
       phone: 1,
     });
-    assert.equal(first.payload.restore.highRiskRestored, false);
-    assert.match(first.payload.restore.note, /不会自动还原|保留其密文/);
+    assert.equal(first.payload.restore.highRiskRestored, true);
+    assert.match(first.payload.restore.note, /自动还原/);
     assert.equal(first.payload.attachmentsBlocked, true);
     assert.equal(configs.revision, 1);
 
@@ -419,7 +423,7 @@ test("POST /admin/api/privacy/preview masks and restores with a temporary key on
     assert.notEqual(second.payload.masked, first.payload.masked);
     assert.ok(second.payload.restored.includes("alice@example.org"));
     assert.ok(
-      !second.payload.restored.includes("sk-test-1234567890abcdefghijklmnop"),
+      second.payload.restored.includes("sk-test-1234567890abcdefghijklmnop"),
     );
 
     const forbidden = await call(

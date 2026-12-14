@@ -1,11 +1,23 @@
 export const PRIVACY_RULES = [
   "api_key",
   "secret",
+  "password",
+  "access_token",
+  "cookie",
+  "private_key",
+  "certificate",
+  "db_connection",
   "email",
   "phone",
   "id",
+  "passport",
+  "bank_card",
+  "name",
+  "address",
   "ip",
   "domain",
+  "mac_address",
+  "custom_keyword",
 ] as const;
 
 export type PrivacyRule = (typeof PRIVACY_RULES)[number];
@@ -29,6 +41,8 @@ export interface PrivacyPolicyInput {
   enabled: boolean;
   preset: PrivacyPreset;
   rules: string[];
+  customKeywords?: string[];
+  whitelist?: string[];
   allowToolRestore?: boolean;
   allowFileKeyStore?: boolean;
   keyStorePath?: string;
@@ -41,6 +55,8 @@ export interface ResolvedPrivacyPolicy {
   enabled: boolean;
   preset: PrivacyPreset;
   rules: PrivacyRule[];
+  customKeywords: string[];
+  whitelist: string[];
   allowToolRestore: boolean;
   allowFileKeyStore: boolean;
   keyStorePath?: string;
@@ -51,6 +67,7 @@ export interface ResolvedPrivacyPolicy {
 
 export interface PrivacySession {
   mask(text: string): string;
+  maskLiteral?(value: string, type: PrivacyRule): string;
   restore(text: string, channel?: PrivacyChannel): string;
   delta(chunk: string, flush: boolean, channel: string): string;
   resetStreamState(): void;

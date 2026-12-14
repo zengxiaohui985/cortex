@@ -40,7 +40,7 @@ const EMAIL_REGEX = /cx(\d+)-e-([A-Za-z0-9_-]+)@example\.com/g;
 const DOMAIN_REGEX = /cx(\d+)-d\.([a-z2-7]+(?:\.[a-z2-7]+)*)\.example/gi;
 const API_KEY_REGEX = /cx(\d+)-k-([A-Za-z0-9_-]+)/g;
 const TYPED_REGEX =
-  /cx(\d+):(email|domain|api_key|secret|phone|id|ip):([A-Za-z0-9_-]*):/g;
+  /cx(\d+):(email|domain|api_key|secret|password|access_token|cookie|private_key|certificate|db_connection|phone|id|passport|bank_card|name|address|ip|mac_address|custom_keyword):([A-Za-z0-9_-]*):/g;
 
 function boundaryBefore(text: string, index: number): boolean {
   if (index <= 0) return true;
@@ -233,8 +233,12 @@ function isClosedWrapper(value: string): boolean {
     const api = value.match(/^cx\d+-k-[A-Za-z0-9_-]+/);
     return api !== null && api[0].length < value.length;
   }
-  if (/^cx\d+:(?:email|domain|api_key|secret|phone|id|ip):/i.test(value)) {
-    return /^cx\d+:(?:email|domain|api_key|secret|phone|id|ip):[A-Za-z0-9_-]*:/i.test(
+  if (
+    /^cx\d+:(?:email|domain|api_key|secret|password|access_token|cookie|private_key|certificate|db_connection|phone|id|passport|bank_card|name|address|ip|mac_address|custom_keyword):/i.test(
+      value,
+    )
+  ) {
+    return /^cx\d+:(?:email|domain|api_key|secret|password|access_token|cookie|private_key|certificate|db_connection|phone|id|passport|bank_card|name|address|ip|mac_address|custom_keyword):[A-Za-z0-9_-]*:/i.test(
       value,
     );
   }
@@ -243,7 +247,7 @@ function isClosedWrapper(value: string): boolean {
 
 function splitStreaming(value: string): { emit: string; hold: string } {
   const opener =
-    /cx\d+(?:-e-|-d\.|-k-|:(?:email|domain|api_key|secret|phone|id|ip):)/gi;
+    /cx\d+(?:-e-|-d\.|-k-|:(?:email|domain|api_key|secret|password|access_token|cookie|private_key|certificate|db_connection|phone|id|passport|bank_card|name|address|ip|mac_address|custom_keyword):)/gi;
   let lastIndex = -1;
   let lastOpener = "";
   let match: RegExpExecArray | null;
@@ -309,7 +313,10 @@ export class PrivacySessionImpl implements PrivacySession {
       .map((candidate) => this.authenticate(candidate))
       .filter((item): item is AuthenticatedCandidate => item !== null)
       .map((item) => item.candidate);
-    const matches = findSensitive(text, this.policy.rules);
+    const matches = findSensitive(text, this.policy.rules, {
+      customKeywords: this.policy.customKeywords,
+      whitelist: this.policy.whitelist,
+    });
     if (matches.length === 0) return text;
     const version = this.keyring.activeVersion;
     const key = this.keyring.key(version);
@@ -353,6 +360,43 @@ export class PrivacySessionImpl implements PrivacySession {
     return output;
   }
 
+  maskLiteral(value: string, type: PrivacyRule): string {
+    if (!this.enabled || !value) return value;
+    const valid = scanCipherCandidates(value)
+      .map((candidate) => this.authenticate(candidate))
+      .filter((item): item is AuthenticatedCandidate => item !== null);
+    if (
+      valid.length === 1 &&
+      valid[0].candidate.start === 0 &&
+      valid[0].candidate.end === value.length
+    ) {
+      return value;
+    }
+    if (valid.length > 0) {
+      throw new PrivacySecurityError(
+        "cannot re-mask authenticated ciphertext mixed with plaintext",
+      );
+    }
+    const version = this.keyring.activeVersion;
+    const key = this.keyring.key(version);
+    if (!key) {
+      throw new PrivacySecurityError("active privacy key is unavailable");
+    }
+    const { prefix, body } =
+      type === "api_key"
+        ? splitVendorPrefix(value)
+        : { prefix: "", body: value };
+    if (!body) return value;
+    const bytes = Buffer.byteLength(body, "utf8");
+    if (bytes > this.maxValueBytes) {
+      throw new PrivacyLimitError(type, bytes);
+    }
+    const aad = buildAad(version, this.scope, type, prefix);
+    const sealed = sivEncrypt(key, aad, Buffer.from(body, "utf8"));
+    this.counts[type] = (this.counts[type] ?? 0) + 1;
+    return buildWrapper(type, version, sealed, prefix);
+  }
+
   restore(text: string, channel: PrivacyChannel = "text"): string {
     if (!this.enabled || !text) return text;
     const authenticated = scanCipherCandidates(text)
@@ -365,20 +409,10 @@ export class PrivacySessionImpl implements PrivacySession {
       const { candidate } = item;
       if (candidate.start < lastEnd) continue;
       lastEnd = candidate.end;
-      const highRisk = HIGH_RISK_RULES.has(candidate.dataType);
-      if (channel === "tool") {
-        if (highRisk) {
-          throw new PrivacySecurityError(
-            "ciphertext of a high-risk privacy type is not allowed in tool arguments",
-          );
-        }
-        if (!this.allowToolRestore) {
-          throw new PrivacySecurityError(
-            "ciphertext is not allowed in tool arguments by default",
-          );
-        }
-      } else if (highRisk && !this.preview) {
-        continue;
+      if (channel === "tool" && !this.allowToolRestore) {
+        throw new PrivacySecurityError(
+          "ciphertext is not allowed in tool arguments when tool restore is disabled",
+        );
       }
       const plaintext = decodeUtf8(item.plaintext);
       if (plaintext === null) continue;

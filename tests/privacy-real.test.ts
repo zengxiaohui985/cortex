@@ -254,11 +254,13 @@ test("real engine masks tool argument credential keys and blocks email ciphertex
         },
       ],
     });
-    assert.equal(first.status, 422);
+    assert.equal(first.status, 200);
     assert.equal(calls, 1);
-    const body = await first.text();
-    assert.match(body, /privacy_blocked/);
-    assert.ok(!body.includes(email));
+    const body = await first.json();
+    const restoredArgs = JSON.parse(
+      body.choices[0].message.tool_calls[0].function.arguments,
+    );
+    assert.equal(restoredArgs.key, email);
     for (const secret of [
       "secretvalue",
       "mysecrettoken1234",

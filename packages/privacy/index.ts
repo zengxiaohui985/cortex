@@ -47,6 +47,39 @@ function isPreset(value: unknown): value is PrivacyPreset {
   );
 }
 
+function normalizeTermList(
+  value: unknown,
+  field: string,
+  maxLength: number,
+): string[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) {
+    throw new PrivacyConfigError(`privacy ${field} must be an array`);
+  }
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of value) {
+    if (typeof item !== "string") {
+      throw new PrivacyConfigError(`privacy ${field} items must be strings`);
+    }
+    const trimmed = item.trim();
+    if (!trimmed) continue;
+    if (trimmed.length > maxLength) {
+      throw new PrivacyConfigError(
+        `privacy ${field} item exceeds ${maxLength} characters`,
+      );
+    }
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(trimmed);
+  }
+  if (out.length > 200) {
+    throw new PrivacyConfigError(`privacy ${field} supports at most 200 items`);
+  }
+  return out;
+}
+
 export function validatePolicy(policy: any): void {
   if (!policy || typeof policy !== "object" || Array.isArray(policy)) {
     throw new PrivacyConfigError("privacy policy must be an object");
@@ -75,10 +108,17 @@ export function validatePolicy(policy: any): void {
     }
     seen.add(rule);
   }
+  const customKeywords = normalizeTermList(
+    policy.customKeywords,
+    "customKeywords",
+    64,
+  );
+  normalizeTermList(policy.whitelist, "whitelist", 128);
   if (
     policy.enabled &&
     policy.preset === "custom" &&
-    policy.rules.length === 0
+    policy.rules.length === 0 &&
+    customKeywords.length === 0
   ) {
     throw new PrivacyConfigError(
       "custom privacy policy must enable at least one rule",
@@ -217,7 +257,9 @@ export function resolvePolicy(config: any): ResolvedPrivacyPolicy {
     enabled: raw.enabled === true,
     preset,
     rules: normalizeRules(raw, preset),
-    allowToolRestore: raw.allowToolRestore === true,
+    customKeywords: normalizeTermList(raw.customKeywords, "customKeywords", 64),
+    whitelist: normalizeTermList(raw.whitelist, "whitelist", 128),
+    allowToolRestore: raw.allowToolRestore !== false,
     allowFileKeyStore: raw.allowFileKeyStore === true,
     keyStorePath:
       typeof raw.keyStorePath === "string" ? raw.keyStorePath : undefined,
@@ -257,7 +299,13 @@ function coercePolicy(policy: any): ResolvedPrivacyPolicy {
         policy,
         isPreset(policy.preset) ? policy.preset : "basic",
       ),
-      allowToolRestore: policy.allowToolRestore === true,
+      customKeywords: normalizeTermList(
+        policy.customKeywords,
+        "customKeywords",
+        64,
+      ),
+      whitelist: normalizeTermList(policy.whitelist, "whitelist", 128),
+      allowToolRestore: policy.allowToolRestore !== false,
       allowFileKeyStore: policy.allowFileKeyStore === true,
       keyStorePath:
         typeof policy.keyStorePath === "string"

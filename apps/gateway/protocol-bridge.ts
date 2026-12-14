@@ -18,8 +18,12 @@ import { StringDecoder } from "node:string_decoder";
 import { BackendError } from "../../packages/backend-adapters/error.ts";
 import { emitErrorEvent } from "../../packages/core/error-log.ts";
 import {
+  PRIVACY_RULES,
+  loadPrivacyEngine,
+  mergeAdjacentTextParts,
   privacyBlocked,
   privacyConfigured,
+  type PrivacyRule,
 } from "../../packages/core/privacy-pipeline.ts";
 
 export type BridgeProtocol = "anthropic" | "openai-responses";
@@ -105,6 +109,59 @@ function assertBridgeRequestScannable(
   }
 }
 
+async function bridgePrivacyRules(
+  config: any,
+): Promise<readonly PrivacyRule[]> {
+  try {
+    const engine = await loadPrivacyEngine();
+    const policy = engine.resolvePolicy(config);
+    if (Array.isArray(policy.rules)) return policy.rules as PrivacyRule[];
+  } catch {
+    // The privacy pipeline re-resolves the policy and reports invalid config.
+  }
+  return PRIVACY_RULES;
+}
+
+function mergeTextRuns(value: any, rules: readonly PrivacyRule[]): any {
+  if (!Array.isArray(value)) return value;
+  return mergeAdjacentTextParts(value, rules).map((part) => {
+    if (!part || typeof part !== "object") return part;
+    const next: Record<string, any> = { ...part };
+    if (Array.isArray(next.content))
+      next.content = mergeTextRuns(next.content, rules);
+    if (Array.isArray(next.output))
+      next.output = mergeTextRuns(next.output, rules);
+    return next;
+  });
+}
+
+function mergeBridgeRequestText(
+  body: any,
+  protocol: BridgeProtocol,
+  rules: readonly PrivacyRule[],
+): void {
+  if (protocol === "anthropic") {
+    if (Array.isArray(body?.system))
+      body.system = mergeTextRuns(body.system, rules);
+    for (const message of Array.isArray(body?.messages) ? body.messages : []) {
+      if (
+        message &&
+        typeof message === "object" &&
+        Array.isArray(message.content)
+      )
+        message.content = mergeTextRuns(message.content, rules);
+    }
+    return;
+  }
+  for (const item of Array.isArray(body?.input) ? body.input : []) {
+    if (!item || typeof item !== "object") continue;
+    if (Array.isArray(item.content))
+      item.content = mergeTextRuns(item.content, rules);
+    if (Array.isArray(item.output))
+      item.output = mergeTextRuns(item.output, rules);
+  }
+}
+
 /**
  * Bridge an Anthropic Messages (/v1/messages) or OpenAI Responses (/v1/responses)
  * HTTP request through Cortex's unified chat-pipeline and translate the response
@@ -142,6 +199,11 @@ export async function handleBridgedProtocol(
   if (privacyConfigured(deps.config)) {
     try {
       assertBridgeRequestScannable(rawBody, protocol);
+      mergeBridgeRequestText(
+        rawBody,
+        protocol,
+        await bridgePrivacyRules(deps.config),
+      );
     } catch (error) {
       const failure =
         error instanceof BackendError

@@ -51,7 +51,13 @@ export type AdminApiDeps = {
   body: (req: IncomingMessage) => Promise<any>;
 };
 
-const PRIVACY_POLICY_FIELDS = new Set(["enabled", "preset", "rules"]);
+const PRIVACY_POLICY_FIELDS = new Set([
+  "enabled",
+  "preset",
+  "rules",
+  "customKeywords",
+  "whitelist",
+]);
 const PRIVACY_KEY_FIELDS = new Set([
   "key",
   "keys",
@@ -70,6 +76,10 @@ function privacyPolicyView(policy: any) {
     enabled: Boolean(policy?.enabled),
     preset: policy?.preset,
     rules: Array.isArray(policy?.rules) ? [...policy.rules] : [],
+    customKeywords: Array.isArray(policy?.customKeywords)
+      ? [...policy.customKeywords]
+      : [],
+    whitelist: Array.isArray(policy?.whitelist) ? [...policy.whitelist] : [],
   };
 }
 
@@ -861,8 +871,8 @@ export async function handleAdminApi(
         restored,
         counts: { ...session.counts },
         restore: {
-          highRiskRestored: false,
-          note: "与真实请求一致：API Key、私钥 / 密码等高危凭据在正文和工具参数中不会自动还原；下方还原结果会保留其密文。",
+          highRiskRestored: true,
+          note: "发往上游前自动加密脱敏，模型返回（正文与工具参数）时全部自动还原。",
         },
         attachmentsBlocked: Boolean(normalized.enabled),
       });

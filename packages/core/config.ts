@@ -29,11 +29,23 @@ export type StickyMode = (typeof VALID_STICKY_MODES)[number];
 export const PRIVACY_RULE_NAMES = [
   "api_key",
   "secret",
+  "password",
+  "access_token",
+  "cookie",
+  "private_key",
+  "certificate",
+  "db_connection",
   "email",
   "phone",
   "id",
+  "passport",
+  "bank_card",
+  "name",
+  "address",
   "ip",
   "domain",
+  "mac_address",
+  "custom_keyword",
 ] as const;
 export type PrivacyRuleName = (typeof PRIVACY_RULE_NAMES)[number];
 export const VALID_PRIVACY_PRESETS = ["basic", "standard", "custom"] as const;
@@ -42,6 +54,8 @@ export type PrivacyPolicy = {
   enabled: boolean;
   preset: PrivacyPreset;
   rules: PrivacyRuleName[];
+  customKeywords?: string[];
+  whitelist?: string[];
   scopeMode?: string;
   restorePolicy?: string;
   allowToolRestore?: boolean;
@@ -122,6 +136,35 @@ export function privacyPresetRules(preset: PrivacyPreset): PrivacyRuleName[] {
     ? [...PRIVACY_RULE_NAMES]
     : [...PRIVACY_PRESET_RULES[preset]];
 }
+function normalizePrivacyTermList(
+  input: unknown,
+  field: string,
+  maxLength: number,
+): string[] {
+  if (input === undefined) return [];
+  if (!Array.isArray(input)) {
+    fail("invalid_config", `privacy.${field} must be an array`);
+    return [];
+  }
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of input) {
+    if (typeof item !== "string")
+      fail("invalid_config", `privacy.${field} items must be strings`);
+    const trimmed = item.trim();
+    if (!trimmed) continue;
+    if (trimmed.length > maxLength)
+      fail("invalid_config", `privacy.${field} item is too long`);
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(trimmed);
+  }
+  if (out.length > 200)
+    fail("invalid_config", `privacy.${field} supports at most 200 items`);
+  return out;
+}
+
 export function normalizePrivacyPolicy(
   input: any,
   legacyMasking?: unknown,
@@ -151,6 +194,12 @@ export function normalizePrivacyPolicy(
   if (!(VALID_PRIVACY_PRESETS as readonly string[]).includes(input.preset))
     fail("invalid_config", "privacy.preset must be basic, standard, or custom");
   const preset = input.preset as PrivacyPreset;
+  const customKeywords = normalizePrivacyTermList(
+    input.customKeywords,
+    "customKeywords",
+    64,
+  );
+  const whitelist = normalizePrivacyTermList(input.whitelist, "whitelist", 128);
   let rules: PrivacyRuleName[];
   if (preset === "custom") {
     if (input.rules !== undefined && !Array.isArray(input.rules))
@@ -164,7 +213,7 @@ export function normalizePrivacyPolicy(
         fail("invalid_config", "privacy.rules contains an unknown rule");
     }
     rules = PRIVACY_RULE_NAMES.filter((rule) => provided.includes(rule));
-    if (input.enabled && rules.length === 0)
+    if (input.enabled && rules.length === 0 && customKeywords.length === 0)
       fail(
         "invalid_config",
         "Enabled custom privacy policy requires at least one rule",
@@ -172,7 +221,13 @@ export function normalizePrivacyPolicy(
   } else {
     rules = privacyPresetRules(preset);
   }
-  const policy: PrivacyPolicy = { enabled: input.enabled, preset, rules };
+  const policy: PrivacyPolicy = {
+    enabled: input.enabled,
+    preset,
+    rules,
+    ...(customKeywords.length ? { customKeywords } : {}),
+    ...(whitelist.length ? { whitelist } : {}),
+  };
   copyPrivacyAdvanced(input, policy);
   if (input.scopeMode !== undefined) {
     if (

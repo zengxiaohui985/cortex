@@ -648,156 +648,355 @@
         </section>
       </section>
       <section data-panel="privacy" hidden aria-labelledby="pageTitle">
-        <div class="stats">
-          <div class="stat">
-            <div class="stat-label">今日脱敏次数</div>
-            <div class="stat-value good" id="privacyTodayHits">—</div>
-            <small id="privacyTodayRules">等待加载</small>
-          </div>
-          <div class="stat">
-            <div class="stat-label">今日阻断请求</div>
-            <div class="stat-value" id="privacyTodayBlocked">—</div>
-            <small id="privacyTodayRequests">等待加载</small>
-          </div>
-          <div class="stat">
-            <div class="stat-label">近 7 日脱敏次数</div>
-            <div class="stat-value good" id="privacyWeekHits">—</div>
-            <small id="privacyWeekRules">等待加载</small>
-          </div>
-          <div class="stat">
-            <div class="stat-label">近 7 日阻断请求</div>
-            <div class="stat-value" id="privacyWeekBlocked">—</div>
-            <small id="privacyWeekRequests">等待加载</small>
-          </div>
-        </div>
-        <section class="panel">
-          <div class="panel-head">
-            <div>
-              <h2>脱敏策略</h2>
-              <p class="section-sub">
-                请求离开本机前按规则替换敏感信息，模型返回后自动还原；统计仅记录次数与耗时。
-              </p>
+        <section class="panel privacy-master">
+          <div class="privacy-master-head">
+            <div class="privacy-master-title">
+              <span class="privacy-shield" aria-hidden="true">🛡</span>
+              <div class="privacy-master-copy">
+                <div class="privacy-master-line">
+                  <h2>隐私保护</h2>
+                  <label class="privacy-switch" title="开启或关闭隐私保护">
+                    <input type="checkbox" id="privacyEnabled" />
+                    <span class="privacy-switch-track" aria-hidden="true"></span>
+                  </label>
+                  <span class="badge" id="privacyStateBadge">未开启</span>
+                  <small class="muted" id="privacySelectedCount">已选 0 项</small>
+                </div>
+                <p class="section-sub">
+                  勾选需要脱敏的规则；发往上游前自动加密，模型返回后自动还原。
+                </p>
+              </div>
             </div>
-            <div class="row">
-              <span class="badge" id="privacyStateBadge">未开启</span>
+            <div class="row privacy-master-actions">
+              <button id="privacyPreviewToggle" type="button" class="small">
+                测试效果
+              </button>
               <button id="privacyReload" type="button" class="small">
                 重新加载
               </button>
-              <button id="privacySave" type="button" class="primary">
-                保存策略
-              </button>
             </div>
           </div>
-          <label class="check privacy-enable">
-            <input type="checkbox" id="privacyEnabled" />
-            <span>
-              <strong>启用隐私保护</strong>
-              <small id="privacyEnabledHint" class="muted">
-                开启后请求正文与工具参数中的敏感信息会被替换；附件、图片和不透明载荷无法扫描，启用期间会被直接阻断。修改需点击「保存策略」后才会生效。
-              </small>
-            </span>
-          </label>
-          <div class="privacy-warning" role="note">
-            <strong>启用前请确认</strong>
-            <small>
-              启用期间将拦截全部文件、图片、二进制附件与不透明载荷；带上游签名且命中敏感信息的思考块会被阻断或降级。API Key、私钥 / 密码等高危凭据在正文与工具参数中默认不会自动还原。若当前环境不支持所需加密算法，保存或预览会直接失败而不会明文放行。
+          <div class="privacy-master-foot">
+            <small class="muted">
+              开启后将拦截附件、图片和不透明载荷；发出去加密，收回来自动还原。
+            </small>
+            <small class="muted privacy-master-stats">
+              今日脱敏 <span id="privacyTodayHits">—</span> · 阻断
+              <span id="privacyTodayBlocked">—</span> · 近 7 日
+              <span id="privacyWeekHits">—</span>
             </small>
           </div>
-          <div class="privacy-presets" id="privacyPresets" role="tablist" aria-label="隐私脱敏预设">
-            <button type="button" class="privacy-preset" data-preset="basic" role="tab">
-              <strong>基础</strong>
-              <small>API Key、私钥与密码</small>
-            </button>
-            <button type="button" class="privacy-preset" data-preset="standard" role="tab">
-              <strong>标准</strong>
-              <small>基础 + 邮箱、手机号、证件号</small>
-            </button>
-            <button type="button" class="privacy-preset" data-preset="custom" role="tab">
-              <strong>自定义</strong>
-              <small>按类型单独选择，含域名与 IP</small>
-            </button>
-          </div>
-          <div class="privacy-rule-grid" id="privacyRules">
-            <label class="privacy-rule">
-              <input type="checkbox" data-rule="api_key" />
-              <span><strong>API Key</strong><small>高风险凭据，禁止工具参数自动还原</small></span>
-            </label>
-            <label class="privacy-rule">
-              <input type="checkbox" data-rule="secret" />
-              <span><strong>私钥 / 密码</strong><small>高风险凭据，禁止工具参数自动还原</small></span>
-            </label>
-            <label class="privacy-rule">
-              <input type="checkbox" data-rule="email" />
-              <span><strong>邮箱</strong><small>保持邮箱外观的密文包装</small></span>
-            </label>
-            <label class="privacy-rule">
-              <input type="checkbox" data-rule="phone" />
-              <span><strong>手机号</strong><small>使用带类型标记的密文</small></span>
-            </label>
-            <label class="privacy-rule">
-              <input type="checkbox" data-rule="id" />
-              <span><strong>证件号</strong><small>身份证等长数字标识</small></span>
-            </label>
-            <label class="privacy-rule">
-              <input type="checkbox" data-rule="ip" />
-              <span><strong>IP 地址</strong><small>按需选择，内网 IP 也在此项</small></span>
-            </label>
-            <label class="privacy-rule">
-              <input type="checkbox" data-rule="domain" />
-              <span><strong>域名</strong><small>按需选择，可能影响域名相关提示词</small></span>
-            </label>
-          </div>
-          <div class="privacy-policy-foot">
-            <small id="privacyPolicyHint" class="muted">正在读取隐私策略…</small>
-            <small id="privacyRuntimeHint" class="muted">正在检查运行环境…</small>
-            <small class="muted">密钥由本机管理，策略不会上传到远端。</small>
-          </div>
         </section>
-        <section class="panel section-gap">
-          <div class="panel-head">
-            <div>
-              <h2>本地离线预览</h2>
-              <p class="section-sub">
-                仅调用本机预览接口，使用临时测试密钥和模拟身份；不会访问外部服务，也不会保存样本。
-              </p>
+        <section class="panel section-gap privacy-rules-panel">
+          <div class="privacy-tabs-bar">
+            <div class="privacy-tabs" id="privacyTabs" role="tablist" aria-label="隐私规则分类">
+              <button type="button" class="privacy-tab active" role="tab" aria-selected="true" data-tab="credentials">
+                账号与凭据 <span class="privacy-tab-count" data-count-for="credentials">0/7</span>
+              </button>
+              <button type="button" class="privacy-tab" role="tab" aria-selected="false" data-tab="personal">
+                个人隐私 <span class="privacy-tab-count" data-count-for="personal">0/7</span>
+              </button>
+              <button type="button" class="privacy-tab" role="tab" aria-selected="false" data-tab="network">
+                网络与开发环境 <span class="privacy-tab-count" data-count-for="network">0/3</span>
+              </button>
+              <button type="button" class="privacy-tab" role="tab" aria-selected="false" data-tab="custom">
+                自定义规则 <span class="privacy-tab-count" data-count-for="custom">0 项</span>
+              </button>
             </div>
-            <button id="privacyPreviewRun" type="button" class="small primary">
-              本地预览
-            </button>
+            <button type="button" class="small privacy-category-action" id="privacyTabSelectAll" data-select="credentials">全选</button>
           </div>
-          <div class="privacy-preview-grid">
-            <div class="field">
-              <label for="privacyPreviewInput">示例文本</label>
-              <textarea
-                id="privacyPreviewInput"
-                rows="6"
-                placeholder="输入包含邮箱、手机号或 API Key 的示例文本，查看脱敏与还原效果。"
-              ></textarea>
-              <small class="muted">
-                预览不会请求上游模型，也无法解密生产请求中的密文；使用临时测试密钥，每次预览的密文可能不同。
-              </small>
-            </div>
-            <div class="privacy-preview-results">
-              <div class="privacy-output-block">
-                <small>脱敏结果</small>
-                <pre id="privacyPreviewMasked" class="privacy-output">—</pre>
-              </div>
-              <div class="privacy-output-block">
-                <small>还原结果（高危凭据不还原）</small>
-                <pre id="privacyPreviewRestored" class="privacy-output">—</pre>
-              </div>
-              <div class="privacy-output-block">
-                <small>命中类型</small>
-                <div id="privacyPreviewCounts" class="tags privacy-preview-counts">
-                  <span class="muted">等待预览</span>
+          <div class="privacy-tab-panels" id="privacyRules">
+            <section class="privacy-category" data-category="credentials" role="tabpanel">
+              <div class="privacy-rule-list privacy-rule-list-two">
+                <div class="privacy-rule-row">
+                  <label class="privacy-rule">
+                    <input type="checkbox" data-rule="api_key" />
+                    <span class="privacy-rule-name">API 密钥</span>
+                  </label>
+                  <span class="privacy-help-wrap" data-help="api_key">
+                    <button type="button" class="privacy-help" aria-label="API 密钥规则说明">?</button>
+                    <div class="privacy-tooltip" role="tooltip"></div>
+                  </span>
+                </div>
+                <div class="privacy-rule-row">
+                  <label class="privacy-rule">
+                    <input type="checkbox" data-rule="password" />
+                    <span class="privacy-rule-name">登录密码</span>
+                  </label>
+                  <span class="privacy-help-wrap" data-help="password">
+                    <button type="button" class="privacy-help" aria-label="登录密码规则说明">?</button>
+                    <div class="privacy-tooltip" role="tooltip"></div>
+                  </span>
+                </div>
+                <div class="privacy-rule-row">
+                  <label class="privacy-rule">
+                    <input type="checkbox" data-rule="access_token" />
+                    <span class="privacy-rule-name">访问令牌</span>
+                  </label>
+                  <span class="privacy-help-wrap" data-help="access_token">
+                    <button type="button" class="privacy-help" aria-label="访问令牌规则说明">?</button>
+                    <div class="privacy-tooltip" role="tooltip"></div>
+                  </span>
+                </div>
+                <div class="privacy-rule-row">
+                  <label class="privacy-rule">
+                    <input type="checkbox" data-rule="cookie" />
+                    <span class="privacy-rule-name">Cookie 与会话凭据</span>
+                  </label>
+                  <span class="privacy-help-wrap" data-help="cookie">
+                    <button type="button" class="privacy-help" aria-label="Cookie 与会话凭据规则说明">?</button>
+                    <div class="privacy-tooltip" role="tooltip"></div>
+                  </span>
+                </div>
+                <div class="privacy-rule-row">
+                  <label class="privacy-rule">
+                    <input type="checkbox" data-rule="private_key" />
+                    <span class="privacy-rule-name">PEM 私钥</span>
+                  </label>
+                  <span class="privacy-help-wrap" data-help="private_key">
+                    <button type="button" class="privacy-help" aria-label="PEM 私钥规则说明">?</button>
+                    <div class="privacy-tooltip" role="tooltip"></div>
+                  </span>
+                </div>
+                <div class="privacy-rule-row">
+                  <label class="privacy-rule">
+                    <input type="checkbox" data-rule="certificate" />
+                    <span class="privacy-rule-name">证书</span>
+                  </label>
+                  <span class="privacy-help-wrap" data-help="certificate">
+                    <button type="button" class="privacy-help" aria-label="证书规则说明">?</button>
+                    <div class="privacy-tooltip" role="tooltip"></div>
+                  </span>
+                </div>
+                <div class="privacy-rule-row">
+                  <label class="privacy-rule">
+                    <input type="checkbox" data-rule="db_connection" />
+                    <span class="privacy-rule-name">完整数据库连接信息</span>
+                  </label>
+                  <span class="privacy-help-wrap" data-help="db_connection">
+                    <button type="button" class="privacy-help" aria-label="完整数据库连接信息规则说明">?</button>
+                    <div class="privacy-tooltip" role="tooltip"></div>
+                  </span>
                 </div>
               </div>
-              <small id="privacyPreviewNote" class="muted">
-                预览按真实还原策略展示：API Key、私钥 / 密码不会在正文或工具参数中自动还原。
-              </small>
+            </section>
+            <section class="privacy-category" data-category="personal" role="tabpanel" hidden>
+              <div class="privacy-rule-list privacy-rule-list-two">
+                <div class="privacy-rule-row">
+                  <label class="privacy-rule">
+                    <input type="checkbox" data-rule="phone" />
+                    <span class="privacy-rule-name">手机号码</span>
+                  </label>
+                  <span class="privacy-help-wrap" data-help="phone">
+                    <button type="button" class="privacy-help" aria-label="手机号码规则说明">?</button>
+                    <div class="privacy-tooltip" role="tooltip"></div>
+                  </span>
+                </div>
+                <div class="privacy-rule-row">
+                  <label class="privacy-rule">
+                    <input type="checkbox" data-rule="email" />
+                    <span class="privacy-rule-name">电子邮箱</span>
+                  </label>
+                  <span class="privacy-help-wrap" data-help="email">
+                    <button type="button" class="privacy-help" aria-label="电子邮箱规则说明">?</button>
+                    <div class="privacy-tooltip" role="tooltip"></div>
+                  </span>
+                </div>
+                <div class="privacy-rule-row">
+                  <label class="privacy-rule">
+                    <input type="checkbox" data-rule="id" />
+                    <span class="privacy-rule-name">居民身份证号</span>
+                  </label>
+                  <span class="privacy-help-wrap" data-help="id">
+                    <button type="button" class="privacy-help" aria-label="居民身份证号规则说明">?</button>
+                    <div class="privacy-tooltip" role="tooltip"></div>
+                  </span>
+                </div>
+                <div class="privacy-rule-row">
+                  <label class="privacy-rule">
+                    <input type="checkbox" data-rule="passport" />
+                    <span class="privacy-rule-name">护照及其他证件</span>
+                  </label>
+                  <span class="privacy-help-wrap" data-help="passport">
+                    <button type="button" class="privacy-help" aria-label="护照及其他证件规则说明">?</button>
+                    <div class="privacy-tooltip" role="tooltip"></div>
+                  </span>
+                </div>
+                <div class="privacy-rule-row">
+                  <label class="privacy-rule">
+                    <input type="checkbox" data-rule="bank_card" />
+                    <span class="privacy-rule-name">银行卡号</span>
+                  </label>
+                  <span class="privacy-help-wrap" data-help="bank_card">
+                    <button type="button" class="privacy-help" aria-label="银行卡号规则说明">?</button>
+                    <div class="privacy-tooltip" role="tooltip"></div>
+                  </span>
+                </div>
+                <div class="privacy-rule-row">
+                  <label class="privacy-rule">
+                    <input type="checkbox" data-rule="name" />
+                    <span class="privacy-rule-name">姓名</span>
+                  </label>
+                  <span class="privacy-help-wrap" data-help="name">
+                    <button type="button" class="privacy-help" aria-label="姓名规则说明">?</button>
+                    <div class="privacy-tooltip" role="tooltip"></div>
+                  </span>
+                </div>
+                <div class="privacy-rule-row">
+                  <label class="privacy-rule">
+                    <input type="checkbox" data-rule="address" />
+                    <span class="privacy-rule-name">地址</span>
+                  </label>
+                  <span class="privacy-help-wrap" data-help="address">
+                    <button type="button" class="privacy-help" aria-label="地址规则说明">?</button>
+                    <div class="privacy-tooltip" role="tooltip"></div>
+                  </span>
+                </div>
+              </div>
+            </section>
+            <section class="privacy-category" data-category="network" role="tabpanel" hidden>
+              <div class="privacy-rule-list privacy-rule-list-two">
+                <div class="privacy-rule-row">
+                  <label class="privacy-rule">
+                    <input type="checkbox" data-rule="ip" />
+                    <span class="privacy-rule-name">IP 地址</span>
+                  </label>
+                  <span class="privacy-help-wrap" data-help="ip">
+                    <button type="button" class="privacy-help" aria-label="IP 地址规则说明">?</button>
+                    <div class="privacy-tooltip" role="tooltip"></div>
+                  </span>
+                </div>
+                <div class="privacy-rule-row">
+                  <label class="privacy-rule">
+                    <input type="checkbox" data-rule="domain" />
+                    <span class="privacy-rule-name">域名</span>
+                  </label>
+                  <span class="privacy-help-wrap" data-help="domain">
+                    <button type="button" class="privacy-help" aria-label="域名规则说明">?</button>
+                    <div class="privacy-tooltip" role="tooltip"></div>
+                  </span>
+                </div>
+                <div class="privacy-rule-row">
+                  <label class="privacy-rule">
+                    <input type="checkbox" data-rule="mac_address" />
+                    <span class="privacy-rule-name">MAC 地址</span>
+                  </label>
+                  <span class="privacy-help-wrap" data-help="mac_address">
+                    <button type="button" class="privacy-help" aria-label="MAC 地址规则说明">?</button>
+                    <div class="privacy-tooltip" role="tooltip"></div>
+                  </span>
+                </div>
+              </div>
+              <div class="privacy-todo-row">
+                <span class="privacy-todo">本地文件路径</span>
+                <small class="privacy-todo-tag">待开发</small>
+              </div>
+            </section>
+            <section class="privacy-category" data-category="custom" role="tabpanel" hidden>
+              <div class="privacy-custom-grid">
+                <div class="privacy-custom-box">
+                  <div class="privacy-custom-head">
+                    <strong>敏感关键词</strong>
+                    <small class="muted">命中即加密，返回自动还原</small>
+                  </div>
+                  <div class="privacy-custom-input-row">
+                    <input
+                      id="privacyKeywordInput"
+                      type="text"
+                      placeholder="输入公司名、客户名、项目代号…（回车添加）"
+                    />
+                    <button id="privacyKeywordAdd" type="button" class="small">添加</button>
+                  </div>
+                  <div id="privacyKeywordTags" class="privacy-chip-list">
+                    <span class="muted">暂未添加</span>
+                  </div>
+                </div>
+                <div class="privacy-custom-box">
+                  <div class="privacy-custom-head">
+                    <strong>白名单</strong>
+                    <small class="muted">命中直接放行，不脱敏</small>
+                  </div>
+                  <div class="privacy-custom-input-row">
+                    <input
+                      id="privacyWhitelistInput"
+                      type="text"
+                      placeholder="输入测试账号、示例域名等…（回车添加）"
+                    />
+                    <button id="privacyWhitelistAdd" type="button" class="small">添加</button>
+                  </div>
+                  <div id="privacyWhitelistTags" class="privacy-chip-list">
+                    <span class="muted">暂未添加</span>
+                  </div>
+                </div>
+              </div>
+              <div class="privacy-todo-row">
+                <span class="privacy-todo">正则表达式</span>
+                <small class="privacy-todo-tag">待开发</small>
+              </div>
+            </section>
+          </div>
+          <div class="privacy-policy-foot">
+            <div class="privacy-foot-hints">
+              <small id="privacyPolicyHint" class="muted">正在读取隐私策略…</small>
+              <small id="privacyRuntimeHint" class="muted">正在检查运行环境…</small>
             </div>
+            <button id="privacySave" type="button" class="primary" disabled>
+              已保存
+            </button>
           </div>
         </section>
+        <div class="privacy-modal-backdrop" id="privacyPreviewPanel" hidden>
+          <section class="privacy-modal" role="dialog" aria-modal="true" aria-labelledby="privacyPreviewTitle">
+            <div class="panel-head">
+              <div>
+                <h2 id="privacyPreviewTitle">测试效果</h2>
+                <p class="section-sub">
+                  按当前勾选规则在本地模拟脱敏与还原，使用临时测试密钥，不请求上游。
+                </p>
+              </div>
+              <div class="row">
+                <button id="privacyPreviewSample" type="button" class="small">
+                  填入样例
+                </button>
+                <button id="privacyPreviewRun" type="button" class="small primary">
+                  运行测试
+                </button>
+                <button id="privacyPreviewClose" type="button" class="small">
+                  关闭
+                </button>
+              </div>
+            </div>
+            <div class="privacy-preview-grid">
+              <div class="field">
+                <label for="privacyPreviewInput">示例文本</label>
+                <textarea
+                  id="privacyPreviewInput"
+                  rows="6"
+                  placeholder="输入包含手机号码、电子邮箱、姓名、地址、银行卡号或 API 密钥的示例文本…"
+                ></textarea>
+              </div>
+              <div class="privacy-preview-results">
+                <div class="privacy-output-block">
+                  <small>脱敏结果</small>
+                  <pre id="privacyPreviewMasked" class="privacy-output">—</pre>
+                </div>
+                <div class="privacy-output-block">
+                  <small>还原结果</small>
+                  <pre id="privacyPreviewRestored" class="privacy-output">—</pre>
+                </div>
+                <div class="privacy-output-block">
+                  <small>命中类型</small>
+                  <div id="privacyPreviewCounts" class="tags privacy-preview-counts">
+                    <span class="muted">等待预览</span>
+                  </div>
+                </div>
+                <small id="privacyPreviewNote" class="muted">
+                  发往上游前自动加密脱敏，模型返回（正文与工具参数）时全部自动还原。
+                </small>
+              </div>
+            </div>
+          </section>
+        </div>
       </section>
       <section data-panel="connect" hidden aria-labelledby="pageTitle">
         <div class="connect-endpoints">
@@ -3878,26 +4077,249 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
         }
       }
       function privacyRuleOrder() {
-        return ["api_key", "secret", "email", "phone", "id", "ip", "domain"];
+        return [
+          "api_key",
+          "password",
+          "access_token",
+          "cookie",
+          "private_key",
+          "certificate",
+          "db_connection",
+          "secret",
+          "phone",
+          "email",
+          "id",
+          "passport",
+          "bank_card",
+          "name",
+          "address",
+          "ip",
+          "domain",
+          "mac_address",
+          "custom_keyword",
+        ];
       }
       function privacyRuleLabel(rule) {
         switch (rule) {
           case "api_key":
-            return "API Key";
+            return "API 密钥";
+          case "password":
+            return "登录密码";
+          case "access_token":
+            return "访问令牌";
+          case "cookie":
+            return "Cookie 与会话凭据";
+          case "private_key":
+            return "PEM 私钥";
+          case "certificate":
+            return "证书";
+          case "db_connection":
+            return "完整数据库连接信息";
           case "secret":
-            return "私钥 / 密码";
-          case "email":
-            return "邮箱";
+            return "凭据与私钥";
           case "phone":
-            return "手机号";
+            return "手机号码";
+          case "email":
+            return "电子邮箱";
           case "id":
-            return "证件号";
+            return "居民身份证号";
+          case "passport":
+            return "护照及其他证件";
+          case "bank_card":
+            return "银行卡号";
+          case "name":
+            return "姓名";
+          case "address":
+            return "地址";
           case "ip":
             return "IP 地址";
           case "domain":
             return "域名";
+          case "mac_address":
+            return "MAC 地址";
+          case "custom_keyword":
+            return "敏感关键词";
           default:
             return String(rule || "");
+        }
+      }
+      function privacyCategoryOrder() {
+        return ["credentials", "personal", "network", "custom"];
+      }
+      function privacyCategoryLabel(category) {
+        switch (category) {
+          case "credentials":
+            return "账号与凭据";
+          case "personal":
+            return "个人隐私";
+          case "network":
+            return "网络与开发环境";
+          case "custom":
+            return "自定义规则";
+          default:
+            return String(category || "");
+        }
+      }
+      function privacyCategoryRules(category) {
+        if (category === "credentials")
+          return [
+            "api_key",
+            "password",
+            "access_token",
+            "cookie",
+            "private_key",
+            "certificate",
+            "db_connection",
+          ];
+        if (category === "personal")
+          return [
+            "phone",
+            "email",
+            "id",
+            "passport",
+            "bank_card",
+            "name",
+            "address",
+          ];
+        if (category === "network") return ["ip", "domain", "mac_address"];
+        return [];
+      }
+      function privacyExpandUiRules(rules) {
+        const set = new Set(Array.isArray(rules) ? rules : []);
+        if (set.has("secret")) {
+          set.delete("secret");
+          for (const sub of ["password", "access_token", "cookie", "private_key"])
+            set.add(sub);
+        }
+        return privacyRuleOrder().filter(
+          (rule) => rule !== "secret" && rule !== "custom_keyword" && set.has(rule),
+        );
+      }
+      function privacyRuleDetail(rule) {
+        switch (rule) {
+          case "api_key":
+            return {
+              scope: "OpenAI、Anthropic、GitHub、AWS、Google、Slack、Stripe 等前缀密钥",
+              sample: "sk-proj-abc1234567890abcdef",
+              effect: "保留厂商前缀，主体加密替换",
+              restore: "正文与工具参数自动还原",
+            };
+          case "password":
+            return {
+              scope: "中英文及环境变量密码/口令/密钥键值赋值（放行空值与变量引用）",
+              sample: "DB_PASSWORD=MyPass123",
+              effect: "保留键名，密码值替换为密文",
+              restore: "正文与工具参数自动还原",
+            };
+          case "access_token":
+            return {
+              scope: "Authorization 头、Bearer 令牌、JWT 及 token 键值赋值",
+              sample: "Bearer eyJhbGciOi...",
+              effect: "令牌主体替换为密文",
+              restore: "正文与工具参数自动还原",
+            };
+          case "cookie":
+            return {
+              scope: "Cookie / Set-Cookie 请求响应头及 session_id 键值赋值",
+              sample: "Cookie: session_id=abc12345",
+              effect: "会话凭据值替换为密文",
+              restore: "正文与工具参数自动还原",
+            };
+          case "private_key":
+            return {
+              scope: "PEM 格式私钥块（BEGIN ... PRIVATE KEY）及私钥键值",
+              sample: "-----BEGIN PRIVATE KEY-----...",
+              effect: "私钥内容整体替换为密文",
+              restore: "正文与工具参数自动还原",
+            };
+          case "certificate":
+            return {
+              scope: "X.509 / TLS PEM 证书块（BEGIN ... CERTIFICATE）",
+              sample: "-----BEGIN CERTIFICATE-----...",
+              effect: "证书内容整体替换为密文",
+              restore: "正文与工具参数自动还原",
+            };
+          case "db_connection":
+            return {
+              scope: "MySQL、PostgreSQL、MongoDB、Redis、AMQP、JDBC 等完整连接串",
+              sample: "postgres://admin:pass@10.0.0.5:5432/app",
+              effect: "整条连接串替换为密文",
+              restore: "正文与工具参数自动还原",
+            };
+          case "mac_address":
+            return {
+              scope: "冒号或连字符分隔的 6 组网卡物理地址（不误伤 IPv6）",
+              sample: "AA:BB:CC:DD:EE:FF",
+              effect: "替换为密文",
+              restore: "正文与工具参数自动还原",
+            };
+          case "phone":
+            return {
+              scope: "中国大陆手机号，支持 +86、空格或短横线分段",
+              sample: "138-0000-1234",
+              effect: "替换为带类型的密文",
+              restore: "正文与工具参数自动还原",
+            };
+          case "email":
+            return {
+              scope: "通用邮箱地址，支持中文域名",
+              sample: "alice@example.com",
+              effect: "替换为保持邮箱外观的密文",
+              restore: "正文与工具参数自动还原",
+            };
+          case "id":
+            return {
+              scope: "仅支持中国大陆 18 位居民身份证号，校验出生日期与末位校验码",
+              sample: "11010519491231002X",
+              effect: "替换为密文",
+              restore: "正文与工具参数自动还原",
+            };
+          case "passport":
+            return {
+              scope:
+                "中国护照 E/G 开头 9 位、港澳台通行证 H/M 开头，或带护照等关键词的证件号",
+              sample: "E12345678",
+              effect: "替换为密文",
+              restore: "正文与工具参数自动还原",
+            };
+          case "bank_card":
+            return {
+              scope: "16–19 位银行卡号，支持空格或短横线分段，并通过 Luhn 校验",
+              sample: "6222 0210 0112 3456 789",
+              effect: "替换为密文",
+              restore: "正文与工具参数自动还原",
+            };
+          case "name":
+            return {
+              scope:
+                "姓名、联系人、收件人等标签后的中文姓名，或 full_name 等键下的英文姓名",
+              sample: "姓名：张三",
+              effect: "仅脱敏姓名本身，保留前缀标签",
+              restore: "正文与工具参数自动还原",
+            };
+          case "address":
+            return {
+              scope: "地址标签后的内容，或含省市区县与路街号的结构化中文地址",
+              sample: "北京市朝阳区建国路88号",
+              effect: "保留标签，仅替换地址内容",
+              restore: "正文与工具参数自动还原",
+            };
+          case "ip":
+            return {
+              scope: "IPv4 与 IPv6 地址，包括内网地址",
+              sample: "192.168.0.1",
+              effect: "替换为密文",
+              restore: "正文与工具参数自动还原",
+            };
+          case "domain":
+            return {
+              scope: "常见顶级域名与内网域名",
+              sample: "api.example.com",
+              effect: "替换为保持域名外观的密文",
+              restore: "正文与工具参数自动还原",
+            };
+          default:
+            return null;
         }
       }
       function privacyPresetLabel(preset) {
@@ -3926,8 +4348,11 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
         return privacyPresetRules(preset);
       }
       function privacyStatusBadge(saved, dirty) {
+        const rules = saved
+          ? privacyEffectiveRules(saved.preset || "custom", saved.rules)
+          : [];
         const base = saved?.enabled
-          ? "已开启 · " + privacyPresetLabel(saved.preset)
+          ? "已开启 · 已选 " + rules.length + " 项规则"
           : "未开启";
         return {
           text: dirty ? base + " · 有未保存修改" : base,
@@ -4050,6 +4475,21 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
         }
         return cell;
       }
+      function privacyCleanTermList(list) {
+        if (!Array.isArray(list)) return [];
+        const seen = new Set();
+        const out = [];
+        for (const item of list) {
+          if (typeof item !== "string") continue;
+          const trimmed = item.trim();
+          if (!trimmed) continue;
+          const key = trimmed.toLowerCase();
+          if (seen.has(key)) continue;
+          seen.add(key);
+          out.push(trimmed);
+        }
+        return out;
+      }
       function privacyPolicyFromSnapshot() {
         const raw = snapshot?.config?.privacy;
         if (raw && typeof raw === "object" && !Array.isArray(raw)) {
@@ -4063,6 +4503,8 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
               preset,
               Array.isArray(raw.rules) ? raw.rules : [],
             ),
+            customKeywords: privacyCleanTermList(raw.customKeywords),
+            whitelist: privacyCleanTermList(raw.whitelist),
           };
         }
         if (snapshot?.config?.privacyMasking === true) {
@@ -4070,12 +4512,16 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
             enabled: true,
             preset: "custom",
             rules: ["api_key", "secret", "email", "phone"],
+            customKeywords: [],
+            whitelist: [],
           };
         }
         return {
           enabled: false,
           preset: "basic",
           rules: privacyPresetRules("basic"),
+          customKeywords: [],
+          whitelist: [],
         };
       }
       function privacyPolicyFromData(data) {
@@ -4091,6 +4537,8 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
               preset,
               Array.isArray(raw.rules) ? raw.rules : [],
             ),
+            customKeywords: privacyCleanTermList(raw.customKeywords),
+            whitelist: privacyCleanTermList(raw.whitelist),
           };
         }
         return privacyPolicyFromSnapshot();
@@ -4101,12 +4549,9 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
           : privacyPolicyFromSnapshot();
         const statusEl = $("privacyMaskStatus");
         if (!statusEl) return;
+        const count = privacyEffectiveRules(policy.preset, policy.rules).length;
         statusEl.textContent = policy.enabled
-          ? "已开启 · " +
-            privacyPresetLabel(policy.preset) +
-            "预设 · 共 " +
-            privacyEffectiveRules(policy.preset, policy.rules).length +
-            " 类规则"
+          ? "已开启 · 已选 " + count + " 项规则"
           : "未开启 · 请求原文直发上游";
       }
       function renderPrivacyStats() {
@@ -4125,14 +4570,112 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
         set("privacyWeekBlocked", privacyNumber(week.blocked));
         set("privacyWeekRequests", "共 " + privacyNumber(week.requests) + " 次请求");
       }
+      let privacyActiveTab = "credentials";
+      let privacyTooltipsReady = false;
+      function initPrivacyTooltips() {
+        if (privacyTooltipsReady) return;
+        const grid = $("privacyRules");
+        if (!grid) return;
+        for (const wrap of grid.querySelectorAll(".privacy-help-wrap[data-help]")) {
+          const rule = wrap.dataset.help;
+          const detail = privacyRuleDetail(rule);
+          const tip = wrap.querySelector(".privacy-tooltip");
+          if (!detail || !tip) continue;
+          tip.replaceChildren();
+          tip.append(text("strong", privacyRuleLabel(rule)));
+          const addRow = (label, value, isCode = false) => {
+            const row = text("div", "", "privacy-tooltip-row");
+            row.append(text("span", label, "muted"));
+            row.append(isCode ? text("code", value) : text("span", value));
+            tip.append(row);
+          };
+          addRow("范围", detail.scope);
+          addRow("示例", detail.sample, true);
+          addRow("脱敏", detail.effect);
+          addRow("还原", detail.restore);
+        }
+        privacyTooltipsReady = true;
+      }
+      function privacySelectTab(category) {
+        if (!privacyCategoryOrder().includes(category)) return;
+        privacyActiveTab = category;
+        renderPrivacyForm();
+      }
+      function renderPrivacyCustomList(boxId, items, kind) {
+        const box = $(boxId);
+        if (!box) return;
+        box.replaceChildren();
+        if (!items.length) {
+          box.append(text("span", "暂未添加", "muted"));
+          return;
+        }
+        for (const item of items) {
+          const chip = text("span", "", "privacy-chip");
+          chip.append(text("span", item));
+          const removeBtn = text("button", "×", "privacy-chip-remove");
+          removeBtn.type = "button";
+          removeBtn.setAttribute("aria-label", "删除 " + item);
+          removeBtn.onclick = () => privacyRemoveTerm(kind, item);
+          chip.append(removeBtn);
+          box.append(chip);
+        }
+      }
+      function privacyAddTerms(kind, rawInput) {
+        if (!privacyDraft) fillPrivacyDraft();
+        const parts = String(rawInput || "")
+          .split(/[\n,，、;；]+/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+        if (!parts.length) return;
+        const field = kind === "keyword" ? "customKeywords" : "whitelist";
+        const maxLen = kind === "keyword" ? 64 : 128;
+        const existing = Array.isArray(privacyDraft[field])
+          ? [...privacyDraft[field]]
+          : [];
+        const seen = new Set(existing.map((s) => s.toLowerCase()));
+        let added = 0;
+        for (const part of parts) {
+          if (part.length > maxLen) {
+            notice(`词条「${part.slice(0, 12)}…」超过 ${maxLen} 字上限。`, true);
+            continue;
+          }
+          const key = part.toLowerCase();
+          if (seen.has(key)) continue;
+          if (existing.length >= 200) {
+            notice("最多支持添加 200 条。", true);
+            break;
+          }
+          seen.add(key);
+          existing.push(part);
+          added++;
+        }
+        if (!added) return;
+        privacyDraft[field] = existing;
+        privacyDirty = true;
+        renderPrivacyForm();
+        renderPrivacyMaskStatus();
+      }
+      function privacyRemoveTerm(kind, value) {
+        if (!privacyDraft) fillPrivacyDraft();
+        const field = kind === "keyword" ? "customKeywords" : "whitelist";
+        const current = Array.isArray(privacyDraft[field])
+          ? privacyDraft[field]
+          : [];
+        privacyDraft[field] = current.filter((item) => item !== value);
+        privacyDirty = true;
+        renderPrivacyForm();
+        renderPrivacyMaskStatus();
+      }
       function renderPrivacyForm() {
+        initPrivacyTooltips();
         const saved = privacyPolicyFromData(privacyData) ||
           privacyPolicyFromSnapshot();
         const policy = privacyDraft || saved;
-        const preset = ["basic", "standard", "custom"].includes(policy.preset)
-          ? policy.preset
-          : "basic";
-        const rules = privacyEffectiveRules(preset, policy.rules);
+        const rules = privacyExpandUiRules(
+          privacyEffectiveRules(policy.preset || "custom", policy.rules),
+        );
+        const customKeywords = privacyCleanTermList(policy.customKeywords);
+        const whitelist = privacyCleanTermList(policy.whitelist);
         const enabled = $("privacyEnabled");
         if (enabled) enabled.checked = policy.enabled === true;
         const badgeEl = $("privacyStateBadge");
@@ -4141,36 +4684,86 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
           badgeEl.textContent = badge.text;
           badgeEl.className = "badge " + badge.kind;
         }
-        const presets = $("privacyPresets");
-        if (presets)
-          for (const btn of presets.querySelectorAll("button[data-preset]")) {
-            const active = btn.dataset.preset === preset;
+        const selectedEl = $("privacySelectedCount");
+        if (selectedEl) {
+          const extra = customKeywords.length
+            ? ` · ${customKeywords.length} 关键词`
+            : "";
+          selectedEl.textContent = "已选 " + rules.length + " 项" + extra;
+        }
+        const tabs = $("privacyTabs");
+        if (tabs) {
+          for (const btn of tabs.querySelectorAll("button[data-tab]")) {
+            const active = btn.dataset.tab === privacyActiveTab;
             btn.classList.toggle("active", active);
             btn.setAttribute("aria-selected", active ? "true" : "false");
           }
+          for (const category of privacyCategoryOrder()) {
+            const countEl = tabs.querySelector(`[data-count-for="${category}"]`);
+            if (!countEl) continue;
+            if (category === "custom") {
+              countEl.textContent =
+                customKeywords.length + whitelist.length + " 项";
+              continue;
+            }
+            const catRules = privacyCategoryRules(category);
+            const selectedCount = catRules.filter((r) => rules.includes(r)).length;
+            countEl.textContent = selectedCount + "/" + catRules.length;
+          }
+        }
+        const selectAllBtn = $("privacyTabSelectAll");
+        if (selectAllBtn) {
+          const activeRules = privacyCategoryRules(privacyActiveTab);
+          if (!activeRules.length) {
+            selectAllBtn.hidden = true;
+          } else {
+            selectAllBtn.hidden = false;
+            selectAllBtn.dataset.select = privacyActiveTab;
+            const activeCount = activeRules.filter((r) => rules.includes(r)).length;
+            selectAllBtn.textContent =
+              activeCount === activeRules.length ? "清空本类" : "全选本类";
+          }
+        }
         const grid = $("privacyRules");
-        if (grid)
+        if (grid) {
+          grid.classList.toggle("is-muted", !policy.enabled);
+          for (const panel of grid.querySelectorAll("section[data-category]")) {
+            panel.hidden = panel.dataset.category !== privacyActiveTab;
+          }
           for (const input of grid.querySelectorAll("input[data-rule]")) {
             input.checked = rules.includes(input.dataset.rule);
-            input.disabled = preset !== "custom";
+            input.disabled = false;
+            input.closest(".privacy-rule-row")?.classList.toggle("checked", input.checked);
           }
+        }
+        renderPrivacyCustomList("privacyKeywordTags", customKeywords, "keyword");
+        renderPrivacyCustomList("privacyWhitelistTags", whitelist, "whitelist");
+        const hasAnyRule = rules.length > 0 || customKeywords.length > 0;
         const hint = $("privacyPolicyHint");
         if (hint) {
           if (privacyDirty)
             hint.textContent =
-              "有未保存的修改，点击「保存策略」后才会生效。" +
-              (policy.enabled && preset === "custom" && rules.length === 0
-                ? "自定义模式需至少选择一条规则。"
+              "规则有未保存的修改，点击「保存规则」后生效。" +
+              (policy.enabled && !hasAnyRule
+                ? "开启状态下需至少选择一条规则或添加关键词。"
                 : "");
           else if (!policy.enabled)
             hint.textContent = "隐私保护已关闭，请求将不再脱敏。";
-          else if (preset === "custom" && rules.length === 0)
-            hint.textContent = "自定义模式需至少选择一条规则，否则无法保存。";
-          else
+          else if (!hasAnyRule)
             hint.textContent =
-              "当前规则：" +
-              rules.map(privacyRuleLabel).join("、") +
-              "。";
+              "开启隐私保护时需至少选择一条规则或添加关键词，否则无法保存。";
+          else {
+            const parts = rules.map(privacyRuleLabel);
+            if (customKeywords.length)
+              parts.push(`敏感关键词(${customKeywords.length})`);
+            if (whitelist.length) parts.push(`白名单(${whitelist.length})`);
+            hint.textContent = "已生效：" + parts.join("、") + "。";
+          }
+        }
+        const saveBtn = $("privacySave");
+        if (saveBtn) {
+          saveBtn.disabled = !privacyDirty;
+          saveBtn.textContent = privacyDirty ? "保存规则" : "已保存";
         }
       }
       function renderPrivacyRuntime() {
@@ -4190,10 +4783,12 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
           : privacyDraft || privacyPolicyFromSnapshot();
         privacyDraft = {
           enabled: policy.enabled === true,
-          preset: ["basic", "standard", "custom"].includes(policy.preset)
-            ? policy.preset
-            : "basic",
-          rules: privacyEffectiveRules(policy.preset, policy.rules),
+          preset: "custom",
+          rules: privacyExpandUiRules(
+            privacyEffectiveRules(policy.preset, policy.rules),
+          ),
+          customKeywords: privacyCleanTermList(policy.customKeywords),
+          whitelist: privacyCleanTermList(policy.whitelist),
         };
         if (options.dirty !== undefined) privacyDirty = options.dirty;
       }
@@ -4205,16 +4800,18 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
         if (!privacyDirty) fillPrivacyDraft({ data, dirty: false });
         renderPrivacy();
       }
-      function privacySelectPreset(preset) {
-        if (!["basic", "standard", "custom"].includes(preset)) return;
+      function privacyToggleCategory(category) {
+        const catRules = privacyCategoryRules(category);
+        if (!catRules.length) return;
         if (!privacyDraft) fillPrivacyDraft();
-        if (preset === "custom")
-          privacyDraft.rules = privacyEffectiveRules(
-            privacyDraft.preset,
-            privacyDraft.rules,
-          );
-        else privacyDraft.rules = privacyPresetRules(preset);
-        privacyDraft.preset = preset;
+        const current = new Set(privacyDraft.rules);
+        const allSelected = catRules.every((r) => current.has(r));
+        for (const r of catRules) {
+          if (allSelected) current.delete(r);
+          else current.add(r);
+        }
+        privacyDraft.rules = privacyRuleOrder().filter((r) => current.has(r));
+        privacyDraft.preset = "custom";
         privacyDirty = true;
         renderPrivacyForm();
         renderPrivacyMaskStatus();
@@ -4235,25 +4832,42 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
       }
       function privacyDraftPolicy() {
         const policy = privacyDraft || privacyPolicyFromSnapshot();
-        const preset = ["basic", "standard", "custom"].includes(policy.preset)
-          ? policy.preset
-          : "basic";
         return {
           enabled: policy.enabled === true,
-          preset,
-          rules: privacyEffectiveRules(preset, policy.rules),
+          preset: "custom",
+          rules: privacyExpandUiRules(
+            privacyEffectiveRules(policy.preset, policy.rules),
+          ),
+          customKeywords: privacyCleanTermList(policy.customKeywords),
+          whitelist: privacyCleanTermList(policy.whitelist),
         };
       }
-      async function savePrivacy() {
+      function privacyFillPreviewSample() {
+        const input = $("privacyPreviewInput");
+        if (!input) return;
+        const customSample = privacyDraft?.customKeywords?.[0]
+          ? `，内部项目 ${privacyDraft.customKeywords[0]}`
+          : "";
+        input.value =
+          "联系人：张三，手机 138-1234-5678，邮箱 alice@example.com，居民身份证号 11010519491231002X，护照号：E12345678，银行卡 6222 0210 0112 3456 789，住址：江苏省无锡市新吴区国家软件园天鹅座D-2002" +
+          customSample +
+          "。\n" +
+          "内网节点 192.168.1.10 (db.internal)，MAC AA:BB:CC:DD:EE:FF，数据库 postgres://admin:MyDbPass99@10.0.0.5:5432/prod，密钥 sk-proj-demo1234567890abcdef，DB_PASSWORD=MySecret99";
+      }
+      async function savePrivacy(options = {}) {
         const policy = privacyDraftPolicy();
-        if (policy.enabled && policy.preset === "custom" && policy.rules.length === 0) {
-          notice("自定义模式需至少选择一条规则。", true);
-          return;
+        if (
+          policy.enabled &&
+          policy.rules.length === 0 &&
+          policy.customKeywords.length === 0
+        ) {
+          notice("开启隐私保护时需至少选择一条规则或添加敏感关键词。", true);
+          return false;
         }
         const revision = privacyData?.revision ?? snapshot?.revision;
         if (!Number.isInteger(revision)) {
           notice("配置版本不可用，请刷新页面后重试。", true);
-          return;
+          return false;
         }
         let data;
         try {
@@ -4267,7 +4881,7 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
               "配置已被其他操作更新，本次修改未覆盖，请点击「重新加载」后再保存。",
               true,
             );
-            return;
+            return false;
           }
           throw error;
         }
@@ -4288,8 +4902,54 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
           };
         }
         renderPrivacy();
-        notice("隐私保护策略已保存。");
+        notice(
+          options.message ||
+            (policy.enabled ? "隐私保护规则已保存并生效。" : "隐私保护规则已保存。"),
+        );
         void loadPrivacy().catch(() => {});
+        return true;
+      }
+      let privacyToggleBusy = false;
+      async function togglePrivacyEnabled(nextEnabled) {
+        if (privacyToggleBusy) return;
+        if (!privacyDraft) fillPrivacyDraft();
+        const prevEnabled = privacyDraft.enabled;
+        const prevDirty = privacyDirty;
+        if (
+          nextEnabled &&
+          privacyDraft.rules.length === 0 &&
+          (!privacyDraft.customKeywords ||
+            privacyDraft.customKeywords.length === 0)
+        ) {
+          notice("请先在下方勾选至少一条规则或添加敏感关键词再开启隐私保护。", true);
+          renderPrivacyForm();
+          return;
+        }
+        privacyToggleBusy = true;
+        const toggleEl = $("privacyEnabled");
+        if (toggleEl) toggleEl.disabled = true;
+        privacyDraft.enabled = nextEnabled;
+        renderPrivacyForm();
+        try {
+          const ok = await savePrivacy({
+            message: nextEnabled ? "隐私保护已开启。" : "隐私保护已关闭。",
+          });
+          if (!ok) {
+            privacyDraft.enabled = prevEnabled;
+            privacyDirty = prevDirty;
+            renderPrivacyForm();
+            renderPrivacyMaskStatus();
+          }
+        } catch (error) {
+          privacyDraft.enabled = prevEnabled;
+          privacyDirty = prevDirty;
+          renderPrivacyForm();
+          renderPrivacyMaskStatus();
+          notice(error?.message || "切换隐私保护状态失败。", true);
+        } finally {
+          privacyToggleBusy = false;
+          if (toggleEl) toggleEl.disabled = false;
+        }
       }
       function renderPrivacyPreview(result) {
         const masked = $("privacyPreviewMasked");
@@ -4300,7 +4960,7 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
         if (note)
           note.textContent =
             result?.restore?.note ||
-            "预览按真实还原策略展示：API Key、私钥 / 密码不会在正文或工具参数中自动还原。";
+            "发往上游前自动加密脱敏，模型返回（正文与工具参数）时全部自动还原。";
         const counts = $("privacyPreviewCounts");
         if (!counts) return;
         counts.replaceChildren();
@@ -4325,15 +4985,23 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
           notice("请先输入示例文本。", true);
           return;
         }
+        const draftPolicy = privacyDraftPolicy();
+        if (
+          !draftPolicy.rules.length &&
+          !draftPolicy.customKeywords.length
+        ) {
+          notice("请先勾选至少一条规则或添加敏感关键词再测试。", true);
+          return;
+        }
         const result = await api("privacy/preview", {
           method: "POST",
           body: JSON.stringify({
-            privacy: privacyDraftPolicy(),
+            privacy: { ...draftPolicy, enabled: true },
             text: source,
           }),
         });
         renderPrivacyPreview(result);
-        notice("预览完成，样本仅在本机处理；高危凭据保持密文。");
+        notice("预览完成，样本仅在本机处理。");
       }
 
       async function loadRoutingDecisions() {
@@ -5872,22 +6540,59 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
         busy($("refreshDecisions"), loadRoutingDecisions),
       );
       $("privacyEnabled")?.addEventListener("change", (e) => {
-        if (!privacyDraft) fillPrivacyDraft();
-        privacyDraft.enabled = e.target.checked === true;
-        privacyDirty = true;
-        renderPrivacyForm();
-        renderPrivacyMaskStatus();
+        void togglePrivacyEnabled(e.target.checked === true);
       });
-      $("privacyPresets")?.addEventListener("click", (e) => {
-        const btn = e.target.closest("button[data-preset]");
+      $("privacyTabs")?.addEventListener("click", (e) => {
+        const btn = e.target.closest("button[data-tab]");
         if (!btn) return;
-        privacySelectPreset(btn.dataset.preset);
+        privacySelectTab(btn.dataset.tab);
+      });
+      $("privacyTabSelectAll")?.addEventListener("click", (e) => {
+        const category = e.currentTarget?.dataset?.select;
+        if (category) privacyToggleCategory(category);
       });
       $("privacyRules")?.addEventListener("change", (e) => {
         const input = e.target.closest("input[data-rule]");
         if (!input) return;
         privacyToggleRule(input.dataset.rule, input.checked);
       });
+      $("privacyPreviewToggle")?.addEventListener("click", () => {
+        const panel = $("privacyPreviewPanel");
+        if (panel) panel.hidden = false;
+      });
+      $("privacyPreviewClose")?.addEventListener("click", () => {
+        const panel = $("privacyPreviewPanel");
+        if (panel) panel.hidden = true;
+      });
+      $("privacyPreviewPanel")?.addEventListener("click", (e) => {
+        if (e.target === $("privacyPreviewPanel")) $("privacyPreviewPanel").hidden = true;
+      });
+      $("privacyPreviewSample")?.addEventListener("click", () => {
+        privacyFillPreviewSample();
+      });
+      const bindPrivacyTermInput = (inputId, btnId, kind) => {
+        const submit = () => {
+          const input = $(inputId);
+          if (!input) return;
+          const value = input.value;
+          if (!value.trim()) return;
+          privacyAddTerms(kind, value);
+          input.value = "";
+        };
+        $(btnId)?.addEventListener("click", submit);
+        $(inputId)?.addEventListener("keydown", (e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            submit();
+          }
+        });
+      };
+      bindPrivacyTermInput("privacyKeywordInput", "privacyKeywordAdd", "keyword");
+      bindPrivacyTermInput(
+        "privacyWhitelistInput",
+        "privacyWhitelistAdd",
+        "whitelist",
+      );
       $("privacyReload")?.addEventListener("click", () =>
         busy($("privacyReload"), async () => {
           privacyDirty = false;

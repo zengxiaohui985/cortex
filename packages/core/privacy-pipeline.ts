@@ -1,13 +1,31 @@
 import { BackendError } from "../backend-adapters/error.ts";
+import {
+  SENSITIVE_KEY_NAME_SOURCE,
+  SENSITIVE_KEY_SOURCE,
+  findSensitive,
+  isNonSecretCodeLiteral,
+} from "../privacy/detect.ts";
 
 export const PRIVACY_RULES = [
   "api_key",
   "secret",
+  "password",
+  "access_token",
+  "cookie",
+  "private_key",
+  "certificate",
+  "db_connection",
   "email",
   "phone",
   "id",
+  "passport",
+  "bank_card",
+  "name",
+  "address",
   "ip",
   "domain",
+  "mac_address",
+  "custom_keyword",
 ] as const;
 
 export type PrivacyRule = (typeof PRIVACY_RULES)[number];
@@ -21,6 +39,7 @@ export type PrivacyPolicy = {
 
 export type PrivacySession = {
   mask(text: string): string;
+  maskLiteral?(value: string, type: PrivacyRule): string;
   restore(text: string, channel?: "text" | "tool"): string;
   delta(chunk: string, flush: boolean, channel: string): string;
   resetStreamState(): void;
@@ -162,26 +181,140 @@ export async function openPrivacy(
   return { enabled: true, policy, session };
 }
 
-const SENSITIVE_KEY_SOURCE =
-  "password|passwd|pwd|passphrase|passcode|secret|client_?secret|api_?secret|access_?token|refresh_?token|auth_?token|authorization|cookie|set_?cookie|x[_-]?api[_-]?key|api[_-]?key|apikey|private[_-]?key|session[_-]?id|session|token|bearer|credential|credentials";
-
-const SENSITIVE_KEY_RE = new RegExp(`^(?:${SENSITIVE_KEY_SOURCE})$`, "i");
+const SENSITIVE_KEY_RE = new RegExp(`^(?:${SENSITIVE_KEY_NAME_SOURCE})$`, "iu");
 
 const FULL_HIGH_RISK_TOKEN =
-  /^(?:[A-Za-z0-9_-]*cx\d+-k-[A-Za-z0-9_-]+|cx\d+:(?:secret|api_key):[A-Za-z0-9_-]+:)$/;
+  /^(?:[A-Za-z0-9_-]*cx\d+-k-[A-Za-z0-9_-]+|cx\d+:(?:secret|password|access_token|cookie|private_key|api_key):[A-Za-z0-9_-]+:)$/;
+
+const RESIDUAL_CIPHER_RE =
+  /cx\d+(?:-e-|-d\.|-k-|:(?:email|domain|api_key|secret|password|access_token|cookie|private_key|certificate|db_connection|phone|id|passport|bank_card|name|address|ip|mac_address|custom_keyword):)/i;
 
 const SENSITIVE_TEXT_RE = new RegExp(
-  String.raw`("(?:${SENSITIVE_KEY_SOURCE})"\s*:\s*)"((?:[^"\\\r\n]|\\.)*)"` +
+  String.raw`("(?:${SENSITIVE_KEY_SOURCE})"[ \t]*[:：][ \t]*)"((?:[^"\\\r\n]|\\.)*)"` +
     "|" +
     String.raw`(^[ \t]*(?:authorization|cookie|set-cookie|x-api-key|api-key)[ \t]*:[ \t]*)([^\r\n]+)` +
     "|" +
-    String.raw`((?<![A-Za-z0-9_-])(?:${SENSITIVE_KEY_SOURCE})\b[ \t]*[:=][ \t]*)("[^"\r\n]*"|'[^'\r\n]*'|(?:(?:Bearer|Basic|Token)\s+)[^\s,;&"']+|[^\s,;&"']+)`,
+    String.raw`((?<![A-Za-z0-9_-])(?:${SENSITIVE_KEY_SOURCE})(?![A-Za-z0-9_-])[ \t]*[:=：][ \t]*)("[^"\r\n]*"|'[^'\r\n]*'|(?:(?:Bearer|Basic|Token)\s+)[^\s,;&"']+|[^\s,;&"']+)`,
   "gim",
 );
 
-function privacySessionRules(session: PrivacySession): string[] | null {
+function privacySessionRules(session: PrivacySession): PrivacyRule[] | null {
   const value = (session as any).privacyRules;
   return Array.isArray(value) ? value : null;
+}
+
+const TEXT_BLOCK_TYPES = new Set(["", "text", "input_text", "output_text"]);
+
+function textBlockValue(block: any): string | null {
+  if (typeof block === "string") return block;
+  if (!isRecord(block)) return null;
+  const type = typeof block.type === "string" ? block.type : "";
+  if (!TEXT_BLOCK_TYPES.has(type)) return null;
+  return typeof block.text === "string" ? block.text : null;
+}
+
+function canonicalMetadata(value: any): string {
+  if (Array.isArray(value))
+    return `[${value.map(canonicalMetadata).join(",")}]`;
+  if (isRecord(value)) {
+    const keys = Object.keys(value).sort();
+    return `{${keys
+      .map((key) => `${JSON.stringify(key)}:${canonicalMetadata(value[key])}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(value) ?? "null";
+}
+
+function blockMetadata(block: Record<string, any>): string {
+  if (typeof block === "string") return "string";
+  const metadata: Record<string, any> = {};
+  for (const [key, value] of Object.entries(block))
+    if (key !== "text") metadata[key] = value;
+  return canonicalMetadata(metadata);
+}
+
+/**
+ * Join only the adjacent text blocks that a sensitive value straddles. The chat
+ * path and the pre-conversion bridge share this so a split value cannot leak.
+ */
+export function mergeAdjacentTextParts(
+  parts: any[],
+  rules: readonly PrivacyRule[],
+): any[] {
+  if (parts.length < 2 || rules.length === 0) return parts;
+  const output: any[] = [];
+  let index = 0;
+  while (index < parts.length) {
+    const headText = textBlockValue(parts[index]);
+    if (headText === null) {
+      output.push(parts[index]);
+      index += 1;
+      continue;
+    }
+    const runStart = index;
+    const texts: string[] = [];
+    const offsets: number[] = [];
+    let length = 0;
+    while (index < parts.length) {
+      const currentText = textBlockValue(parts[index]);
+      if (currentText === null) break;
+      offsets.push(length);
+      texts.push(currentText);
+      length += currentText.length;
+      index += 1;
+    }
+    if (offsets.length < 2) {
+      output.push(parts[runStart]);
+      continue;
+    }
+    const joined = texts.join("");
+    const spans: Array<[number, number]> = [];
+    for (const match of findSensitive(joined, rules))
+      spans.push([match.sourceStart ?? match.start, match.end]);
+    // Include short credentials that would be rejected by the keyed scanner.
+    if (rules.includes("secret")) {
+      SENSITIVE_TEXT_RE.lastIndex = 0;
+      for (const match of joined.matchAll(SENSITIVE_TEXT_RE))
+        spans.push([match.index, match.index + match[0].length]);
+    }
+    spans.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    const mergedBoundaries = new Set<number>();
+    let spanIndex = 0;
+    for (
+      let boundaryIndex = 1;
+      boundaryIndex < offsets.length;
+      boundaryIndex += 1
+    ) {
+      const boundary = offsets[boundaryIndex];
+      while (spanIndex < spans.length && spans[spanIndex][1] <= boundary)
+        spanIndex += 1;
+      if (
+        spanIndex < spans.length &&
+        spans[spanIndex][0] < boundary &&
+        spans[spanIndex][1] > boundary
+      )
+        mergedBoundaries.add(boundaryIndex);
+    }
+    let cursor = 0;
+    while (cursor < offsets.length) {
+      let next = cursor + 1;
+      const metadata = blockMetadata(parts[runStart + cursor]);
+      while (next < offsets.length && mergedBoundaries.has(next)) {
+        if (blockMetadata(parts[runStart + next]) !== metadata)
+          throw privacyBlocked("privacy_block_split_conflict");
+        next += 1;
+      }
+      if (next === cursor + 1) {
+        output.push(parts[runStart + cursor]);
+      } else {
+        const first = parts[runStart + cursor];
+        const text = texts.slice(cursor, next).join("");
+        output.push(typeof first === "string" ? text : { ...first, text });
+      }
+      cursor = next;
+    }
+  }
+  return output;
 }
 
 function normalizePrivacyError(error: unknown, fallbackReason: string): Error {
@@ -225,8 +358,7 @@ function isAuthenticatedHighRiskToken(
 ): boolean {
   if (!FULL_HIGH_RISK_TOKEN.test(value)) return false;
   try {
-    session.restore(value, "tool");
-    return false;
+    return session.restore(value, "text") !== value;
   } catch {
     return true;
   }
@@ -239,8 +371,53 @@ function extractSyntheticToken(masked: string): string | null {
   return null;
 }
 
-function maskCredentialValue(value: string, session: PrivacySession): string {
+function privacySessionWhitelist(session: PrivacySession): Set<string> {
+  const list = (session as any)?.policy?.whitelist;
+  if (!Array.isArray(list) || !list.length) return new Set();
+  return new Set(
+    list
+      .filter((item: unknown): item is string => typeof item === "string")
+      .map((item) => item.trim().toLowerCase())
+      .filter(Boolean),
+  );
+}
+
+function classifyCredentialKey(prefix: string): PrivacyRule {
+  const lower = prefix.toLowerCase();
+  if (/private[_-]?key|私钥/.test(lower)) return "private_key";
+  if (/set[_-]?cookie|cookie|session/.test(lower)) return "cookie";
+  if (/authorization|bearer|token|令牌/.test(lower)) return "access_token";
+  return "password";
+}
+
+function credentialRuleForKey(
+  prefix: string,
+  rules: readonly string[] | null,
+): PrivacyRule | null {
+  const subType = classifyCredentialKey(prefix);
+  if (!rules) return "secret";
+  if (rules.includes(subType)) return subType;
+  if (rules.includes("secret")) return "secret";
+  return null;
+}
+
+function maskCredentialValue(
+  value: string,
+  session: PrivacySession,
+  ruleType: PrivacyRule = "secret",
+): string {
   if (isAuthenticatedHighRiskToken(value, session)) return value;
+  if (typeof session.maskLiteral === "function") {
+    try {
+      const token = session.maskLiteral(value, ruleType);
+      if (typeof token === "string" && FULL_HIGH_RISK_TOKEN.test(token)) {
+        return token;
+      }
+    } catch (error) {
+      throw normalizePrivacyError(error, "privacy_mask_failed");
+    }
+    throw privacyBlocked("privacy_secret_unscannable");
+  }
   if (value.length < 4 || /["\\\r\n]/.test(value))
     throw privacyBlocked("privacy_secret_unscannable");
   const masked = rawMask(`password="${value}"`, session);
@@ -250,6 +427,8 @@ function maskCredentialValue(value: string, session: PrivacySession): string {
 }
 
 function replaceCredentialText(text: string, session: PrivacySession): string {
+  const rules = privacySessionRules(session);
+  const whitelist = privacySessionWhitelist(session);
   SENSITIVE_TEXT_RE.lastIndex = 0;
   return text.replace(
     SENSITIVE_TEXT_RE,
@@ -262,13 +441,30 @@ function replaceCredentialText(text: string, session: PrivacySession): string {
       assignmentPrefix?: string,
       assignmentValue?: string,
     ) => {
-      if (typeof jsonValue === "string")
-        return `${jsonPrefix}"${maskCredentialValue(jsonValue, session)}"`;
+      if (typeof jsonValue === "string") {
+        const ruleType = credentialRuleForKey(jsonPrefix ?? "", rules);
+        if (
+          !ruleType ||
+          isNonSecretCodeLiteral(jsonValue, true) ||
+          whitelist.has(jsonValue.trim().toLowerCase())
+        )
+          return whole;
+        return `${jsonPrefix}"${maskCredentialValue(jsonValue, session, ruleType)}"`;
+      }
       if (typeof headerValue === "string") {
-        if (!headerValue.trim()) return whole;
-        return `${headerPrefix}${maskCredentialValue(headerValue, session)}`;
+        const ruleType = credentialRuleForKey(headerPrefix ?? "", rules);
+        if (
+          !ruleType ||
+          !headerValue.trim() ||
+          isNonSecretCodeLiteral(headerValue, false) ||
+          whitelist.has(headerValue.trim().toLowerCase())
+        )
+          return whole;
+        return `${headerPrefix}${maskCredentialValue(headerValue, session, ruleType)}`;
       }
       if (typeof assignmentValue === "string") {
+        const ruleType = credentialRuleForKey(assignmentPrefix ?? "", rules);
+        if (!ruleType) return whole;
         let inner = assignmentValue;
         let quote = "";
         if (
@@ -279,8 +475,12 @@ function replaceCredentialText(text: string, session: PrivacySession): string {
           quote = inner[0];
           inner = inner.slice(1, -1);
         }
-        if (!inner) return whole;
-        return `${assignmentPrefix}${quote}${maskCredentialValue(inner, session)}${quote}`;
+        if (
+          isNonSecretCodeLiteral(inner, Boolean(quote)) ||
+          whitelist.has(inner.trim().toLowerCase())
+        )
+          return whole;
+        return `${assignmentPrefix}${quote}${maskCredentialValue(inner, session, ruleType)}${quote}`;
       }
       return whole;
     },
@@ -290,7 +490,13 @@ function replaceCredentialText(text: string, session: PrivacySession): string {
 function maskSensitiveText(text: string, session: PrivacySession): string {
   if (!text) return text;
   const rules = privacySessionRules(session);
-  const keyed = !rules || rules.includes("secret");
+  const keyed =
+    !rules ||
+    rules.some((rule) =>
+      ["secret", "password", "access_token", "cookie", "private_key"].includes(
+        rule,
+      ),
+    );
   const keyedText = keyed ? replaceCredentialText(text, session) : text;
   return rawMask(keyedText, session);
 }
@@ -345,12 +551,34 @@ function maskTextValue(value: any, session: PrivacySession): any {
   return typeof value === "string" ? maskValue(value, session) : value;
 }
 
-function maskSensitiveField(value: any, session: PrivacySession): any {
-  if (value === null || value === undefined || value === false) return value;
-  if (typeof value === "string")
-    return value ? maskCredentialValue(value, session) : value;
-  // Numbers, objects and arrays cannot be reshaped without changing JSON
-  // structure, so fail closed instead of leaking the credential.
+function maskSensitiveField(
+  value: any,
+  session: PrivacySession,
+  ruleType: PrivacyRule = "secret",
+): any {
+  if (value === null || value === undefined || typeof value === "boolean")
+    return value;
+  if (typeof value === "string") {
+    const whitelist = privacySessionWhitelist(session);
+    if (
+      isNonSecretCodeLiteral(value, true) ||
+      whitelist.has(value.trim().toLowerCase())
+    )
+      return value;
+    return maskCredentialValue(value, session, ruleType);
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => maskSensitiveField(item, session, ruleType));
+  }
+  if (isRecord(value)) {
+    const output: Record<string, any> = {};
+    for (const [key, child] of Object.entries(value)) {
+      protectValue(key, session, "privacy_protected_tool_key");
+      output[key] = maskSensitiveField(child, session, ruleType);
+    }
+    return output;
+  }
+  // Numbers cannot be reshaped without changing JSON type, so fail closed.
   throw privacyBlocked("privacy_secret_unscannable");
 }
 
@@ -359,11 +587,15 @@ function maskJsonStrings(value: any, session: PrivacySession): any {
   if (Array.isArray(value))
     return value.map((v) => maskJsonStrings(v, session));
   if (!isRecord(value)) return value;
+  const rules = privacySessionRules(session);
   const output: Record<string, any> = {};
   for (const [key, child] of Object.entries(value)) {
     protectValue(key, session, "privacy_protected_tool_key");
-    output[key] = SENSITIVE_KEY_RE.test(key)
-      ? maskSensitiveField(child, session)
+    const ruleType = SENSITIVE_KEY_RE.test(key)
+      ? credentialRuleForKey(key, rules)
+      : null;
+    output[key] = ruleType
+      ? maskSensitiveField(child, session, ruleType)
       : maskJsonStrings(child, session);
   }
   return output;
@@ -434,8 +666,12 @@ function maskContentPart(part: any, session: PrivacySession): any {
 
 function maskContent(content: any, session: PrivacySession): any {
   if (typeof content === "string") return maskValue(content, session);
-  if (Array.isArray(content))
-    return content.map((part) => maskContentPart(part, session));
+  if (Array.isArray(content)) {
+    const rules = privacySessionRules(session) ?? PRIVACY_RULES;
+    return mergeAdjacentTextParts(content, rules).map((part) =>
+      maskContentPart(part, session),
+    );
+  }
   if (isRecord(content))
     protectValue(content, session, "privacy_unknown_field");
   return content;
@@ -634,10 +870,7 @@ export function restorePrivacyText(
 function restoreJsonStrings(value: any, session: PrivacySession): any {
   if (typeof value === "string") {
     const restored = restoreValue(value, "tool", session);
-    if (
-      restored === value &&
-      /(?:^|[^A-Za-z0-9_])cx\d+(?:-[a-z]|:)/.test(value)
-    )
+    if (restored === value && RESIDUAL_CIPHER_RE.test(value))
       throw privacyBlocked("privacy_tool_restore_incomplete");
     return restored;
   }
@@ -647,6 +880,8 @@ function restoreJsonStrings(value: any, session: PrivacySession): any {
   const output: Record<string, any> = {};
   for (const [key, child] of Object.entries(value)) {
     // Keys describe tool structure and must never be decrypted.
+    if (RESIDUAL_CIPHER_RE.test(key))
+      throw privacyBlocked("privacy_tool_residual_ciphertext");
     protectValue(key, session, "privacy_protected_tool_key");
     output[key] = restoreJsonStrings(child, session);
   }
@@ -680,11 +915,7 @@ export function restorePrivacyToolArguments(
   } catch {
     throw privacyBlocked("privacy_tool_json_invalid");
   }
-  if (
-    /(?:[A-Za-z0-9_-]*cx\d+-[edk]-|cx\d+:(?:email|domain|api_key|secret|phone|id|ip):)/.test(
-      output,
-    )
-  )
+  if (RESIDUAL_CIPHER_RE.test(output))
     throw privacyBlocked("privacy_tool_residual_ciphertext");
   return output;
 }

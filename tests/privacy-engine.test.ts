@@ -202,37 +202,35 @@ test("phone, ip, id and secret classification round-trip in preview text", async
 
   const production = await makeSession(["secret"]);
   const secretMasked = production.mask(secret);
-  assert.equal(production.restore(secretMasked), secretMasked);
+  assert.notEqual(secretMasked, secret);
+  assert.equal(production.restore(secretMasked), secret);
 });
 
-test("high-risk ciphertext is never restored in text and is rejected in tools", async () => {
+test("ciphertext restores automatically across text and tool channels unless tool restore is disabled", async () => {
   const keyring = PrivacyKeyring.generate(1);
   const rules = ["api_key", "secret", "email"];
   const session = await makeSession(rules, "user-a", { keyring });
   const key = "sk-" + "C".repeat(32);
   const maskedKey = session.mask(key);
   assert.match(maskedKey, /^sk-cx1-k-/);
-  assert.equal(session.restore(maskedKey), maskedKey);
-  assert.throws(
-    () => session.restore(maskedKey, "tool"),
-    (error: unknown) =>
-      error instanceof PrivacySecurityError && !error.message.includes(key),
-  );
+  assert.equal(session.restore(maskedKey), key);
+  assert.equal(session.restore(maskedKey, "tool"), key);
 
   const emailMasked = session.mask("alice@corp.com");
+  assert.equal(session.restore(emailMasked, "tool"), "alice@corp.com");
+
+  const blocking = await makeSession(rules, "user-a", {
+    keyring,
+    allowToolRestore: false,
+  });
   assert.throws(
-    () => session.restore(emailMasked, "tool"),
+    () => blocking.restore(emailMasked, "tool"),
     PrivacySecurityError,
   );
-
-  const allowing = await makeSession(rules, "user-a", {
-    keyring,
-    allowToolRestore: true,
-  });
-  assert.equal(allowing.restore(emailMasked, "tool"), "alice@corp.com");
   assert.throws(
-    () => allowing.restore(maskedKey, "tool"),
-    PrivacySecurityError,
+    () => blocking.restore(maskedKey, "tool"),
+    (error: unknown) =>
+      error instanceof PrivacySecurityError && !error.message.includes(key),
   );
 });
 
@@ -248,7 +246,7 @@ test("preview uses an independent temporary key and cannot decrypt production da
   assert.equal(preview.restore(previewMasked), key);
 
   const productionMasked = production.mask(key);
-  assert.equal(production.restore(productionMasked), productionMasked);
+  assert.equal(production.restore(productionMasked), key);
   assert.equal(preview.restore(productionMasked), productionMasked);
   assert.equal(production.restore(previewMasked), previewMasked);
 });
@@ -297,7 +295,7 @@ test("streaming delta holds split wrappers and restores byte-by-byte splits", as
   const masked = masking.mask(source);
   const expected = restoring.restore(masked);
   assert.ok(expected.includes("alice@corp.com"));
-  assert.ok(!expected.includes("sk-" + "E".repeat(32)));
+  assert.ok(expected.includes("sk-" + "E".repeat(32)));
 
   let output = "";
   for (const char of masked) {
@@ -331,20 +329,20 @@ test("streaming delta restores inside JSON strings and preserves JSON.parse", as
   assert.equal(parsed.arguments.note, "send alice@corp.com now");
 });
 
-test("streaming tool channel blocks restored ciphertext", async () => {
+test("streaming tool channel restores ciphertext by default and blocks when disabled", async () => {
   const session = await makeSession(["api_key", "email"]);
   const emailMasked = session.mask("alice@corp.com");
+  assert.equal(session.delta(emailMasked, true, "tool"), "alice@corp.com");
+  const apiKey = "sk-" + "F".repeat(32);
+  const apiMasked = session.mask(apiKey);
+  assert.equal(session.delta(apiMasked, true, "tool"), apiKey);
+
+  const blocking = await makeSession(["api_key", "email"], "user-a", {
+    allowToolRestore: false,
+  });
+  const blockedEmail = blocking.mask("alice@corp.com");
   assert.throws(
-    () => session.delta(emailMasked, false, "tool"),
-    PrivacySecurityError,
-  );
-  assert.throws(
-    () => session.delta(emailMasked, true, "tool"),
-    PrivacySecurityError,
-  );
-  const apiMasked = session.mask("sk-" + "F".repeat(32));
-  assert.throws(
-    () => session.delta(apiMasked, true, "tool"),
+    () => blocking.delta(blockedEmail, true, "tool"),
     PrivacySecurityError,
   );
 });
@@ -413,7 +411,7 @@ test("key file storage requires explicit opt-in, is 0600, and persists across se
 
     const second = await createPrivacySession(policy, "user-a");
     assert.equal(second.mask(key), masked);
-    assert.equal(second.restore(masked), masked);
+    assert.equal(second.restore(masked), key);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

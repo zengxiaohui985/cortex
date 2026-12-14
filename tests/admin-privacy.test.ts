@@ -40,6 +40,12 @@ const functions = [
   "badge",
   "privacyRuleOrder",
   "privacyRuleLabel",
+  "privacyCategoryOrder",
+  "privacyCategoryLabel",
+  "privacyCategoryRules",
+  "privacyExpandUiRules",
+  "privacyCleanTermList",
+  "privacyRuleDetail",
   "privacyPresetLabel",
   "privacyPresetRules",
   "privacyEffectiveRules",
@@ -76,14 +82,40 @@ test("privacy menu, rules and local preview are wired to the new admin contract"
   assert.match(html, /<th>隐私保护<\/th>/);
   for (const rule of [
     "api_key",
-    "secret",
-    "email",
+    "password",
+    "access_token",
+    "cookie",
+    "private_key",
+    "certificate",
+    "db_connection",
     "phone",
+    "email",
     "id",
+    "passport",
+    "bank_card",
+    "name",
+    "address",
     "ip",
     "domain",
+    "mac_address",
   ])
     assert.match(html, new RegExp(`data-rule="${rule}"`));
+  for (const category of ["credentials", "personal", "network", "custom"]) {
+    assert.match(html, new RegExp(`data-tab="${category}"`));
+    assert.match(html, new RegExp(`data-category="${category}"`));
+  }
+  assert.match(html, /id="privacyKeywordInput"/);
+  assert.match(html, /id="privacyWhitelistInput"/);
+  assert.doesNotMatch(html, /id="privacyPresets"/);
+  assert.doesNotMatch(html, /id="privacyRuleDetail"/);
+  assert.match(html, /class="privacy-tooltip"/);
+  assert.match(html, /id="privacyPreviewClose"/);
+  const customSection = html.match(
+    /<section[^>]*data-category="custom"[\s\S]*?<\/section>/,
+  );
+  assert.ok(customSection, "custom category section exists");
+  assert.doesNotMatch(customSection[0], /type="checkbox"/);
+  assert.match(html, /居民身份证号/);
   assert.match(script, /api\("privacy"\)/);
   assert.match(script, /api\("privacy\/preview"/);
   assert.doesNotMatch(script, /api\("privacy-masking"/);
@@ -91,12 +123,12 @@ test("privacy menu, rules and local preview are wired to the new admin contract"
 
 test("privacy copy states attachment blocking, unsaved state and runtime support", () => {
   assert.match(html, /附件、图片和不透明载荷/);
-  assert.match(html, /会被直接阻断/);
-  assert.match(html, /高危凭据在正文与工具参数中默认不会自动还原/);
-  assert.match(html, /保存策略/);
+  assert.match(html, /发出去加密，收回来自动还原/);
+  assert.match(html, /保存/);
   assert.match(script, /旧版 privacyMasking/);
-  assert.match(html, /还原结果（高危凭据不还原）/);
-  assert.match(script, /未保存的修改，点击「保存策略」后才会生效/);
+  assert.match(html, /还原结果/);
+  assert.match(script, /规则有未保存的修改，点击「保存规则」后生效/);
+  assert.match(script, /function togglePrivacyEnabled/);
   assert.match(script, /privacy\/preview/);
   assert.match(script, /method: "PUT"/);
   assert.match(script, /privacy: policy, revision/);
@@ -109,12 +141,24 @@ test("privacy status badge reflects saved state while a draft is dirty", () => {
     { text: "未开启 · 有未保存修改", kind: "" },
   );
   assert.deepEqual(
-    plain(callArgs("privacyStatusBadge", { enabled: true, preset: "standard" }, false)),
-    { text: "已开启 · 标准", kind: "good" },
+    plain(
+      callArgs(
+        "privacyStatusBadge",
+        { enabled: true, preset: "standard", rules: [] },
+        false,
+      ),
+    ),
+    { text: "已开启 · 已选 5 项规则", kind: "good" },
   );
   assert.deepEqual(
-    plain(callArgs("privacyStatusBadge", { enabled: true, preset: "custom" }, true)),
-    { text: "已开启 · 自定义 · 有未保存修改", kind: "good" },
+    plain(
+      callArgs(
+        "privacyStatusBadge",
+        { enabled: true, preset: "custom", rules: ["api_key", "phone", "name"] },
+        true,
+      ),
+    ),
+    { text: "已开启 · 已选 3 项规则 · 有未保存修改", kind: "good" },
   );
 });
 
@@ -193,20 +237,63 @@ test("privacy presets and effective rules match the documented policy", () => {
     ["email", "domain"],
   );
   assert.equal(call("privacyPresetLabel", "standard"), "标准");
-  assert.equal(call("privacyRuleLabel", "api_key"), "API Key");
-  assert.equal(call("privacyRuleLabel", "secret"), "私钥 / 密码");
+  assert.equal(call("privacyRuleLabel", "api_key"), "API 密钥");
+  assert.equal(call("privacyRuleLabel", "password"), "登录密码");
+  assert.equal(call("privacyRuleLabel", "access_token"), "访问令牌");
+  assert.equal(call("privacyRuleLabel", "cookie"), "Cookie 与会话凭据");
+  assert.equal(call("privacyRuleLabel", "private_key"), "PEM 私钥");
+  assert.equal(call("privacyRuleLabel", "certificate"), "证书");
+  assert.equal(call("privacyRuleLabel", "db_connection"), "完整数据库连接信息");
+  assert.equal(call("privacyRuleLabel", "mac_address"), "MAC 地址");
+  assert.equal(call("privacyRuleLabel", "custom_keyword"), "敏感关键词");
+  assert.equal(call("privacyRuleLabel", "id"), "居民身份证号");
+  assert.equal(call("privacyRuleLabel", "passport"), "护照及其他证件");
+  assert.equal(call("privacyRuleLabel", "bank_card"), "银行卡号");
+  assert.equal(call("privacyRuleLabel", "name"), "姓名");
+  assert.equal(call("privacyRuleLabel", "address"), "地址");
+  assert.deepEqual(plain(call("privacyExpandUiRules", ["api_key", "secret"])), [
+    "api_key",
+    "password",
+    "access_token",
+    "cookie",
+    "private_key",
+  ]);
+  assert.deepEqual(plain(call("privacyCategoryRules", "credentials")), [
+    "api_key",
+    "password",
+    "access_token",
+    "cookie",
+    "private_key",
+    "certificate",
+    "db_connection",
+  ]);
+  assert.deepEqual(plain(call("privacyCategoryRules", "personal")), [
+    "phone",
+    "email",
+    "id",
+    "passport",
+    "bank_card",
+    "name",
+    "address",
+  ]);
+  assert.deepEqual(plain(call("privacyCategoryRules", "network")), [
+    "ip",
+    "domain",
+    "mac_address",
+  ]);
+  assert.match(call("privacyRuleDetail", "id").scope, /中国大陆 18 位/);
 });
 
 test("privacy stats and preview counts render rule labels in fixed order", () => {
   assert.equal(
     call("privacyStatsRuleText", { email: 3, api_key: 2, unknown: 9 }),
-    "API Key 2 · 邮箱 3",
+    "API 密钥 2 · 电子邮箱 3",
   );
   assert.equal(call("privacyStatsRuleText", {}), "暂无命中");
   assert.equal(call("privacyPreviewCountText", null), "未命中敏感信息");
   assert.equal(
-    call("privacyPreviewCountText", { domain: 1, phone: 4 }),
-    "手机号 4 · 域名 1",
+    call("privacyPreviewCountText", { domain: 1, phone: 4, name: 2 }),
+    "手机号码 4 · 姓名 2 · 域名 1",
   );
   assert.equal(call("privacyNumber", 1200), "1,200");
   assert.equal(call("privacyNumber", "bad"), "0");
@@ -227,8 +314,8 @@ test("privacy request cell summarizes masking, blocking and per-rule hits", () =
   assert.match(maskedText, /已脱敏/);
   assert.match(maskedText, /3 次命中/);
   assert.match(maskedText, /12 ms/);
-  assert.match(maskedText, /邮箱：2 次/);
-  assert.match(maskedText, /API Key：1 次/);
+  assert.match(maskedText, /电子邮箱：2 次/);
+  assert.match(maskedText, /API 密钥：1 次/);
 
   const blocked = call("privacyRequestCell", {
     request_shape: JSON.stringify({
@@ -254,6 +341,8 @@ test("legacy privacyMasking migrates to the custom policy view", () => {
     enabled: true,
     preset: "custom",
     rules: ["api_key", "secret", "email", "phone"],
+    customKeywords: [],
+    whitelist: [],
   });
   context.snapshot = {
     config: {
@@ -264,11 +353,15 @@ test("legacy privacyMasking migrates to the custom policy view", () => {
     enabled: true,
     preset: "standard",
     rules: ["api_key", "secret", "email", "phone", "id"],
+    customKeywords: [],
+    whitelist: [],
   });
   context.snapshot = { config: {} };
   assert.deepEqual(plain(call("privacyPolicyFromSnapshot")), {
     enabled: false,
     preset: "basic",
     rules: ["api_key", "secret"],
+    customKeywords: [],
+    whitelist: [],
   });
 });

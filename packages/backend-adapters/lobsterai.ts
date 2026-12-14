@@ -60,7 +60,7 @@ export class LobsterAIAdapter {
         if (response.status === 401) {
           return new BackendError(
             "lobsterai_login_required",
-            "LobsterAI 本地鉴权失效，请确认官方桌面客户端已登录并运行。",
+            "LobsterAI 登录凭证已过期或失效，请打开官方桌面客户端自动刷新登录后重试。",
             "lobsterai_http_401",
             { diagnostics: { upstream_status: 401 } },
           );
@@ -99,7 +99,7 @@ export class LobsterAIAdapter {
       onConnectionError: () =>
         new BackendError(
           "lobsterai_unavailable",
-          "LobsterAI 本地 Token Proxy 连接失败，请检查官方桌面客户端是否运行。",
+          "LobsterAI 连接失败，请检查网络连接或打开官方桌面客户端确认状态。",
           "lobsterai_connection_failed",
         ),
     });

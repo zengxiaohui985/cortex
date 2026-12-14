@@ -312,7 +312,7 @@ const CLIENT_SPECS: ClientSpec[] = [
     name: "LobsterAI",
     envVar: "CORTEX_LOBSTERAI_APP",
     supportedPlatforms: ["darwin", "win32"],
-    hint: "启动并登录本机 LobsterAI 桌面客户端，Cortex 会通过本机 Token Proxy 安全发现并接入（支持 macOS 与 Windows）。",
+    hint: "登录本机 LobsterAI 桌面客户端后即可接入；客户端运行时优先走本地 Token Proxy，关闭客户端后自动只读本地凭证直连云端（支持 macOS 与 Windows）。",
     auto(plat, env, exists) {
       return firstExisting(
         desktopAppCandidates(

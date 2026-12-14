@@ -70,7 +70,42 @@ export async function readLobsterAIAccessToken(options = {}) {
     if (!accessToken) {
       return { ok: false, loginRequired: true };
     }
-    return { ok: true, loginRequired: false, accessToken };
+    const accountContextHeaders = {};
+    try {
+      const enterpriseRow = db
+        .prepare("SELECT value FROM kv WHERE key = 'enterprise_account_context'")
+        .get();
+      if (
+        enterpriseRow &&
+        typeof enterpriseRow.value === "string" &&
+        enterpriseRow.value.trim()
+      ) {
+        const enterprise = JSON.parse(enterpriseRow.value);
+        const mode = cleanString(enterprise?.accountMode, 40);
+        if (mode) {
+          accountContextHeaders["X-LobsterAI-Account-Mode"] = mode;
+        }
+        if (
+          typeof enterprise?.enterpriseId === "number" &&
+          Number.isSafeInteger(enterprise.enterpriseId)
+        ) {
+          accountContextHeaders["X-LobsterAI-Enterprise-Id"] = String(
+            enterprise.enterpriseId,
+          );
+        } else {
+          const eid = cleanString(enterprise?.enterpriseId, 64);
+          if (eid) accountContextHeaders["X-LobsterAI-Enterprise-Id"] = eid;
+        }
+      }
+    } catch {
+      // Optional enterprise context: ignore parse or missing-key errors.
+    }
+    return {
+      ok: true,
+      loginRequired: false,
+      accessToken,
+      accountContextHeaders,
+    };
   } finally {
     db.close();
   }

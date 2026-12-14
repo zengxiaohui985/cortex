@@ -594,3 +594,137 @@ test("loop-guard and locator support lobsterai-client on macOS and Windows", () 
   }).find((c) => c.id === "lobsterai-client");
   assert.equal(winLoc?.found, true);
 });
+
+test("LobsterAIClient falls back to read-only direct cloud API when desktop app is closed (Strategy A)", async () => {
+  const macExe = "/Applications/LobsterAI.app/Contents/MacOS/LobsterAI";
+  const requests: { url: string; headers: Record<string, string>; body: any }[] = [];
+
+  const client = new LobsterAIClient({
+    platform: "darwin",
+    env: { HOME: "/Users/alice" },
+    exists: (p) => p === macExe,
+    readPrivateFile: async () =>
+      JSON.stringify({
+        version: 1,
+        appVersion: "2026.12.11",
+        ports: { tokenProxy: 45123 },
+        proxyToken: "stale-proxy-token",
+      }),
+    listProcesses: async () => [],
+    readAccessToken: async () => ({
+      ok: true,
+      loginRequired: false,
+      accessToken: "direct-jwt-token",
+      accountContextHeaders: {
+        "X-LobsterAI-Account-Mode": "enterprise",
+        "X-LobsterAI-Enterprise-Id": "42",
+      },
+    }),
+    inspectHelper: async ({ appVersion }) => ({
+      ok: true,
+      loginRequired: false,
+      checkedAt: "2026-12-14T00:00:00.000Z",
+      models: [
+        {
+          id: "deepseek-r1",
+          name: `DeepSeek R1 (${appVersion})`,
+          contextWindow: 128000,
+          maxOutputTokens: 16384,
+          supportsImage: false,
+          supportsToolCalling: true,
+          requestCapabilities: [],
+          thinkingConfig: null,
+          virtual: false,
+        },
+      ],
+      credits: { totalCreditsRemaining: 500, creditItems: [] },
+    }),
+    fetch: async (url: any, init: any) => {
+      requests.push({
+        url: String(url),
+        headers: (init?.headers ?? {}) as Record<string, string>,
+        body: JSON.parse(String(init?.body ?? "{}")),
+      });
+      return sseResponse([
+        JSON.stringify({
+          choices: [{ index: 0, delta: { content: "offline-ok" }, finish_reason: "stop" }],
+        }),
+      ]);
+    },
+  });
+
+  // inspect() works even when desktop app is closed
+  const inspected = await client.inspect(true);
+  assert.equal(inspected.loginRequired, false);
+  assert.equal(inspected.models.length, 1);
+  assert.equal(inspected.models[0].name, "DeepSeek R1 (2026.12.11)");
+
+  // chat() falls back directly to lobsterai-server.youdao.com/api/proxy/v1/chat/completions
+  const adapter = new LobsterAIAdapter(client);
+  const res = await adapter.complete("deepseek-r1", [], undefined, {
+    sessionKey: "offline-session",
+    nativeChat: {
+      messages: [{ role: "user", content: "ping" }],
+    },
+  });
+  assert.equal(res.content, "offline-ok");
+  assert.equal(requests.length, 1);
+  assert.equal(
+    requests[0].url,
+    "https://lobsterai-server.youdao.com/api/proxy/v1/chat/completions",
+  );
+  assert.equal(requests[0].headers.Authorization, "Bearer direct-jwt-token");
+  assert.equal(requests[0].headers["X-LobsterAI-Client-Version"], "2026.12.11");
+  assert.ok(requests[0].headers["X-LobsterAI-Client-Capabilities"].includes("virtual-models-v1"));
+  assert.equal(requests[0].headers["X-LobsterAI-Account-Mode"], "enterprise");
+  assert.equal(requests[0].headers["X-LobsterAI-Enterprise-Id"], "42");
+  assert.ok(requests[0].headers["x-lobsterai-session"].startsWith("cortex-"));
+
+  // Missing local token surfaces lobsterai_login_required
+  const unloggedClient = new LobsterAIClient({
+    platform: "darwin",
+    env: { HOME: "/Users/alice" },
+    exists: (p) => p === macExe,
+    listProcesses: async () => [],
+    readAccessToken: async () => ({ ok: false, loginRequired: true }),
+  });
+  await assert.rejects(
+    () => unloggedClient.chat({ model: "deepseek-r1", messages: [] }, AbortSignal.timeout(5000)),
+    (err: any) => err?.code === "lobsterai_login_required",
+  );
+
+  // HTTP 401 in direct mode does NOT retry or mutate sqlite; surfaces lobsterai_login_required
+  let directAttempts = 0;
+  const expiredClient = new LobsterAIClient({
+    platform: "darwin",
+    env: { HOME: "/Users/alice" },
+    exists: (p) => p === macExe,
+    listProcesses: async () => [],
+    readAccessToken: async () => ({ ok: true, accessToken: "expired-jwt" }),
+    fetch: async () => {
+      directAttempts++;
+      return new Response("unauthorized", { status: 401 });
+    },
+  });
+  await assert.rejects(
+    () =>
+      new LobsterAIAdapter(expiredClient).complete("deepseek-r1", [], undefined, {
+        nativeChat: { messages: [{ role: "user", content: "hi" }] },
+      }),
+    (err: any) => err?.code === "lobsterai_login_required",
+  );
+  assert.equal(directAttempts, 1);
+
+  // Missing installation still fails with lobsterai_not_installed
+  const uninstalled = new LobsterAIClient({
+    platform: "darwin",
+    env: { HOME: "/Users/alice" },
+    exists: () => false,
+    listProcesses: async () => [],
+    readAccessToken: async () => ({ ok: true, accessToken: "should-not-be-used" }),
+  });
+  await assert.rejects(
+    () => uninstalled.chat({ model: "deepseek-r1", messages: [] }, AbortSignal.timeout(5000)),
+    (err: any) => err?.reason === "lobsterai_not_installed",
+  );
+});

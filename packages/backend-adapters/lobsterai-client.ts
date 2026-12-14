@@ -8,12 +8,26 @@ import { buildIsolatedHelperEnv } from "../core/platform.ts";
 import { desktopDataRoot } from "./desktop-layout.mjs";
 import { BackendError } from "./error.ts";
 import { readOwnedPrivateFile, samePrivatePath } from "./local-client-files.mjs";
+// @ts-ignore - pure ESM helper module
+import { readLobsterAIAccessToken } from "./lobsterai-inspect-helper.mjs";
 import {
   listProcessListeningPorts,
   listUserProcesses,
   supportsProcessDiscovery,
   type OsProcessInfo,
 } from "./os-process.ts";
+
+const LOBSTERAI_DIRECT_API_URL =
+  "https://lobsterai-server.youdao.com/api/proxy/v1/chat/completions";
+const LOBSTERAI_CLIENT_CAPABILITIES =
+  "virtual-models-v1,kimi-k3-agentic-v1,thinking-level-control-v1,upstream-error-details-v1,context-window-selection-v1";
+
+export type LobsterAIAccessTokenResult = {
+  ok: boolean;
+  loginRequired?: boolean;
+  accessToken?: string;
+  accountContextHeaders?: Record<string, string>;
+};
 
 export type LobsterAIDiscovery = {
   executable: string;
@@ -76,6 +90,9 @@ export type LobsterAIDiscoveryDeps = {
   env?: NodeJS.ProcessEnv;
   exists?: (p: string) => boolean;
   readPrivateFile?: (file: string, max?: number) => Promise<string>;
+  readAccessToken?: (
+    options?: Record<string, any>,
+  ) => Promise<LobsterAIAccessTokenResult>;
   listProcesses?: () => Promise<OsProcessInfo[]>;
   listListeningPorts?: (pid: number) => Promise<number[]>;
   dataDir?: string;
@@ -581,13 +598,29 @@ export class LobsterAIClient {
     if (this.pendingInspect) return this.pendingInspect;
 
     const work = (async (): Promise<LobsterAIInspectResult> => {
-      const discovery = await discoverLobsterAI(this.deps);
+      const platform = this.deps.platform ?? process.platform;
+      if (platform !== "darwin" && platform !== "win32") {
+        throw new BackendError(
+          "lobsterai_unavailable",
+          "LobsterAI 桌面端仅支持 macOS 和 Windows。",
+          "lobsterai_unsupported_platform",
+        );
+      }
+      const executable = findLobsterAIExecutable(this.deps);
+      if (!executable) {
+        throw new BackendError(
+          "lobsterai_unavailable",
+          "未发现已安装的 LobsterAI 官方桌面客户端。",
+          "lobsterai_not_installed",
+        );
+      }
+      const appVersion = await readLobsterAIDesktopVersion(this.deps);
       const helperFn =
         this.deps.inspectHelper ??
         ((inp) => runInspectHelper(inp, this.deps.env));
       const raw = await helperFn({
         mode: "all",
-        appVersion: discovery.appVersion,
+        appVersion,
         dataDir: this.deps.dataDir,
         platform: this.deps.platform,
       });
@@ -653,7 +686,7 @@ export class LobsterAIClient {
     const fetchImpl = this.deps.fetch ?? fetch;
     const sessionHeader = deriveOwnerScopedSession(options);
 
-    const sendOnce = async (endpoint: {
+    const sendLoopback = async (endpoint: {
       tokenProxyPort: number;
       proxyToken: string;
     }) => {
@@ -674,14 +707,81 @@ export class LobsterAIClient {
       });
     };
 
-    const firstEndpoint = await resolveVerifiedLoopback(this.deps);
-    const firstResp = await sendOnce(firstEndpoint);
+    const sendDirect = async () => {
+      const readTokenFn =
+        this.deps.readAccessToken ?? readLobsterAIAccessToken;
+      let tokenRes: LobsterAIAccessTokenResult;
+      try {
+        tokenRes = await readTokenFn({
+          dataDir: this.deps.dataDir,
+          platform: this.deps.platform,
+          env: this.deps.env,
+        });
+      } catch {
+        throw new BackendError(
+          "lobsterai_unavailable",
+          "无法安全读取 LobsterAI 本地登录凭证，请检查官方桌面客户端状态。",
+          "lobsterai_token_unreadable",
+        );
+      }
+      if (!tokenRes?.ok || !tokenRes.accessToken) {
+        throw new BackendError(
+          "lobsterai_login_required",
+          "请先在 LobsterAI 官方桌面客户端登录账号。",
+          "lobsterai_login_required",
+        );
+      }
+      const appVersion =
+        (await readLobsterAIDesktopVersion(this.deps)) ?? "0.0.0";
+      return fetchImpl(LOBSTERAI_DIRECT_API_URL, {
+        method: "POST",
+        headers: {
+          ...(tokenRes.accountContextHeaders ?? {}),
+          Authorization: `Bearer ${tokenRes.accessToken}`,
+          "Content-Type": "application/json",
+          Accept: "text/event-stream",
+          "X-LobsterAI-Client-Capabilities": LOBSTERAI_CLIENT_CAPABILITIES,
+          "X-LobsterAI-Client-Version": appVersion,
+          "x-lobsterai-session": sessionHeader,
+        },
+        body: JSON.stringify(body),
+        redirect: "error",
+        credentials: "omit",
+        signal,
+      });
+    };
+
+    let firstEndpoint: {
+      executable: string;
+      appVersion: string | null;
+      tokenProxyPort: number;
+      proxyToken: string;
+    } | null = null;
+    try {
+      firstEndpoint = await resolveVerifiedLoopback(this.deps);
+    } catch (err: any) {
+      // Preserve installation and platform errors; fall back to read-only direct
+      // cloud API only when LobsterAI is installed but not currently running.
+      if (
+        err instanceof BackendError &&
+        (err.reason === "lobsterai_not_installed" ||
+          err.reason === "lobsterai_unsupported_platform")
+      ) {
+        throw err;
+      }
+    }
+
+    if (!firstEndpoint) {
+      return sendDirect();
+    }
+
+    const firstResp = await sendLoopback(firstEndpoint);
 
     // On HTTP 401, re-read loopback-state.json once and retry once; no infinite retry.
     if (firstResp.status === 401) {
       await firstResp.body?.cancel?.();
       const refreshedEndpoint = await resolveVerifiedLoopback(this.deps);
-      return sendOnce(refreshedEndpoint);
+      return sendLoopback(refreshedEndpoint);
     }
 
     return firstResp;

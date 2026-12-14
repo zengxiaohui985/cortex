@@ -5,11 +5,10 @@ import { qoderClient } from "./qoder-client.ts";
 import { qoderCreditQuota, traeCreditQuota } from "../core/quota.ts";
 import { readTraeDesktopCredits } from "./trae-credits.ts";
 import { CodexRpc } from "./codex.ts";
-import { discoverAntigravity, rpc } from "./antigravity.ts";
+import { readAntigravityCliQuota } from "./antigravity.ts";
 import { BackendError } from "./error.ts";
 import {
   codexQuota,
-  antigravityQuota,
   phanthyCreditQuota,
   workBuddyCreditQuota,
 } from "../core/quota.ts";
@@ -41,19 +40,7 @@ export async function readCodexQuota(factory = () => new CodexRpc()) {
   }
 }
 export async function readAntigravityQuota() {
-  const endpoint = await discoverAntigravity();
-  return antigravityQuota(
-    await rpc(
-      endpoint,
-      "RetrieveUserQuotaSummary",
-      {
-        request: {},
-        forceRefresh: true,
-      },
-      undefined,
-      10000,
-    ),
-  );
+  return readAntigravityCliQuota();
 }
 
 /** Read-only desktop wallet query; the official client owns authentication. */

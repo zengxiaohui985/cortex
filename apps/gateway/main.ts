@@ -45,6 +45,8 @@ import { schedulingIdentity } from "../../packages/core/workloads.ts";
 import { resourcePolicy } from "../../packages/core/resource-limits.ts";
 import { requestTimeoutMs } from "../../packages/backend-adapters/deadline.ts";
 import { ReadinessService } from "../../packages/core/readiness.ts";
+import { PhanthyWallet } from "../../packages/core/phanthy-wallet.ts";
+import { ensurePhanthyDesktop } from "../../packages/backend-adapters/phanthy-checkin.ts";
 import { QuotaService } from "../../packages/core/quota.ts";
 import { RoutingPool } from "../../packages/core/routing-pool.ts";
 import { ConversationTracker } from "../../packages/core/conversation-tracker.ts";
@@ -93,7 +95,7 @@ const defaultAdapters: Record<string, any> = {
     server: sharedCodexServer,
     reuseThreads: true,
   }),
-  "antigravity-client": new AntigravityAdapter({ reuseCascades: true }),
+  "antigravity-client": new AntigravityAdapter({}, { reuseSessions: true }),
   "workbuddy-client": new WorkBuddyAdapter(undefined, { reuseSessions: true }),
   "trae-client": new TraeAdapter(),
   "qoder-client": new QoderAdapter(),
@@ -129,7 +131,7 @@ export function createGateway(
         );
         const results = await Promise.allSettled([
           codexModels(),
-          antigravityModels(undefined, true),
+          antigravityModels(undefined, force),
           workBuddyClient.adminModels(force),
           traeModels(force),
           qoderModels(force),
@@ -225,6 +227,8 @@ export function createGateway(
   const readiness =
     options.readiness ??
     (!options.adapters ? new ReadinessService({ useSharedPool: true }) : null);
+  const phanthyWallet = options.phanthyWallet ?? (options.adapters || options.quotas ? undefined :
+    new PhanthyWallet(store.db, readPhanthyCredits, ensurePhanthyDesktop));
   const quotas =
     options.quotas ??
     new QuotaService(
@@ -233,13 +237,13 @@ export function createGateway(
         : {
             "codex-client": readCodexQuota,
             "antigravity-client": readAntigravityQuota,
-            "phanthy-client": readPhanthyCredits,
             "workbuddy-client": readWorkBuddyCredits,
             "trae-client": readTraeQuota,
             "qoder-client": readQoderQuota,
             "minimax-client": readMiniMaxQuota,
             "lobsterai-client": readLobsterAIQuota,
           },
+      Date.now, phanthyWallet,
     );
   const checkins =
     options.checkins ??
@@ -247,7 +251,10 @@ export function createGateway(
       store.db,
       options.checkinDrivers ?? (options.adapters ? {} : checkinDrivers),
       Date.now,
-      (backend) => quotas.invalidate?.(backend),
+      (backend) => {
+        quotas.invalidate?.(backend);
+        if (backend === "phanthy-client") void phanthyWallet?.refresh(false).catch(() => {});
+      },
     );
   const routingPool: RoutingPool = options.routingPool ?? new RoutingPool({ db: store.db });
   const conversations: ConversationTracker =
@@ -343,7 +350,7 @@ export function createGateway(
       if (url.pathname.startsWith("/v1/"))
         res.setHeader("x-cortex-request-id", id);
       if (req.method === "GET" && url.pathname === "/healthz")
-        return json(res, 200, { status: "ok", version: "0.5.23" });
+        return json(res, 200, { status: "ok", version: "0.5.24" });
       if (
         url.pathname === "/admin" ||
         url.pathname === "/admin/" ||
@@ -428,6 +435,7 @@ export function createGateway(
           requestBudgetMs,
           readiness,
           quotas,
+          phanthyWallet,
           checkins,
           routingPool,
           inferenceKeys,
@@ -551,8 +559,12 @@ export function createGateway(
   });
   server.requestTimeout = 30000;
   server.headersTimeout = 10000;
-  server.on("listening", () => checkins.start());
+  server.on("listening", () => {
+    phanthyWallet?.start();
+    checkins.start();
+  });
   server.on("close", () => {
+    phanthyWallet?.stop();
     checkins.stop();
     if (!options.store) store.close();
   });
@@ -591,7 +603,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     );
   server.listen(config.port, config.host || "127.0.0.1", () =>
     console.log(
-      `Cortex v0.5.23 — 多端归一，智路由你 (:${config.port}; http://127.0.0.1:${config.port}/admin)`,
+      `Cortex v0.5.24 — 多端归一，智路由你 (:${config.port}; http://127.0.0.1:${config.port}/admin)`,
     ),
   );
   for (const signal of ["SIGINT", "SIGTERM"] as const)
@@ -601,6 +613,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       void disposeQoderSessions();
       void miniMaxClient.dispose();
       (defaultAdapters["minimax-client"] as MiniMaxAdapter).dispose();
+      void (defaultAdapters["antigravity-client"] as AntigravityAdapter).dispose();
       void (defaultAdapters["doubao-client"] as DoubaoAdapter).dispose();
       server.close(() => {
         store.close();

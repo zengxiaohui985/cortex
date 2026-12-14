@@ -23,84 +23,76 @@ const state = new Map<
   string,
   { start: number; content: string; delay: number }
 >();
-const adapter = new AntigravityAdapter({
-  discover: async () => ({ pid: 0, port: 1, csrf: "fixture" }),
-  models: async () => [
-    { id: "fixture", rpcModel: "FIXTURE", inputModalities: ["text", "image"] },
-  ],
-  rpc: async (_ep, method, body: any) => {
-    if (method === "StartCascade") {
-      const cascadeId = "owned-" + ++sessions;
-      state.set(cascadeId, {
-        start: performance.now(),
-        content: "",
-        delay: sessions === 1 ? slowMs : 0,
-      });
-      return { cascadeId };
-    }
-    const session = state.get(body.cascadeId)!;
-    if (method === "SendUserCascadeMessage") {
-      const prompt = body.items.map((i: any) => i.text).join("");
-      const tag = prompt.match(
-        sessions <= 2
-          ? /<gateway_result_[a-f0-9]+>/
-          : /<gateway_text_[a-f0-9]+>/,
-      )![0];
-      if (sessions > 2) {
-        assert.ok(
-          prompt.includes(nonce),
-          "Actual owned tool result must reach the second model turn",
-        );
-        resultSeen = true;
-      }
-      session.content =
-        tag +
-        (sessions === 1
-          ? '{"text":"OWNED_MALFORMED_DISPLAY\n' +
-            "x".repeat(50000) +
-            '","calls":[]}'
-          : sessions === 2
-            ? JSON.stringify({
-                calls: [{ name: "read", arguments: { filePath: file } }],
-              })
-            : "SLOW_TASK_COMPLETED " + nonce) +
-        tag.replace("<", "</");
-      return {};
-    }
-    if (method === "DeleteCascadeTrajectory") {
-      deleted++;
-      state.delete(body.cascadeId);
-      return {};
-    }
-    assert.equal(method, "GetCascadeTrajectory");
-    const ready = performance.now() - session.start >= session.delay;
-    return {
-      status: ready ? "CASCADE_RUN_STATUS_IDLE" : "CASCADE_RUN_STATUS_RUNNING",
-      trajectory: {
-        steps: [
-          {
-            type: "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
-            plannerResponse: {
-              thinking: "Owned fixture is generating its response.",
-              response: ready ? session.content : "",
-            },
-            ...(ready
-              ? {
-                  metadata: {
-                    modelUsage: {
-                      inputTokens: 100,
-                      cacheReadTokens: 300,
-                      outputTokens: 20,
-                    },
-                  },
-                }
-              : {}),
-          },
-        ],
+const adapter = new AntigravityAdapter(
+  {
+    models: async () => [
+      {
+        id: "fixture",
+        name: "Fixture",
+        inputModalities: ["text", "image"],
+        source: "client_catalog",
+        verification: "declared",
       },
-    };
+    ],
+    openSession: async () => {
+      const sid = "owned-" + ++sessions;
+      const delay = sessions === 1 ? slowMs : 0;
+      return {
+        sessionId: sid,
+        availableModels: [],
+        pid: 1000 + sessions,
+        isAlive: true,
+        async prompt(blocks: any[], opts: any) {
+          const prompt = blocks.map((b: any) => b.text ?? "").join("");
+          const tag = prompt.match(
+            sessions <= 2
+              ? /<gateway_result_[a-f0-9]+>/
+              : /<gateway_text_[a-f0-9]+>/,
+          )![0];
+          if (sessions > 2) {
+            assert.ok(
+              prompt.includes(nonce),
+              "Actual owned tool result must reach the second model turn",
+            );
+            resultSeen = true;
+          }
+          if (delay > 0) {
+            await new Promise((r) => setTimeout(r, delay));
+          }
+          const content =
+            tag +
+            (sessions === 1
+              ? '{"text":"OWNED_MALFORMED_DISPLAY\n' +
+                "x".repeat(50000) +
+                '","calls":[]}'
+              : sessions === 2
+                ? JSON.stringify({
+                    calls: [{ name: "read", arguments: { filePath: file } }],
+                  })
+                : "SLOW_TASK_COMPLETED " + nonce) +
+            tag.replace("<", "</");
+          opts?.hooks?.onDelta?.(content);
+          return {
+            content,
+            reasoning: "",
+            stopReason: "end_turn",
+            usage: {
+              inputTokens: 400,
+              outputTokens: 20,
+              cachedInputTokens: 300,
+              totalTokens: 420,
+              source: "antigravity-client",
+            },
+          };
+        },
+        async close() {
+          deleted++;
+        },
+      } as any;
+    },
   },
-});
+  { reuseSessions: false },
+);
 const store = new RequestStore();
 const server = createGateway(
   {

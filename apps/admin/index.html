@@ -198,7 +198,7 @@
               <p class="section-sub">带「临期优先」标签的额度包将在智能路由中自动获得优先消耗加权</p>
             </div>
             <div class="quota-head-right">
-              <span class="badge info">每 30 秒静默同步</span>
+              <span class="badge info">每分钟同步</span>
               <div class="quota-pager" id="quotaPager" hidden>
                 <button id="quotaPrev" type="button" class="quota-nav-btn" aria-label="上一页">‹</button>
                 <span class="quota-page-label mono" id="quotaPageLabel">1 / 1</span>
@@ -1656,6 +1656,7 @@
         quotaReport = null,
         quotaSequence = 0,
         quotaLoading = false,
+        refreshingPhanthy = false,
         editingAlias = null,
         routeBackendFilter = "",
         logPage = 1,
@@ -2023,7 +2024,7 @@
               });
           };
           if (p.backend === "phanthy-client") {
-            card.append(text("div", "每天启动一次，2 分钟后请求退出。已打开则跳过，不核验积分。", "q-tier"));
+            card.append(text("div", "每天启动一次，1 分钟后请求退出。已打开则跳过，不核验积分。", "q-tier"));
           }
           label.append(toggle, text("span", "自动签到"));
 
@@ -5615,20 +5616,24 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
               const t = w.resetsAt ? Date.parse(w.resetsAt) : NaN;
               return Number.isFinite(t) && t > Date.now() && t - Date.now() <= 24 * 3600 * 1000;
             });
-            const statusPill = !group
+            const isPhanthy = backend.backend === "phanthy-client";
+            const checkedAt = group?.credits?.updatedAt || backend.checkedAt;
+            const stale = backend.cached || Date.now() - Date.parse(checkedAt) > 90000;
+            const statusPill = isPhanthy && (!group || stale)
+              ? text("span", group ? "上次余额" : "待同步", "badge warn")
+              : !group
               ? text("span", backend.status === "not_provided" ? "暂未提供" : "未登录", "badge")
               : soonReset
                 ? text("span", "临期优先", "badge warn")
                 : text("span", "在线", "badge good");
             qHead.append(qNameWrap, statusPill);
             card.append(qHead);
-            const checkedAt = group?.credits?.updatedAt || backend.checkedAt;
-            const stale = Date.now() - Date.parse(checkedAt) > 90000;
+
             if (!group) {
               card.append(
                 text(
                   "p",
-                  backend.status === "not_provided"
+                  isPhanthy ? "暂无余额记录，点击下方按钮同步。" : backend.status === "not_provided"
                     ? "暂未提供"
                     : "未登录或暂不可读",
                   "muted quota-empty",
@@ -5704,6 +5709,31 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
               }
               row.append(text("div", quotaReset(item.resetsAt), "quota-reset"));
               card.append(row);
+            }
+            if (isPhanthy) {
+              if (group) card.append(text("div", "更新于 " + new Date(checkedAt).toLocaleString("zh-CN", {hour12:false}), "quota-reset"));
+              const button = text("button", refreshingPhanthy ? "同步中…" : "刷新积分", "small");
+              button.type = "button";
+              button.disabled = refreshingPhanthy;
+              button.title = "若未运行，将临时启动 PhanthyWork，1 分钟后请求退出。";
+              button.onclick = () => busy(button, async () => {
+                if (refreshingPhanthy) return;
+                refreshingPhanthy = true;
+                button.textContent = "同步中…";
+                try {
+                  const result = await api("quotas/phanthy/refresh", {
+                    method: "POST", body: JSON.stringify({ confirm: true }),
+                  });
+                  quotaSequence++;
+                  quotaReport.backends = quotaReport.backends.map(b => b.backend === result.backend ? result : b);
+                  const ok = result.status === "available";
+                  notice(ok ? "PhanthyWork 积分已同步。" : result.cached ? "本次未能同步，显示上次余额。" : "未读取到积分，请检查桌面端登录状态。", !ok);
+                } finally {
+                  refreshingPhanthy = false;
+                  renderQuotas();
+                }
+              });
+              card.append(button);
             }
             cards.append(card);
         }

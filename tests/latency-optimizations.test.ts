@@ -186,83 +186,70 @@ test("CodexProcessPool reuses initialized client across clean turns and disposes
   }
 });
 
-test("AntigravityAdapter reuses cascadeId on strict prefix extension and rebuilds on history divergence", async () => {
+test("AntigravityAdapter reuses ACP session on strict prefix extension and rebuilds on history divergence", async () => {
   let startCount = 0;
   let deleteCount = 0;
   const sentTexts: string[] = [];
-  const trajectories = new Map<string, any[]>();
-  const adapter = new AntigravityAdapter({
-    reuseCascades: true,
-    cascadeIdleTtlMs: 60_000,
-    discover: async () => ({ pid: 123, port: 4567, csrf: "tok" }),
-    models: async () => [
-      {
-        id: "gemini-4-neon-high",
-        rpcModel: "MODEL_NEON",
-        inputModalities: ["text"],
-      },
-    ],
-    sleep: async () => {},
-    rpc: async (_ep, method, body: any) => {
-      if (method === "StartCascade") {
+  const turnsBySid = new Map<string, number>();
+  const adapter = new AntigravityAdapter(
+    {
+      models: async () => [
+        {
+          id: "gemini-4-neon-high",
+          name: "Gemini 4 Neon (High)",
+          inputModalities: ["text"],
+          source: "client_catalog",
+          verification: "declared",
+        },
+      ],
+      openSession: async () => {
         startCount++;
-        const id = `casc_${startCount}`;
-        trajectories.set(id, []);
-        return { cascadeId: id };
-      }
-      if (method === "SendUserCascadeMessage") {
-        const text = body.items[0].text;
-        sentTexts.push(text);
-        const steps = trajectories.get(body.cascadeId)!;
-        const turnNum = steps.length / 2 + 1;
-        steps.push(
-          { type: "CORTEX_STEP_TYPE_USER_INPUT" },
-          {
-            type: "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
-            plannerResponse: {
-              response: `reply_${turnNum}`,
-              thinking: `thought_${turnNum}`,
-            },
-          },
-        );
-        return {};
-      }
-      if (method === "GetCascadeTrajectory") {
+        const id = `acp_${startCount}`;
+        turnsBySid.set(id, 0);
         return {
-          status: "CASCADE_RUN_STATUS_IDLE",
-          trajectory: { steps: trajectories.get(body.cascadeId) ?? [] },
-        };
-      }
-      if (method === "DeleteCascadeTrajectory") {
-        deleteCount++;
-        trajectories.delete(body.cascadeId);
-        return {};
-      }
-      throw new Error("unexpected rpc: " + method);
+          sessionId: id,
+          availableModels: [],
+          pid: 100 + startCount,
+          isAlive: true,
+          async prompt(blocks: any[]) {
+            sentTexts.push(blocks[0]?.text ?? "");
+            const turnNum = (turnsBySid.get(id) ?? 0) + 1;
+            turnsBySid.set(id, turnNum);
+            return {
+              content: `reply_${turnNum}`,
+              reasoning: "",
+              stopReason: "end_turn",
+              usage: null,
+            };
+          },
+          async close() {
+            deleteCount++;
+          },
+        } as any;
+      },
     },
-  });
+    { reuseSessions: true, sessionIdleTtlMs: 60_000 },
+  );
   try {
     const r1 = await adapter.complete("gemini-4-neon-high", [
       { role: "user", content: "msg-1" },
     ]);
     assert.equal(r1.content, "reply_1");
-    assert.equal(r1.reasoning, "thought_1");
     assert.equal(startCount, 1);
     assert.equal(deleteCount, 0);
 
-    // Strict prefix extension: should reuse casc_1 and only send msg-2
+    // Strict prefix extension: should reuse acp_1 and only send msg-2
     const r2 = await adapter.complete("gemini-4-neon-high", [
       { role: "user", content: "msg-1" },
       { role: "assistant", content: "reply_1" },
       { role: "user", content: "msg-2" },
     ]);
     assert.equal(r2.content, "reply_2");
-    assert.equal(r2.reasoning, "thought_2");
     assert.equal(startCount, 1);
     assert.ok(!sentTexts[1].includes("msg-1"), "should only send delta messages");
     assert.ok(sentTexts[1].includes("msg-2"));
 
-    // History diverged (msg-1 edited): must start a brand new cascade
+    // History diverged (msg-1 edited): must start a brand new session
     const r3 = await adapter.complete("gemini-4-neon-high", [
       { role: "user", content: "msg-1-edited" },
       { role: "assistant", content: "reply_1" },
@@ -504,49 +491,44 @@ test("CodexSharedServer multiplexes concurrent sessions on 1 process and maps se
   }
 });
 
-test("AntigravityAdapter sessionId mapping immediately deletes replaced cascade on compaction", async () => {
+test("AntigravityAdapter sessionId mapping immediately closes replaced ACP session on compaction", async () => {
   let starts = 0;
   const deleted: string[] = [];
-  const trajectories = new Map<string, any[]>();
-  const adapter = new AntigravityAdapter({
-    reuseCascades: true,
-    maxCachedCascades: 64,
-    discover: async () => ({ pid: 1, port: 2, csrf: "c" }),
-    models: async () => [
-      { id: "gemini-4-neon-high", rpcModel: "NEON", inputModalities: ["text"] },
-    ],
-    sleep: async () => {},
-    rpc: async (_ep, method, body: any) => {
-      if (method === "StartCascade") {
+  const adapter = new AntigravityAdapter(
+    {
+      models: async () => [
+        {
+          id: "gemini-4-neon-high",
+          name: "Gemini 4 Neon (High)",
+          inputModalities: ["text"],
+          source: "client_catalog",
+          verification: "declared",
+        },
+      ],
+      openSession: async () => {
         starts++;
         const id = `c_${starts}`;
-        trajectories.set(id, []);
-        return { cascadeId: id };
-      }
-      if (method === "SendUserCascadeMessage") {
-        trajectories.get(body.cascadeId)!.push(
-          { type: "CORTEX_STEP_TYPE_USER_INPUT" },
-          {
-            type: "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
-            plannerResponse: { response: "ok" },
-          },
-        );
-        return {};
-      }
-      if (method === "GetCascadeTrajectory") {
         return {
-          status: "CASCADE_RUN_STATUS_IDLE",
-          trajectory: { steps: trajectories.get(body.cascadeId) ?? [] },
-        };
-      }
-      if (method === "DeleteCascadeTrajectory") {
-        deleted.push(body.cascadeId);
-        trajectories.delete(body.cascadeId);
-        return {};
-      }
-      throw new Error("unexpected " + method);
+          sessionId: id,
+          availableModels: [],
+          pid: starts,
+          isAlive: true,
+          async prompt() {
+            return {
+              content: "ok",
+              reasoning: "",
+              stopReason: "end_turn",
+              usage: null,
+            };
+          },
+          async close() {
+            deleted.push(id);
+          },
+        } as any;
+      },
     },
-  });
+    { reuseSessions: true, maxCachedSessions: 16 },
+  );
   try {
     await adapter.complete(
       "gemini-4-neon-high",
@@ -557,7 +539,7 @@ test("AntigravityAdapter sessionId mapping immediately deletes replaced cascade 
     assert.equal(starts, 1);
     assert.deepEqual(deleted, []);
 
-    // Compacted history on same sessionId: immediately deletes c_1 and starts c_2
+    // Compacted history on same sessionId: immediately closes c_1 and starts c_2
     await adapter.complete(
       "gemini-4-neon-high",
       [{ role: "user", content: "compacted summary" }],
@@ -691,12 +673,12 @@ test("WorkBuddyAdapter reuseSessions keeps 1 shared runtime and maps sessionId t
   }
 });
 
-test("AntigravityAdapter reuses cascadeId incrementally when history contains images", async () => {
+test("AntigravityAdapter reuses ACP session incrementally when history contains images", async () => {
   let startCount = 0;
   let deleteCount = 0;
-  const sentCalls: { cascadeId: string; text: string; mediaCount: number }[] =
+  const sentCalls: { sessionId: string; text: string; mediaCount: number }[] =
     [];
-  const trajectories = new Map<string, any[]>();
+  const turnsBySid = new Map<string, number>();
   const pngA =
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
   const pngB =
@@ -711,60 +693,50 @@ test("AntigravityAdapter reuses cascadeId incrementally when history contains im
     base64: pngB,
     dataUrl: `data:image/png;base64,${pngB}`,
   };
-  const adapter = new AntigravityAdapter({
-    reuseCascades: true,
-    discover: async () => ({ pid: 123, port: 4567, csrf: "tok" }),
-    models: async () => [
-      {
-        id: "gemini-4-neon-high",
-        rpcModel: "MODEL_NEON",
-        inputModalities: ["text", "image"],
-      },
-    ],
-    sleep: async () => {},
-    rpc: async (_ep, method, body: any) => {
-      if (method === "StartCascade") {
+  const adapter = new AntigravityAdapter(
+    {
+      models: async () => [
+        {
+          id: "gemini-4-neon-high",
+          name: "Gemini 4 Neon (High)",
+          inputModalities: ["text", "image"],
+          source: "client_catalog",
+          verification: "declared",
+        },
+      ],
+      openSession: async () => {
         startCount++;
-        const id = `casc_img_${startCount}`;
-        trajectories.set(id, []);
-        return { cascadeId: id };
-      }
-      if (method === "SendUserCascadeMessage") {
-        sentCalls.push({
-          cascadeId: body.cascadeId,
-          text: body.items[0].text,
-          mediaCount: body.media?.length ?? 0,
-        });
-        const steps = trajectories.get(body.cascadeId)!;
-        const turnNum = steps.length / 2 + 1;
-        steps.push(
-          { type: "CORTEX_STEP_TYPE_USER_INPUT" },
-          {
-            type: "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
-            plannerResponse: {
-              response: `img_reply_${turnNum}`,
-              thinking: `img_thought_${turnNum}`,
-            },
-          },
-        );
-        return {};
-      }
-      if (method === "GetCascadeTrajectory") {
+        const id = `acp_img_${startCount}`;
+        turnsBySid.set(id, 0);
         return {
-          status: "CASCADE_RUN_STATUS_IDLE",
-          trajectory: { steps: trajectories.get(body.cascadeId) ?? [] },
-        };
-      }
-      if (method === "DeleteCascadeTrajectory") {
-        deleteCount++;
-        trajectories.delete(body.cascadeId);
-        return {};
-      }
-      throw new Error("unexpected rpc: " + method);
+          sessionId: id,
+          availableModels: [],
+          pid: 200 + startCount,
+          isAlive: true,
+          async prompt(blocks: any[]) {
+            sentCalls.push({
+              sessionId: id,
+              text: blocks[0]?.text ?? "",
+              mediaCount: blocks.filter((b: any) => b.type !== "text").length,
+            });
+            const turnNum = (turnsBySid.get(id) ?? 0) + 1;
+            turnsBySid.set(id, turnNum);
+            return {
+              content: `img_reply_${turnNum}`,
+              reasoning: "",
+              stopReason: "end_turn",
+              usage: null,
+            };
+          },
+          async close() {
+            deleteCount++;
+          },
+        } as any;
+      },
     },
-  });
+    { reuseSessions: true },
+  );
   try {
-    // Turn 1: 1 image -> starts casc_img_1, sends 1 media item
     const m1 = { role: "user", content: "see A [image 1]" };
     const r1 = await adapter.complete("gemini-4-neon-high", [m1], undefined, {
       execution: { taskId: "img-sess-1" },
@@ -774,7 +746,6 @@ test("AntigravityAdapter reuses cascadeId incrementally when history contains im
     assert.equal(startCount, 1);
     assert.equal(sentCalls[0].mediaCount, 1);
 
-    // Turn 2: same 1 image in history + new text -> reuses casc_img_1, sends 0 media items
     const a1 = { role: "assistant", content: "img_reply_1" };
     const m2 = { role: "user", content: "follow up without new image" };
     const r2 = await adapter.complete(
@@ -785,12 +756,11 @@ test("AntigravityAdapter reuses cascadeId incrementally when history contains im
     );
     assert.equal(r2.content, "img_reply_2");
     assert.equal(startCount, 1);
-    assert.equal(sentCalls[1].cascadeId, "casc_img_1");
+    assert.equal(sentCalls[1].sessionId, "acp_img_1");
     assert.equal(sentCalls[1].mediaCount, 0);
     assert.ok(!sentCalls[1].text.includes("see A"));
     assert.ok(sentCalls[1].text.includes("follow up without new image"));
 
-    // Turn 3: adds 2nd image -> reuses casc_img_1, sends ONLY the 1 new media item
     const a2 = { role: "assistant", content: "img_reply_2" };
     const m3 = { role: "user", content: "see B [image 2]" };
     const r3 = await adapter.complete(
@@ -801,10 +771,9 @@ test("AntigravityAdapter reuses cascadeId incrementally when history contains im
     );
     assert.equal(r3.content, "img_reply_3");
     assert.equal(startCount, 1);
-    assert.equal(sentCalls[2].cascadeId, "casc_img_1");
+    assert.equal(sentCalls[2].sessionId, "acp_img_1");
     assert.equal(sentCalls[2].mediaCount, 1);
 
-    // Turn 4: historical image removed/compacted -> deletes old cascade, starts casc_img_2
     const r4 = await adapter.complete(
       "gemini-4-neon-high",
       [{ role: "user", content: "only B [image 1]" }],
@@ -814,7 +783,7 @@ test("AntigravityAdapter reuses cascadeId incrementally when history contains im
     assert.equal(r4.content, "img_reply_1");
     assert.equal(startCount, 2);
     assert.equal(deleteCount, 1);
-    assert.equal(sentCalls[3].cascadeId, "casc_img_2");
+    assert.equal(sentCalls[3].sessionId, "acp_img_2");
     assert.equal(sentCalls[3].mediaCount, 1);
   } finally {
     await adapter.dispose();
@@ -918,123 +887,111 @@ test("normalizeMessages parses txt/md/sql/docx/pdf/audio/video and AntigravityAd
     ]),
   );
 
-  // Test incremental media caching on AntigravityAdapter
+  // Test incremental audio caching and unsupported binary media rejection on AntigravityAdapter
   let startCount = 0;
   let deleteCount = 0;
-  const sent: { cascadeId: string; text: string; mediaMimes: string[] }[] = [];
-  const trajectories = new Map<string, any[]>();
-  const adapter = new AntigravityAdapter({
-    reuseCascades: true,
-    discover: async () => ({ pid: 123, port: 4567, csrf: "tok" }),
-    models: async () => [
-      {
-        id: "gemini-4-neon-high",
-        rpcModel: "MODEL_NEON",
-        inputModalities: ["text", "image"],
-      },
-    ],
-    sleep: async () => {},
-    rpc: async (_ep, method, body: any) => {
-      if (method === "StartCascade") {
+  const sent: { sessionId: string; text: string; mediaMimes: string[] }[] = [];
+  const turnsBySid = new Map<string, number>();
+  const adapter = new AntigravityAdapter(
+    {
+      models: async () => [
+        {
+          id: "gemini-4-neon-high",
+          name: "Gemini 4 Neon (High)",
+          inputModalities: ["text", "image"],
+          source: "client_catalog",
+          verification: "declared",
+        },
+      ],
+      openSession: async () => {
         startCount++;
-        const id = `casc_mm_${startCount}`;
-        trajectories.set(id, []);
-        return { cascadeId: id };
-      }
-      if (method === "SendUserCascadeMessage") {
-        sent.push({
-          cascadeId: body.cascadeId,
-          text: body.items[0].text,
-          mediaMimes: (body.media ?? []).map((m: any) => m.mimeType),
-        });
-        const steps = trajectories.get(body.cascadeId)!;
-        const turnNum = steps.length / 2 + 1;
-        steps.push(
-          { type: "CORTEX_STEP_TYPE_USER_INPUT" },
-          {
-            type: "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
-            plannerResponse: {
-              response: `mm_reply_${turnNum}`,
-              thinking: `mm_thought_${turnNum}`,
-            },
-          },
-        );
-        return {};
-      }
-      if (method === "GetCascadeTrajectory") {
+        const id = `acp_mm_${startCount}`;
+        turnsBySid.set(id, 0);
         return {
-          status: "CASCADE_RUN_STATUS_IDLE",
-          trajectory: { steps: trajectories.get(body.cascadeId) ?? [] },
-        };
-      }
-      if (method === "DeleteCascadeTrajectory") {
-        deleteCount++;
-        trajectories.delete(body.cascadeId);
-        return {};
-      }
-      throw new Error("unexpected rpc: " + method);
+          sessionId: id,
+          availableModels: [],
+          pid: 300 + startCount,
+          isAlive: true,
+          async prompt(blocks: any[]) {
+            sent.push({
+              sessionId: id,
+              text: blocks[0]?.text ?? "",
+              mediaMimes: blocks
+                .filter((b: any) => b.type !== "text")
+                .map((b: any) => b.mimeType),
+            });
+            const turnNum = (turnsBySid.get(id) ?? 0) + 1;
+            turnsBySid.set(id, turnNum);
+            return {
+              content: `mm_reply_${turnNum}`,
+              reasoning: "",
+              stopReason: "end_turn",
+              usage: null,
+            };
+          },
+          async close() {
+            deleteCount++;
+          },
+        } as any;
+      },
     },
-  });
+    { reuseSessions: true },
+  );
   try {
-    // Turn 1: docx + sql + md (inlined in text) + PDF (binary media)
+    // Non-audio binary media (PDF) is rejected cleanly by ACP adapter
+    await assert.rejects(
+      adapter.complete("gemini-4-neon-high", norm1.messages, undefined, {
+        execution: { taskId: "mm-sess-pdf" },
+        images: norm1.images,
+        media: norm1.media,
+      }),
+      (err: any) => err.code === "unsupported_media",
+    );
+
+    // Turn 1: text + audio -> opens acp_mm_1 and sends audio/wav
+    const audioMsg1 = {
+      role: "user",
+      content: [
+        { type: "text", text: "Check this audio clip" },
+        { type: "input_audio", input_audio: { data: wavB64, format: "wav" } },
+      ],
+    };
+    const normA1 = normalizeMessages([audioMsg1]);
     const r1 = await adapter.complete(
       "gemini-4-neon-high",
-      norm1.messages,
+      normA1.messages,
       undefined,
-      { execution: { taskId: "mm-sess-1" }, images: norm1.images, media: norm1.media },
+      {
+        execution: { taskId: "mm-sess-1" },
+        images: normA1.images,
+        media: normA1.media,
+      },
     );
     assert.equal(r1.content, "mm_reply_1");
     assert.equal(startCount, 1);
-    assert.deepEqual(sent[0].mediaMimes, ["application/pdf"]);
+    assert.deepEqual(sent[0].mediaMimes, ["audio/wav"]);
 
-    // Turn 2: follow-up text only -> reuses casc_mm_1, sends 0 media, does NOT re-send docx/sql
-    const norm2 = normalizeMessages([
-      msg1Raw,
+    // Turn 2: follow-up text only -> reuses acp_mm_1, sends 0 media
+    const normA2 = normalizeMessages([
+      audioMsg1,
       { role: "assistant", content: "mm_reply_1" },
-      { role: "user", content: "Now summarize the SQL" },
+      { role: "user", content: "Now summarize the audio" },
     ]);
     const r2 = await adapter.complete(
       "gemini-4-neon-high",
-      norm2.messages,
+      normA2.messages,
       undefined,
-      { execution: { taskId: "mm-sess-1" }, images: norm2.images, media: norm2.media },
+      {
+        execution: { taskId: "mm-sess-1" },
+        images: normA2.images,
+        media: normA2.media,
+      },
     );
     assert.equal(r2.content, "mm_reply_2");
     assert.equal(startCount, 1);
-    assert.equal(sent[1].cascadeId, "casc_mm_1");
+    assert.equal(sent[1].sessionId, "acp_mm_1");
     assert.deepEqual(sent[1].mediaMimes, []);
-    assert.ok(!sent[1].text.includes("Hello & DOCX"));
-    assert.ok(!sent[1].text.includes("SELECT * FROM orders"));
-    assert.ok(sent[1].text.includes("Now summarize the SQL"));
-
-    // Turn 3: appends audio + video -> reuses casc_mm_1, sends ONLY audio + video (not PDF)
-    const norm3 = normalizeMessages([
-      msg1Raw,
-      { role: "assistant", content: "mm_reply_1" },
-      { role: "user", content: "Now summarize the SQL" },
-      { role: "assistant", content: "mm_reply_2" },
-      {
-        role: "user",
-        content: [
-          { type: "text", text: "Also check this audio and video" },
-          { type: "input_audio", input_audio: { data: wavB64, format: "wav" } },
-          {
-            type: "video_url",
-            video_url: { url: `data:video/mp4;base64,${mp4B64}` },
-          },
-        ],
-      },
-    ]);
-    const r3 = await adapter.complete(
-      "gemini-4-neon-high",
-      norm3.messages,
-      undefined,
-      { execution: { taskId: "mm-sess-1" }, images: norm3.images, media: norm3.media },
-    );
-    assert.equal(r3.content, "mm_reply_3");
-    assert.equal(startCount, 1);
-    assert.equal(sent[2].cascadeId, "casc_mm_1");
-    assert.deepEqual(sent[2].mediaMimes, ["audio/wav", "video/mp4"]);
+    assert.ok(sent[1].text.includes("Now summarize the audio"));
   } finally {
     await adapter.dispose();
   }

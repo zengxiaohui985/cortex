@@ -45,7 +45,7 @@ test("locateClients prioritizes override > env > auto without bundled runtimes a
   assert.equal(byId["qoder-client"].path, null);
 
   assert.equal(byId["antigravity-client"].found, false);
-  assert.equal(byId["antigravity-client"].source, "unsupported_platform");
+  assert.equal(byId["antigravity-client"].source, "not_found");
   assert.equal(byId["workbuddy-client"].source, "unsupported_platform");
 });
 

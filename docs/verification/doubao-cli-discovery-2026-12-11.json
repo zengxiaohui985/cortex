@@ -1,0 +1,101 @@
+{
+  "date": "2026-12-11",
+  "scope": "Temporary official CLI offline discovery; no login credentials read; no model requests",
+  "version": "2.40.2",
+  "platform": "darwin-arm64",
+  "artifactUrl": "https://lf-flow-web-cdn.doubao.com/obj/flow-doubao/doubao_cli/2.40.2/doubao-cli-2.40.2-darwin-arm64-signed-signed.tar.gz",
+  "artifactSha256": "64ef3c73c83efbcd3fe708f8ae8fd78adeeefc5bbf4f08de84059b85392487fc",
+  "archiveBytes": 54699196,
+  "artifactChecksumMatchesNpmManifest": true,
+  "installedGlobally": false,
+  "cortexRuntimeModified": false,
+  "isolation": {
+    "networkDenied": true,
+    "realUserHomeDenied": true,
+    "securitydLookupDenied": true,
+    "writesRestrictedToProbeDirectory": true,
+    "coreFoundationHomeIsolated": true
+  },
+  "initialHomeOnlyAttempt": [
+    {
+      "name": "version",
+      "exitCode": 1,
+      "stdout": "",
+      "stderr": "doubao: 无法创建应用数据目录，请检查该目录的写入权限\n"
+    },
+    {
+      "name": "help",
+      "exitCode": 1,
+      "stdout": "",
+      "stderr": "doubao: 无法创建应用数据目录，请检查该目录的写入权限\n"
+    },
+    {
+      "name": "acp-help",
+      "exitCode": 1,
+      "stdout": "",
+      "stderr": "doubao: 无法创建应用数据目录，请检查该目录的写入权限\n"
+    }
+  ],
+  "isolatedCoreFoundationHomeResults": [
+    {
+      "name": "version",
+      "exitCode": 0,
+      "stdout": "doubao 2.40.2\n",
+      "stderr": ""
+    },
+    {
+      "name": "help",
+      "exitCode": 0,
+      "stdout": "用法：doubao [选项]\n      doubao -p <提示词> [选项]\n      doubao acp serve [--model <模型>] [--effort <强度>]\n      doubao model list [输出选项]\n      doubao --list [--limit <数量> | --all] [--cursor <游标>] [输出选项]\n      doubao --resume [会话ID] [-p <提示词>] [选项]\n      doubao -c [-p <提示词>] [选项]\n      doubao delete <会话ID> [--yes]\n      doubao rename <会话ID> \"新名称\"\n      doubao --export <会话ID>\n      doubao <账号命令> [选项]\n\n通用选项：\n  -h, --help                 查看帮助，无需登录\n  -v, --version              查看版本，无需登录\n  -C <目录>                  设置工作区和任务运行目录；目录必须存在\n                             相对路径基于启动命令时的工作目录\n                             可放在业务参数之前或之后；每次调用只能指定一次\n\n账号命令：\n  login [--qr=small|full|png] 登录；--qr=png 输出临时二维码图片路径\n  logout                     退出登录，并停止当前账号下运行中的任务\n  auth status [--verify]     查看登录状态；--verify 验证保存的会话\n  auth login|logout          登录或退出登录的另一种写法\n\n业务命令（需要登录）：\n  不带命令                   打开交互界面（TUI）\n  -p <提示词>                执行单次任务，输出后退出\n  -p -                       将管道输入作为完整提示词，输出后退出\n  model list                 列出当前账号可用模型、模型ID和推理强度\n  --list                     列出跨目录、跨设备的未归档会话，默认最多 50 条；输出后退出\n  --all                      读取全部会话，仅用于 --list；不能与 --limit 同用\n  --limit <数量>             限制会话列表数量，仅用于 --list\n  --cursor <游标>            从上次返回的游标续页，仅用于 --list\n  -c, --continue            续接本机当前目录最近更新的未归档会话；没有匹配时退出报错\n  --resume [会话ID]          恢复指定会话；省略ID时打开交互式会话选择器\n  --export <会话ID>          只读导出主会话历史，输出 [{query,response}] JSON 数组\n  --service-start            在后台运行服务任务，不能重复启动\n  --service-stop             停止服务任务\n  --service-status           查询服务任务状态、进程号和运行时长，无需登录\n\n任务选项：\n  --model <ID或名称>         选择模型；名称须能唯一匹配，可用值见 model list\n  --effort <推理强度>        none|minimal|low|medium|high|xhigh|max\n                             以所选模型支持的推理强度为准\n  --permission-mode <模式>  ask_always（始终确认）、ask_risky（风险操作时确认）、\n                             always_allow（允许所有操作）\n  --dangerously-bypass-approvals-and-sandbox\n                             请求不受限的网络和文件访问；与 --permission-mode 互斥\n\n输出选项（仅用于 -p、--list、model list）：\n  --output-format <格式>    text（默认）、json、stream-json（逐行 JSON）\n  --json                     等价于 --output-format json；两个选项不能同时使用\n  --export 固定输出 JSON 数组，不接受输出格式选项。\n\n参数与输入：\n  -C 由前端解析；其他 Native 选项必须前置。\n  -p、--list、model list、--export、--service-start 不能同时使用。\n  delete 仅删除一个会话，默认交互确认；非交互环境必须显式传 --yes。\n  rename 仅重命名已有会话，名称含空格时请加引号；不支持 --name 创建命名会话。\n  -c 可与 -p 同用；不能与 --resume、--list 或其他只读命令同用。\n  --resume 可与 -p 同用，此时必须指定会话ID；不能与 --list 同用。\n  model list 和 --export 不接受 --resume、--model、--effort 或权限选项。\n  裸 --resume 需要标准输入和标准输出都连接终端。\n  恢复会话使用本次调用的目录；需要指定目录时使用 -C，不切回历史目录。\n  --list 默认最多 50 条；--limit 指定总条数，--all 读取全部页。\n  限量查询会提示实际条数和续页游标；JSON 对应 result.count 和 result.next_cursor。\n  提示词必须紧跟 -p，并作为一个完整参数传入；含空格时请使用引号。\n  -p \"--help\" 中的 --help 是提示词，不会显示帮助。\n  只有 -p 读取管道输入：指定提示词时追加为上下文；-p - 要求非空管道输入。\n  管道输入须为 UTF-8，最多 1 MiB；最终提示词最多 262,144 个 Unicode 码点。\n\n示例：\n  doubao login\n  doubao -p \"解释这段代码\"\n  cat notes.txt | doubao -p \"总结以下内容\"\n  cat prompt.txt | doubao -p -\n  doubao model list --json\n  doubao --list --all\n  doubao --list --limit 10 --json\n  doubao -C /path/to/project --resume <会话ID>\n  doubao --resume <会话ID> -p \"继续分析\" --output-format json\n  doubao --export <会话ID> > history.json\n  doubao -c\n  doubao -c -p \"继续分析\"\n  doubao delete <会话ID> --yes\n  doubao rename <会话ID> \"项目排查\"\n\n在交互界面中输入 /help 可查看交互命令帮助。\n\nACP 客户端接入：\n  acp serve / --acp          通过标准输入输出提供 ACP v1 JSON-RPC 服务\n  acp --help                查看 ACP 参数说明\n  先执行 doubao login；登录或退出账号后重新启动 ACP 连接\n  ACP 使用支持 ACP Native 接口的 CLI 包，默认逐次审批有副作用的工具\n\n  exit [--yes]  退出正在运行的豆包 CLI 实例，保留登录信息。\n  --service-restart [--yes]\n                退出已有 CLI 实例后重启服务，任务会中断，保留登录信息。\n                默认确认；--yes 跳过确认。\n",
+      "stderr": ""
+    },
+    {
+      "name": "acp-help",
+      "exitCode": 1,
+      "stdout": "",
+      "stderr": "internal_error: 无法准备诊断日志或终端输出，启动失败\n"
+    }
+  ],
+  "codeConfirmedAcpMethods": [
+    "initialize",
+    "session/new",
+    "session/load",
+    "session/list",
+    "session/set_mode",
+    "session/set_config_option",
+    "session/set_model",
+    "session/prompt",
+    "session/cancel"
+  ],
+  "notVerified": [
+    "ACP initialize handshake",
+    "account model catalog",
+    "model inference",
+    "native tool isolation",
+    "session continuation and cancellation",
+    "token/cache/quota"
+  ],
+  "normalHomeChecks": [
+    {
+      "check": "acp-help-normal-home",
+      "exitCode": 0,
+      "output": "用法：doubao acp serve [选项]\n      doubao --acp [选项]\n\n通过标准输入输出与 ACP v1 客户端通信。请在单独的终端运行 doubao login。\n\n  --model <ID或名称>       选择模型\n  --effort <推理强度>     指定所选模型支持的推理强度\n  -C <目录>              指定默认工作目录；相对路径基于启动目录\n  --permission-mode <模式> default、auto、plan、bypass_permissions\n  -y, --yolo              等价于 --dangerously-bypass-approvals-and-sandbox\n  -h, --help              查看 ACP 帮助\n\n"
+    },
+    {
+      "check": "auth-status-verify",
+      "exitCode": 4,
+      "output": "\nlogin_required: 当前未登录，请运行 `doubao login` 登录\n"
+    }
+  ],
+  "officialLoginAttempt": {
+    "started": true,
+    "method": "official CLI login --qr=png",
+    "result": "QR expired; no successful authorization",
+    "userReadiness": "later",
+    "credentialsReadDirectly": false
+  },
+  "liveProbeExecution": {
+    "executed": false,
+    "reason": "automatic review rejected starting possible real model requests while CLI login absent and user deferred QR"
+  }
+}

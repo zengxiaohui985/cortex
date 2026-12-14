@@ -1,0 +1,621 @@
+{
+  "kind": "synthetic-protocol-examples",
+  "note": "所有帧均为合成的解析器样例，省略非必要元数据。dir 表示发送方。cwd 需替换为测试临时目录。所有分支独立回放，不向真实 CLI 发送。",
+  "catalog": {
+    "type": "result",
+    "subtype": "success",
+    "is_error": false,
+    "result": {
+      "type": "model_list",
+      "models": [
+        {
+          "id": "5101",
+          "name": "DeepSeek V4.1 Flash",
+          "is_default": false,
+          "efforts": [
+            "medium",
+            "high"
+          ],
+          "default_effort": "medium"
+        },
+        {
+          "id": "12263429378",
+          "name": "GLM 5.4",
+          "is_default": false,
+          "efforts": []
+        }
+      ]
+    }
+  },
+  "acpSetup": [
+    {
+      "dir": "client",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+          "protocolVersion": 1,
+          "clientInfo": {
+            "name": "cortex-fixture",
+            "version": "0.0.0"
+          },
+          "clientCapabilities": {
+            "fs": {
+              "readTextFile": false,
+              "writeTextFile": false
+            },
+            "terminal": false
+          }
+        }
+      }
+    },
+    {
+      "dir": "cli",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+          "protocolVersion": 1,
+          "agentCapabilities": {
+            "loadSession": true
+          }
+        }
+      }
+    },
+    {
+      "dir": "client",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "session/new",
+        "params": {
+          "cwd": "/fixture/empty",
+          "mcpServers": []
+        }
+      }
+    },
+    {
+      "dir": "cli",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 2,
+        "result": {
+          "sessionId": "fixture-A",
+          "models": {
+            "availableModels": [
+              {
+                "modelId": "5101",
+                "name": "DeepSeek V4.1 Flash"
+              }
+            ],
+            "currentModelId": "5101"
+          },
+          "configOptions": [
+            {
+              "id": "model",
+              "currentValue": "5101"
+            },
+            {
+              "id": "effort",
+              "currentValue": "medium",
+              "options": [
+                {
+                  "value": "medium"
+                },
+                {
+                  "value": "high"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "dir": "client",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 3,
+        "method": "session/set_mode",
+        "params": {
+          "sessionId": "fixture-A",
+          "modeId": "plan"
+        }
+      }
+    },
+    {
+      "dir": "cli",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 3,
+        "result": {}
+      }
+    },
+    {
+      "dir": "client",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 4,
+        "method": "session/set_model",
+        "params": {
+          "sessionId": "fixture-A",
+          "modelId": "5101"
+        }
+      }
+    },
+    {
+      "dir": "cli",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 4,
+        "result": {}
+      }
+    },
+    {
+      "dir": "client",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 5,
+        "method": "session/set_config_option",
+        "params": {
+          "sessionId": "fixture-A",
+          "configId": "model",
+          "value": "5101"
+        }
+      }
+    },
+    {
+      "dir": "cli",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 5,
+        "result": {
+          "configOptions": [
+            {
+              "id": "model",
+              "currentValue": "5101"
+            },
+            {
+              "id": "effort",
+              "currentValue": "medium",
+              "options": [
+                {
+                  "value": "medium"
+                },
+                {
+                  "value": "high"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "dir": "client",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 8,
+        "method": "session/set_config_option",
+        "params": {
+          "sessionId": "fixture-A",
+          "configId": "effort",
+          "value": "high"
+        }
+      }
+    },
+    {
+      "dir": "cli",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 8,
+        "result": {
+          "configOptions": [
+            {
+              "id": "model",
+              "currentValue": "5101"
+            },
+            {
+              "id": "effort",
+              "currentValue": "high",
+              "options": [
+                {
+                  "value": "medium"
+                },
+                {
+                  "value": "high"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "acpCases": [
+    {
+      "name": "text",
+      "steps": [
+        {
+          "dir": "client",
+          "frame": {
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "session/prompt",
+            "params": {
+              "sessionId": "fixture-A",
+              "prompt": [
+                {
+                  "type": "text",
+                  "text": "请仅回复：你好"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "dir": "client",
+          "frame": {
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+              "sessionId": "fixture-A",
+              "update": {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {
+                  "type": "text",
+                  "text": "你"
+                }
+              }
+            }
+          }
+        },
+        {
+          "dir": "client",
+          "frame": {
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+              "sessionId": "fixture-A",
+              "update": {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {
+                  "type": "text",
+                  "text": "好"
+                }
+              }
+            }
+          }
+        },
+        {
+          "dir": "cli",
+          "frame": {
+            "jsonrpc": "2.0",
+            "id": 6,
+            "result": {
+              "stopReason": "end_turn"
+            }
+          }
+        }
+      ],
+      "expect": {
+        "content": "你好",
+        "usage": null,
+        "terminal": "end_turn"
+      }
+    },
+    {
+      "name": "cancel",
+      "steps": [
+        {
+          "dir": "client",
+          "frame": {
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "session/prompt",
+            "params": {
+              "sessionId": "fixture-A",
+              "prompt": [
+                {
+                  "type": "text",
+                  "text": "请仅回复：你好"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "dir": "client",
+          "frame": {
+            "jsonrpc": "2.0",
+            "method": "session/cancel",
+            "params": {
+              "sessionId": "fixture-A"
+            }
+          }
+        },
+        {
+          "dir": "cli",
+          "frame": {
+            "jsonrpc": "2.0",
+            "id": 6,
+            "result": {
+              "stopReason": "cancelled"
+            }
+          }
+        }
+      ],
+      "expect": {
+        "terminal": "cancelled",
+        "reuse": false,
+        "retry": false
+      }
+    },
+    {
+      "name": "permission",
+      "steps": [
+        {
+          "dir": "client",
+          "frame": {
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "session/prompt",
+            "params": {
+              "sessionId": "fixture-A",
+              "prompt": [
+                {
+                  "type": "text",
+                  "text": "请仅回复：你好"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "dir": "cli",
+          "frame": {
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "session/request_permission",
+            "params": {
+              "sessionId": "fixture-A",
+              "options": [
+                {
+                  "kind": "allow_once",
+                  "optionId": "accept"
+                },
+                {
+                  "kind": "reject_once",
+                  "optionId": "deny"
+                }
+              ],
+              "toolCall": {
+                "toolCallId": "fixture-T",
+                "title": "write"
+              }
+            }
+          }
+        },
+        {
+          "dir": "client",
+          "frame": {
+            "jsonrpc": "2.0",
+            "id": 7,
+            "result": {
+              "outcome": {
+                "outcome": "selected",
+                "optionId": "deny"
+              }
+            }
+          }
+        },
+        {
+          "dir": "client",
+          "frame": {
+            "jsonrpc": "2.0",
+            "method": "session/cancel",
+            "params": {
+              "sessionId": "fixture-A"
+            }
+          }
+        },
+        {
+          "dir": "cli",
+          "frame": {
+            "jsonrpc": "2.0",
+            "id": 6,
+            "result": {
+              "stopReason": "cancelled"
+            }
+          }
+        }
+      ],
+      "expect": {
+        "reject": true,
+        "reuse": false,
+        "retry": false
+      }
+    },
+    {
+      "name": "bad-image-reply",
+      "note": "模拟对不支持的输入返回错误。线上应在提交前拦截图片。",
+      "steps": [
+        {
+          "dir": "client",
+          "frame": {
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "session/prompt",
+            "params": {
+              "sessionId": "fixture-A",
+              "prompt": [
+                {
+                  "type": "image",
+                  "mimeType": "image/png",
+                  "data": "AA=="
+                }
+              ]
+            }
+          }
+        },
+        {
+          "dir": "cli",
+          "frame": {
+            "jsonrpc": "2.0",
+            "id": 6,
+            "error": {
+              "code": -32602,
+              "message": "Invalid params: Unsupported prompt content: image"
+            }
+          }
+        }
+      ],
+      "expect": {
+        "retry": false,
+        "errorCode": -32602
+      }
+    },
+    {
+      "name": "cross-session",
+      "steps": [
+        {
+          "dir": "client",
+          "frame": {
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "session/prompt",
+            "params": {
+              "sessionId": "fixture-A",
+              "prompt": [
+                {
+                  "type": "text",
+                  "text": "请仅回复：你好"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "dir": "client",
+          "frame": {
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+              "sessionId": "fixture-B",
+              "update": {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {
+                  "type": "text",
+                  "text": "不应泄漏"
+                }
+              }
+            }
+          }
+        },
+        {
+          "dir": "client",
+          "frame": {
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+              "sessionId": "fixture-A",
+              "update": {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {
+                  "type": "text",
+                  "text": "你好"
+                }
+              }
+            }
+          }
+        },
+        {
+          "dir": "cli",
+          "frame": {
+            "jsonrpc": "2.0",
+            "id": 6,
+            "result": {
+              "stopReason": "end_turn"
+            }
+          }
+        }
+      ],
+      "expect": {
+        "content": "你好",
+        "crossTalk": false
+      }
+    }
+  ],
+  "batch": {
+    "frames": [
+      {
+        "type": "system"
+      },
+      {
+        "type": "stream_event",
+        "event": {
+          "type": "content_block_delta",
+          "delta": {
+            "type": "text_delta",
+            "text": "你好"
+          }
+        }
+      },
+      {
+        "type": "assistant",
+        "message": {
+          "content": [
+            {
+              "type": "text",
+              "text": "你好"
+            }
+          ]
+        }
+      },
+      {
+        "type": "result",
+        "is_error": false,
+        "subtype": "success",
+        "result": {
+          "type": "text",
+          "content": "你好"
+        }
+      }
+    ],
+    "expect": {
+      "content": "你好",
+      "exitCode": 0,
+      "usage": null
+    }
+  },
+  "negative": {
+    "login": {
+      "exitCode": 4,
+      "stderr": "login_required"
+    },
+    "batchError": {
+      "exitCode": 0,
+      "frame": {
+        "type": "result",
+        "subtype": "error",
+        "is_error": true
+      }
+    },
+    "wrongModelReply": {
+      "dir": "cli",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": 5,
+        "result": {
+          "configOptions": [
+            {
+              "id": "model",
+              "currentValue": "9"
+            }
+          ]
+        }
+      }
+    }
+  }
+}

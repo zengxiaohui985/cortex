@@ -24,7 +24,7 @@ function run(argv) {
  const started=Number(app.launchDate.timeIntervalSince1970)*1000
  if(!(started>=before) || ObjC.unwrap(app.bundleURL.path)!==argv[0])return 'desktop_running'
  $.NSFileHandle.fileHandleWithStandardOutput.writeData($('desktop_started\n').dataUsingEncoding($.NSUTF8StringEncoding))
- delay(120)
+ delay(60)
  if(!app.terminated)app.terminate
 }`;
 const windows = String.raw`
@@ -35,7 +35,7 @@ $app=Start-Process -FilePath $env:CORTEX_APP_PATH -WindowStyle Minimized -PassTh
 if($app.HasExited -or $app.Path -ne $env:CORTEX_APP_PATH){throw 'launch'}
 [Console]::WriteLine('desktop_started')
 [Console]::Out.Flush()
-if(!$app.WaitForExit(120000)){
+if(!$app.WaitForExit(60000)){
  $app.Refresh()
  if(!$app.HasExited){[void]$app.CloseMainWindow()}
 }
@@ -103,11 +103,27 @@ function runDesktop(path: string, action: string): Promise<Outcome> {
     child.once("close", finish);
   });
 }
+let launching: Promise<Outcome> | undefined;
 const native = {
   path: () =>
     locateClients().find((x) => x.id === "phanthy-client" && x.found)?.path,
-  run: runDesktop,
+  run(path: string, action: string) {
+    if (action !== "claim") return runDesktop(path, action);
+    return (launching ??= runDesktop(path, action).finally(() => {
+      launching = undefined;
+    }));
+  },
 };
+export async function ensurePhanthyDesktop() {
+  const path = native.path();
+  if (
+    !path ||
+    !isAbsolute(path) ||
+    !/^PhanthyWork\.(app|exe)$/i.test(basename(path))
+  )
+    throw Error("desktop_missing");
+  return native.run(path, "claim");
+}
 export async function phanthyCheckin(
   action: string,
   ctx: CheckinContext,

@@ -1,347 +1,27 @@
-import { GenerationDeadline, generationTimeouts } from "./deadline.ts";
-import { modelLimits } from "../core/model-limits.ts";
-import { antigravityTokenUsage } from "../core/usage.ts";
+import { GenerationDeadline } from "./deadline.ts";
 import { prepareImages, prepareMedia } from "./images.ts";
-import { AntigravitySummaries } from "./reasoning.ts";
-import { randomUUID } from "node:crypto";
 import { hashValue, messageHash } from "../core/session-cache.ts";
-import { setTimeout as delay } from "node:timers/promises";
-import { connect } from "node:http2";
 import { BackendError } from "./error.ts";
 import {
-  listProcessListeningPorts,
-  listUserProcesses,
-  readProcessEnvironment,
-  supportsProcessDiscovery,
-  type OsProcessInfo,
-} from "./os-process.ts";
-import { parseDarwinLsofPorts } from "./darwin-process.ts";
+  AgyAcpSession,
+  listAgyCliModels,
+  type AgyModelEntry,
+  type AgyPromptBlock,
+  type AgySpawnFn,
+} from "./antigravity-acp.ts";
+
 export { BackendError } from "./error.ts";
-export type Endpoint = { pid: number; port: number; csrf: string };
-import { resourceLimits } from "../core/resource-limits.ts";
-export const rpcResponseLimit = (_method: string) =>
-  resourceLimits.upstreamBytes;
-// Never return raw process arguments or upstream bodies in diagnostics.
-export function parseCandidates(output: string) {
-  return output.split("\n").flatMap((line) => {
-    const match = line.match(/^\s*(\d+)\s+(.*)$/);
-    if (
-      !match ||
-      !match[2].includes(
-        "/Applications/Antigravity.app/Contents/Resources/bin/language_server",
-      )
-    )
-      return [];
-    const token = match[2].match(
-      /(?:^|\s)--csrf_token(?:=|\s+)([a-zA-Z0-9-]+)/,
-    )?.[1];
-    return [
-      {
-        pid: Number(match[1]),
-        csrf: token,
-        stdinAuth: match[2].includes("--read_host_bridge_token_from_stdin"),
-      },
-    ];
-  });
-}
-export function parseAntigravityProcesses(
-  processes: OsProcessInfo[],
-  platform: NodeJS.Platform = process.platform,
-) {
-  return processes.flatMap((proc) => {
-    const cmd = proc.commandLine || "";
-    const exe = proc.executablePath || proc.name || "";
-    if (platform === "darwin") {
-      if (
-        !cmd.includes(
-          "/Applications/Antigravity.app/Contents/Resources/bin/language_server",
-        )
-      )
-        return [];
-    } else {
-      const haystack = `${exe} ${cmd}`.toLowerCase();
-      if (!haystack.includes("language_server")) return [];
-    }
-    const token = cmd.match(
-      /(?:^|\s)--csrf_token(?:=|\s+)"?([a-zA-Z0-9_-]+)"?/,
-    )?.[1];
-    return [
-      {
-        pid: proc.pid,
-        csrf: token,
-        stdinAuth: cmd.includes("--read_host_bridge_token_from_stdin"),
-      },
-    ];
-  });
-}
-export function parseWin32Candidates(processes: OsProcessInfo[]) {
-  return parseAntigravityProcesses(processes, "win32");
-}
-export function extractLocalCsrf(environment: string): string | undefined {
-  return environment.match(
-    /(?:^|\s)ANTIGRAVITY_SERVER_CSRF_TOKEN=([A-Za-z0-9_-]{8,256})(?=\s|$)/,
-  )?.[1];
-}
-export function parsePorts(output: string): number[] {
-  return parseDarwinLsofPorts(output);
-}
-export async function rpc(
-  endpoint: Endpoint,
-  method: string,
-  body: object,
-  signal?: AbortSignal,
-  timeoutMs = 5000,
-  onResponseStats?: (stats: Record<string, number>) => void,
-  clearCacheOnError = true,
-): Promise<any> {
-  if (
-    ![
-      "GetAvailableCascadePlugins",
-      "GetModelResponse",
-      "GetUserStatus",
-      "RetrieveUserQuotaSummary",
-      "StartCascade",
-      "SendUserCascadeMessage",
-      "GetCascadeTrajectory",
-      "DeleteCascadeTrajectory",
-    ].includes(method)
-  )
-    throw new BackendError("rpc_method_denied", "RPC method is not allowed");
-  signal?.throwIfAborted();
-  return new Promise((resolve, reject) => {
-    // Desktop uses a local self-signed TLS endpoint. Host is fixed to loopback.
-    const client = connect(`https://127.0.0.1:${endpoint.port}`, {
-      rejectUnauthorized: false,
-    });
-    let done = false,
-      size = 0;
-    const limit = rpcResponseLimit(method);
-    let request: ReturnType<typeof client.request> | undefined;
-    const finish = (error?: Error, result?: unknown) => {
-      if (done) return;
-      done = true;
-      clearTimeout(timer);
-      signal?.removeEventListener("abort", abort);
-      request?.close();
-      client.destroy();
-      onResponseStats?.({
-        upstream_response_bytes: size,
-        upstream_response_limit: limit,
-      });
-      if (error) {
-        if (clearCacheOnError) clearAntigravityCache();
-        reject(error);
-      } else resolve(result);
-    };
-    const abort = () =>
-      finish(new BackendError("cancelled", "Request cancelled"));
-    const timer = setTimeout(
-      () =>
-        finish(
-          new BackendError(
-            "upstream_timeout",
-            "Local RPC timed out; not retried",
-            "local_rpc_timeout",
-          ),
-        ),
-      timeoutMs,
-    );
-    signal?.addEventListener("abort", abort, { once: true });
-    client.once("error", () =>
-      finish(
-        new BackendError(
-          "local_rpc_unavailable",
-          "Local RPC connection failed",
-        ),
-      ),
-    );
-    try {
-      request = client.request({
-        ":method": "POST",
-        ":path": `/exa.language_server_pb.LanguageServerService/${method}`,
-        "content-type": "application/json",
-        "connect-protocol-version": "1",
-        "x-codeium-csrf-token": endpoint.csrf,
-      });
-      let status = 0;
-      const chunks: Buffer[] = [];
-      request.on("response", (h) => {
-        status = Number(h[":status"]);
-      });
-      request.on("data", (chunk) => {
-        size += chunk.length;
-        if (done) return;
-        if (size > limit) {
-          finish(
-            new BackendError(
-              "upstream_too_large",
-              "Local RPC response exceeds its bounded method limit",
-              method === "GetCascadeTrajectory"
-                ? "trajectory_response_limit"
-                : "rpc_response_limit",
-              {
-                diagnostics: {
-                  upstream_response_bytes: size,
-                  upstream_response_limit: limit,
-                },
-              },
-            ),
-          );
-          return;
-        }
-        chunks.push(Buffer.from(chunk));
-      });
-      request.once("error", () =>
-        finish(
-          new BackendError(
-            "local_rpc_failed",
-            "Local RPC stream failed; not retried",
-          ),
-        ),
-      );
-      request.once("end", () => {
-        if (status !== 200)
-          return finish(
-            new BackendError(
-              "upstream_rejected",
-              `Local RPC returned HTTP ${status}`,
-            ),
-          );
-        try {
-          const value = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-          if (value.error)
-            return finish(
-              new BackendError(
-                "upstream_rejected",
-                "Local RPC reported an error",
-              ),
-            );
-          finish(undefined, value);
-        } catch {
-          finish(
-            new BackendError(
-              "invalid_upstream_response",
-              "Local RPC returned invalid JSON",
-            ),
-          );
-        }
-      });
-      request.end(JSON.stringify(body));
-    } catch {
-      finish(
-        new BackendError(
-          "local_rpc_failed",
-          "Unable to create local RPC request",
-        ),
-      );
-    }
-  });
-}
-async function discoverAntigravityFresh(
-  selectedPid?: number,
-): Promise<Endpoint> {
-  if (!supportsProcessDiscovery())
-    throw new BackendError(
-      "unsupported_platform",
-      "Antigravity discovery currently supports macOS and Windows",
-    );
-  const procs = await listUserProcesses({
-    win32NameLike: "%language_server%",
-  });
-  let candidates = parseAntigravityProcesses(procs);
-  if (selectedPid !== undefined)
-    candidates = candidates.filter((x) => x.pid === selectedPid);
-  if (!candidates.length)
-    throw new BackendError(
-      "client_not_found",
-      "No matching Antigravity language service found",
-    );
-  if (candidates.length !== 1)
-    throw new BackendError(
-      "ambiguous_client",
-      "Multiple Antigravity services found; select a PID explicitly",
-    );
-  const candidate = candidates[0];
-  if (!candidate.csrf) {
-    // Explicitly authorized by this device's owner. Only extract the service-local
-    // CSRF variable; never log the process environment or persist the token.
-    try {
-      const environment = await readProcessEnvironment(candidate.pid);
-      if (environment) candidate.csrf = extractLocalCsrf(environment);
-    } catch {
-      throw new BackendError(
-        "local_auth_unavailable",
-        "Cannot access authorized local service credential",
-      );
-    }
-  }
-  if (!candidate.csrf)
-    throw new BackendError(
-      "local_auth_unavailable",
-      "Local service CSRF is unavailable",
-    );
-  const portList = await listProcessListeningPorts(candidate.pid);
-  // Read-only probes may run together. Slow auxiliary listeners must not delay
-  // checking the model RPC listener or wipe caches; inference itself is never retried here.
-  const probeController = new AbortController();
-  const healthy: Endpoint[] = [];
-  let graceTimer: ReturnType<typeof setTimeout> | undefined;
-  await Promise.allSettled(
-    portList.map(async (port) => {
-      const endpoint: Endpoint = {
-        pid: candidate.pid,
-        csrf: candidate.csrf!,
-        port,
-      };
-      await rpc(
-        endpoint,
-        "GetAvailableCascadePlugins",
-        {},
-        probeController.signal,
-        8000,
-        undefined,
-        false,
-      );
-      healthy.push(endpoint);
-      if (!graceTimer && portList.length > 1) {
-        graceTimer = setTimeout(() => probeController.abort(), 250);
-        graceTimer.unref?.();
-      }
-    }),
-  );
-  if (graceTimer) clearTimeout(graceTimer);
-  if (healthy.length !== 1)
-    throw new BackendError(
-      healthy.length ? "ambiguous_endpoint" : "local_rpc_unavailable",
-      healthy.length
-        ? "Multiple RPC endpoints found; cannot choose implicitly"
-        : "No verified Antigravity local RPC endpoint",
-    );
-  return healthy[0];
-}
-let discoveryCache: { endpoint: Endpoint; expires: number } | undefined;
-let discoveryPending: Promise<Endpoint> | undefined;
-export function clearAntigravityCache() {
-  discoveryCache = undefined;
-  modelCache = undefined;
-}
-export async function discoverAntigravity(
-  selectedPid?: number,
-): Promise<Endpoint> {
-  if (selectedPid !== undefined) return discoverAntigravityFresh(selectedPid);
-  if (discoveryCache && discoveryCache.expires > Date.now())
-    return discoveryCache.endpoint;
-  if (discoveryPending) return discoveryPending;
-  discoveryPending = discoverAntigravityFresh().then((endpoint) => {
-    discoveryCache = { endpoint, expires: Date.now() + 300_000 };
-    return endpoint;
-  });
-  try {
-    return await discoveryPending;
-  } finally {
-    discoveryPending = undefined;
-  }
-}
+export {
+  locateAgyBinary,
+  verifyAgyBinary,
+  readAntigravityCliQuota,
+  parseAgyModelsOutput,
+  parseAgyUsageOutput,
+  normalizeAgyUsage,
+  AgyAcpSession,
+  AGY_DENY_RULES,
+} from "./antigravity-acp.ts";
+
 export function formatTextMessages(messages: any[]): string {
   if (!Array.isArray(messages) || !messages.length)
     throw new BackendError(
@@ -366,6 +46,7 @@ export function formatTextMessages(messages: any[]): string {
     })
     .join("\n");
 }
+
 export function formatModelPrompt(
   messages: any[],
   referenceNote = "",
@@ -405,130 +86,48 @@ export function formatModelPrompt(
     protocol.instruction
   );
 }
-let modelCache:
-  | { pid: number; port: number; csrf: string; expires: number; models: any[] }
-  | undefined;
-export async function antigravityModels(endpoint?: Endpoint, refresh = false) {
-  const ep = endpoint ?? (await discoverAntigravity());
-  if (
-    !refresh &&
-    modelCache &&
-    modelCache.pid === ep.pid &&
-    modelCache.port === ep.port &&
-    modelCache.csrf === ep.csrf &&
-    modelCache.expires > Date.now()
-  )
+
+let modelCache: { expires: number; models: AgyModelEntry[] } | undefined;
+let modelPending: Promise<AgyModelEntry[]> | undefined;
+
+export function clearAntigravityCache() {
+  modelCache = undefined;
+}
+
+export async function antigravityModels(
+  _unused?: unknown,
+  refresh = false,
+): Promise<AgyModelEntry[]> {
+  if (!refresh && modelCache && modelCache.expires > Date.now()) {
     return modelCache.models;
-  const status = await rpc(ep, "GetUserStatus", {});
-  const models = status.userStatus?.cascadeModelConfigData?.clientModelConfigs;
-  if (!Array.isArray(models))
-    throw new BackendError(
-      "invalid_upstream_response",
-      "Client did not return a model catalog",
-    );
-  const available = models
-    .filter((m: any) => m.modelId && m.modelOrAlias?.model)
-    .map((m: any) => ({
-      id: m.modelId,
-      name: m.label ?? m.modelId,
-      rpcModel: m.modelOrAlias.model,
-      inputModalities: m.supportsImages ? ["text", "image"] : ["text"],
-      source: "client_catalog",
-      verification: "declared",
-    }));
-  modelCache = {
-    pid: ep.pid,
-    port: ep.port,
-    csrf: ep.csrf,
-    expires: Date.now() + 120_000,
-    models: available,
-  };
-  return available;
+  }
+  if (!refresh && modelPending) {
+    return modelPending;
+  }
+  const job = listAgyCliModels().then((models) => {
+    modelCache = { expires: Date.now() + 120_000, models };
+    return models;
+  });
+  modelPending = job;
+  try {
+    return await job;
+  } finally {
+    if (modelPending === job) modelPending = undefined;
+  }
 }
-// Explicit per-request denies take precedence over desktop global grants.
-// Keep native tools disabled even when a multimodal turn ignores agenticMode.
-export function imageCascadeConfig(rpcModel: string, inputWindow?: number) {
-  const deny = [
-    "command(*)",
-    "unsandboxed(*)",
-    "read_file(*)",
-    "write_file(*)",
-    "read_url(*)",
-    "execute_url(*)",
-    "download_url(*)",
-    "mcp(*)",
-  ];
-  const disabled = Object.fromEntries(
-    [
-      "code",
-      "grep",
-      "find",
-      "runCommand",
-      "knowledgeBaseSearch",
-      "viewFile",
-      "suggestedResponse",
-      "searchWeb",
-      "mcp",
-      "listDir",
-      "viewCodeItem",
-      "commandStatus",
-      "codeSearch",
-      "internalSearch",
-      "generateImage",
-      "writeToFile",
-      "readUrlContent",
-      "mquery",
-      "memory",
-      "trajectorySearch",
-    ].map((name) => [name, { forceDisable: true }]),
-  );
-  return {
-    // The local client otherwise truncates a serialized user-input step long
-    // before its 512K model window is full. These installed-proto fields are
-    // per request; never silently trim conversation history to fit the default.
-    ...(Number.isSafeInteger(inputWindow) && inputWindow! > 0
-      ? {
-          trajectoryConversionConfig: {
-            maxTokensPerUserInputStep: inputWindow!,
-            maxTokensPerStep: inputWindow!,
-            errorOnTruncationWithoutCheckpoint: true,
-            raiseStepConversionError: true,
-          },
-        }
-      : {}),
-    plannerConfig: {
-      conversational: { agenticMode: false },
-      requestedModel: { model: rpcModel },
-      toolConfig: {
-        ...disabled,
-        forceDisableToolCalling: true,
-        autoInteractionBehavior: "AUTO_INTERACTION_BEHAVIOR_DENY_ALL",
-        autoAllowAllInteractions: false,
-        permissionConfig: {
-          permissionsV2: true,
-          effectivePermissionPreset: "AGENT_PERMISSION_PRESET_REQUEST_REVIEW",
-          effectiveGrants: { allow: [], ask: [], deny },
-          defaultGrants: { allow: [], ask: [], deny },
-        },
-      },
-    },
-  };
-}
-type CachedCascade = {
+
+type CachedSession = {
   sessionKey?: string;
-  cascadeId: string;
-  endpointKey: string;
-  rpcModel: string;
-  includeReasoning: boolean;
+  session: AgyAcpSession;
+  modelId: string;
   prefixHash: string;
   coreHashes: string[];
   imageHashes: string[];
   mediaHashes: string[];
-  stepCount: number;
-  metadata: Record<string, any>;
-  endpoint: Endpoint;
+  lastUsedAt: number;
   timer?: NodeJS.Timeout;
 };
+
 const hashImage = (img: any) =>
   hashValue([
     img?.dataUrl ?? img?.base64 ?? "",
@@ -539,527 +138,436 @@ const hashMedia = (item: any) =>
   hashValue([item?.mimeType ?? "", item?.base64 ?? ""]);
 const hashMessage = messageHash;
 const hashText = (text: string) => hashValue(text);
+
+function parseMaxProcesses(): number {
+  const raw = Number(process.env.CORTEX_ANTIGRAVITY_MAX_PROCS);
+  return Number.isSafeInteger(raw) && raw > 0 ? Math.min(raw, 64) : 16;
+}
+
 export class AntigravityAdapter {
   readonly id = "antigravity-client";
-  readonly supportsReasoningSummary = true;
+  readonly supportsReasoningSummary = false;
   readonly supportsImages = true;
   private io: {
-    discover: typeof discoverAntigravity;
-    models: typeof antigravityModels;
-    rpc: typeof rpc;
+    models: (refresh?: boolean) => Promise<AgyModelEntry[]>;
+    openSession: (options: {
+      modelId?: string;
+      signal?: AbortSignal;
+      spawnFn?: AgySpawnFn;
+    }) => Promise<AgyAcpSession>;
     now: () => number;
-    sleep: (ms: number, signal: AbortSignal) => Promise<void>;
   };
-  private reuseCascades: boolean;
-  private cascadeIdleTtlMs: number;
-  private maxCachedCascades: number;
-  private cascadeCache: CachedCascade[] = [];
+  private reuseSessions: boolean;
+  private sessionIdleTtlMs: number;
+  private maxCachedSessions: number;
+  private maxActiveProcesses: number;
+  private activeProcessCount = 0;
+  private sessionCache: CachedSession[] = [];
+
   constructor(
     io: Partial<{
-      discover: typeof discoverAntigravity;
-      models: typeof antigravityModels;
-      rpc: typeof rpc;
+      models: (refresh?: boolean) => Promise<AgyModelEntry[]>;
+      openSession: (options: {
+        modelId?: string;
+        signal?: AbortSignal;
+        spawnFn?: AgySpawnFn;
+      }) => Promise<AgyAcpSession>;
       now: () => number;
-      sleep: (ms: number, signal: AbortSignal) => Promise<void>;
-      reuseCascades: boolean;
-      cascadeIdleTtlMs: number;
-      maxCachedCascades: number;
     }> = {},
+    options: {
+      reuseSessions?: boolean;
+      reuseCascades?: boolean;
+      sessionIdleTtlMs?: number;
+      cascadeIdleTtlMs?: number;
+      maxCachedSessions?: number;
+      maxCachedCascades?: number;
+      maxActiveProcesses?: number;
+    } = {},
   ) {
-    this.reuseCascades = io.reuseCascades ?? false;
-    this.cascadeIdleTtlMs = io.cascadeIdleTtlMs ?? 0;
-    this.maxCachedCascades = io.maxCachedCascades ?? 64;
     this.io = {
-      discover: discoverAntigravity,
-      models: antigravityModels,
-      rpc,
-      now: () => performance.now(),
-      sleep: async (ms, signal) => {
-        await delay(ms, undefined, { signal });
-      },
+      models: (refresh = false) => antigravityModels(undefined, refresh),
+      openSession: (opts) => AgyAcpSession.open(opts),
+      now: Date.now,
       ...io,
     };
-  }
-  private deleteCascadeQuiet(endpoint: Endpoint, cascadeId: string) {
-    return this.io
-      .rpc(endpoint, "DeleteCascadeTrajectory", { cascadeId }, undefined, 3000)
-      .catch(() => {});
-  }
-  private isPrefixMatch(
-    entry: CachedCascade,
-    endpointKey: string,
-    rpcModel: string,
-    includeReasoning: boolean,
-    prefixHash: string,
-    coreHashes: string[],
-    imageHashes: string[],
-    mediaHashes: string[],
-  ) {
-    return (
-      entry.endpointKey === endpointKey &&
-      entry.rpcModel === rpcModel &&
-      entry.includeReasoning === includeReasoning &&
-      entry.prefixHash === prefixHash &&
-      entry.coreHashes.length > 0 &&
-      coreHashes.length > entry.coreHashes.length &&
-      entry.coreHashes.every((h, idx) => h === coreHashes[idx]) &&
-      imageHashes.length >= entry.imageHashes.length &&
-      entry.imageHashes.every((h, idx) => h === imageHashes[idx]) &&
-      mediaHashes.length >= entry.mediaHashes.length &&
-      entry.mediaHashes.every((h, idx) => h === mediaHashes[idx])
+    this.reuseSessions =
+      options.reuseSessions ?? options.reuseCascades ?? true;
+    this.sessionIdleTtlMs = Math.max(
+      0,
+      options.sessionIdleTtlMs ?? options.cascadeIdleTtlMs ?? 600_000,
+    );
+    this.maxCachedSessions = Math.max(
+      1,
+      options.maxCachedSessions ?? options.maxCachedCascades ?? 16,
+    );
+    this.maxActiveProcesses = Math.max(
+      1,
+      options.maxActiveProcesses ?? parseMaxProcesses(),
     );
   }
-  private checkoutCascade(
+
+  private async closeQuiet(session: AgyAcpSession) {
+    try {
+      await session.close();
+    } catch {
+      // Best-effort cleanup.
+    }
+  }
+
+  private clearCachedEntry(entry: CachedSession) {
+    if (entry.timer) clearTimeout(entry.timer);
+    entry.timer = undefined;
+  }
+
+  private removeCachedEntry(entry: CachedSession) {
+    this.clearCachedEntry(entry);
+    const idx = this.sessionCache.indexOf(entry);
+    if (idx >= 0) this.sessionCache.splice(idx, 1);
+  }
+
+  private evictOldestIdle(): CachedSession | undefined {
+    if (!this.sessionCache.length) return undefined;
+    let oldestIdx = 0;
+    for (let i = 1; i < this.sessionCache.length; i++) {
+      if (
+        this.sessionCache[i].lastUsedAt <
+        this.sessionCache[oldestIdx].lastUsedAt
+      ) {
+        oldestIdx = i;
+      }
+    }
+    const [evicted] = this.sessionCache.splice(oldestIdx, 1);
+    this.clearCachedEntry(evicted);
+    return evicted;
+  }
+
+  private checkoutSession(
     sessionKey: string | undefined,
     canReuse: boolean,
-    endpointKey: string,
-    rpcModel: string,
-    includeReasoning: boolean,
+    modelId: string,
     prefixHash: string,
     coreHashes: string[],
     imageHashes: string[],
     mediaHashes: string[],
-  ): CachedCascade | undefined {
-    if (sessionKey) {
-      const idx = this.cascadeCache.findIndex(
-        (e) => e.sessionKey === sessionKey,
-      );
-      if (idx !== -1) {
-        const [entry] = this.cascadeCache.splice(idx, 1);
-        if (entry.timer) clearTimeout(entry.timer);
-        if (
-          canReuse &&
-          this.isPrefixMatch(
-            entry,
-            endpointKey,
-            rpcModel,
-            includeReasoning,
-            prefixHash,
-            coreHashes,
-            imageHashes,
-            mediaHashes,
-          )
-        )
-          return entry;
-        // Session history diverged, compacted, or switched model: immediately
-        // clean up the replaced trajectory so 1 session never leaks orphans.
-        void this.deleteCascadeQuiet(entry.endpoint, entry.cascadeId);
-        return undefined;
+  ): CachedSession | undefined {
+    // Prune dead sessions first
+    for (let i = this.sessionCache.length - 1; i >= 0; i--) {
+      if (!this.sessionCache[i].session.isAlive) {
+        const [dead] = this.sessionCache.splice(i, 1);
+        this.clearCachedEntry(dead);
+        void this.closeQuiet(dead.session);
       }
     }
+
+    if (sessionKey) {
+      const idx = this.sessionCache.findIndex(
+        (c) => c.sessionKey === sessionKey,
+      );
+      if (idx < 0) return undefined;
+      const entry = this.sessionCache[idx];
+      const matches =
+        canReuse &&
+        entry.modelId === modelId &&
+        entry.prefixHash === prefixHash &&
+        entry.coreHashes.length > 0 &&
+        coreHashes.length > entry.coreHashes.length &&
+        entry.coreHashes.every((h, i) => h === coreHashes[i]) &&
+        imageHashes.length >= entry.imageHashes.length &&
+        entry.imageHashes.every((h, i) => h === imageHashes[i]) &&
+        mediaHashes.length >= entry.mediaHashes.length &&
+        entry.mediaHashes.every((h, i) => h === mediaHashes[i]);
+      if (matches) {
+        this.sessionCache.splice(idx, 1);
+        this.clearCachedEntry(entry);
+        return entry;
+      }
+      return undefined;
+    }
+
     if (!canReuse) return undefined;
     let bestIdx = -1;
-    let bestLen = 0;
-    for (let i = 0; i < this.cascadeCache.length; i++) {
-      const entry = this.cascadeCache[i];
-      if (entry.sessionKey && sessionKey && entry.sessionKey !== sessionKey)
-        continue;
+    for (let i = 0; i < this.sessionCache.length; i++) {
+      const entry = this.sessionCache[i];
       if (
-        entry.coreHashes.length > bestLen &&
-        this.isPrefixMatch(
-          entry,
-          endpointKey,
-          rpcModel,
-          includeReasoning,
-          prefixHash,
-          coreHashes,
-          imageHashes,
-          mediaHashes,
-        )
+        !entry.sessionKey &&
+        entry.modelId === modelId &&
+        entry.prefixHash === prefixHash &&
+        entry.coreHashes.length > 0 &&
+        coreHashes.length > entry.coreHashes.length &&
+        entry.coreHashes.every((h, j) => h === coreHashes[j]) &&
+        imageHashes.length >= entry.imageHashes.length &&
+        entry.imageHashes.every((h, j) => h === imageHashes[j]) &&
+        mediaHashes.length >= entry.mediaHashes.length &&
+        entry.mediaHashes.every((h, j) => h === mediaHashes[j]) &&
+        (bestIdx < 0 ||
+          entry.coreHashes.length >
+            this.sessionCache[bestIdx].coreHashes.length)
       ) {
         bestIdx = i;
-        bestLen = entry.coreHashes.length;
       }
     }
-    if (bestIdx === -1) return undefined;
-    const [entry] = this.cascadeCache.splice(bestIdx, 1);
-    if (entry.timer) clearTimeout(entry.timer);
+    if (bestIdx < 0) return undefined;
+    const [entry] = this.sessionCache.splice(bestIdx, 1);
+    this.clearCachedEntry(entry);
     return entry;
   }
-  private parkCascade(entry: Omit<CachedCascade, "timer">) {
+
+  private parkSession(entry: CachedSession) {
+    if (!entry.session.isAlive) {
+      void this.closeQuiet(entry.session);
+      return;
+    }
     if (entry.sessionKey) {
-      const existingIdx = this.cascadeCache.findIndex(
-        (e) => e.sessionKey === entry.sessionKey,
-      );
-      if (existingIdx !== -1) {
-        const [old] = this.cascadeCache.splice(existingIdx, 1);
-        if (old.timer) clearTimeout(old.timer);
-        if (old.cascadeId !== entry.cascadeId)
-          void this.deleteCascadeQuiet(old.endpoint, old.cascadeId);
+      for (let i = this.sessionCache.length - 1; i >= 0; i--) {
+        if (this.sessionCache[i].sessionKey === entry.sessionKey) {
+          const [old] = this.sessionCache.splice(i, 1);
+          this.clearCachedEntry(old);
+          void this.closeQuiet(old.session);
+        }
       }
     }
-    while (this.cascadeCache.length >= this.maxCachedCascades) {
-      const evicted = this.cascadeCache.shift()!;
-      if (evicted.timer) clearTimeout(evicted.timer);
-      void this.deleteCascadeQuiet(evicted.endpoint, evicted.cascadeId);
+    while (this.sessionCache.length >= this.maxCachedSessions) {
+      const evicted = this.evictOldestIdle();
+      if (evicted) void this.closeQuiet(evicted.session);
     }
-    const cached: CachedCascade = { ...entry };
-    if (this.cascadeIdleTtlMs > 0) {
-      cached.timer = setTimeout(() => {
-        const idx = this.cascadeCache.indexOf(cached);
-        if (idx !== -1) this.cascadeCache.splice(idx, 1);
-        void this.deleteCascadeQuiet(cached.endpoint, cached.cascadeId);
-      }, this.cascadeIdleTtlMs);
-      cached.timer.unref();
+    entry.lastUsedAt = this.io.now();
+    if (this.sessionIdleTtlMs > 0) {
+      entry.timer = setTimeout(() => {
+        this.removeCachedEntry(entry);
+        void this.closeQuiet(entry.session);
+      }, this.sessionIdleTtlMs);
+      entry.timer.unref?.();
     }
-    this.cascadeCache.push(cached);
+    this.sessionCache.push(entry);
   }
+
+  commitSessionHistory(
+    execution: any,
+    assistantMessage: {
+      role: "assistant";
+      content: string;
+      tool_calls?: any[];
+    },
+  ): boolean {
+    const sessionKey =
+      typeof execution?.taskId === "string" && execution.taskId
+        ? execution.taskId
+        : undefined;
+    if (!this.reuseSessions || !sessionKey || !assistantMessage) return false;
+    const entry = this.sessionCache.find((c) => c.sessionKey === sessionKey);
+    if (!entry) return false;
+    entry.coreHashes = [...entry.coreHashes, hashMessage(assistantMessage)];
+    return true;
+  }
+
   async dispose() {
-    const entries = this.cascadeCache.splice(0);
-    await Promise.all(
+    const entries = this.sessionCache.splice(0);
+    await Promise.allSettled(
       entries.map((entry) => {
-        if (entry.timer) clearTimeout(entry.timer);
-        return this.deleteCascadeQuiet(entry.endpoint, entry.cascadeId);
+        this.clearCachedEntry(entry);
+        return this.closeQuiet(entry.session);
       }),
     );
   }
+
   async complete(
     model: string,
     messages: any[],
     signal?: AbortSignal,
     options: any = {},
   ) {
-    const prepared = prepareImages(options.images);
-    const preparedMedia = prepareMedia(options.media);
-    options.onInputStats?.({ ...prepared.stats, ...preparedMedia.stats });
+    signal?.throwIfAborted();
+
+    const prepared = prepareImages(options.images ?? []);
+    const preparedMedia = prepareMedia(options.media ?? []);
+    for (const item of preparedMedia.items) {
+      if (!String(item.mimeType || "").startsWith("audio/")) {
+        throw new BackendError(
+          "unsupported_media",
+          `Antigravity ACP 仅支持图片与音频输入，不支持 ${item.mimeType || "该媒体类型"}。`,
+        );
+      }
+    }
+
     const prompt = formatModelPrompt(
       messages,
       prepared.referenceNote,
       options.responseProtocol,
     );
-    const inputWindow = modelLimits(this.id, model)?.limit.context;
     options.onInputStats?.({
+      ...prepared.stats,
+      ...preparedMedia.stats,
       serialized_prompt_bytes: Buffer.byteLength(prompt),
-      ...(inputWindow ? { input_step_token_limit: inputWindow } : {}),
     });
-    const endpoint = await this.io.discover();
-    options.onStage?.("client_ready_ms");
-    const catalog = await this.io.models(endpoint);
-    options.onStage?.("model_ready_ms");
-    const includeReasoning = options.reasoningSummary !== "none";
-    let deadline: GenerationDeadline | undefined;
-    const summaries = new AntigravitySummaries((text) => {
-      deadline?.progress("summary", text.length);
-      if (includeReasoning) {
-        options.onStage?.("first_summary_ms");
-        options.onReasoning?.(text);
-      }
-    });
-    const target = catalog.find(
-      (m: any) => m.id === model || m.rpcModel === model,
-    );
-    if (!target)
+
+    if (options.images?.some((i: any) => i.detail && i.detail !== "auto")) {
+      throw new BackendError(
+        "unsupported_parameter",
+        "Antigravity image detail control is unavailable; omit detail or use auto",
+      );
+    }
+
+    const models = await this.io.models(false);
+    options.onStage?.("catalog_ready_ms");
+    const target = models.find((m) => m.id === model || m.name === model);
+    if (!target) {
       throw new BackendError(
         "model_unavailable",
-        "Model is absent from the current Antigravity client catalog",
+        "Model is absent from the current Antigravity CLI catalog",
       );
-    if (
-      includeReasoning ||
-      options.images?.length ||
-      options.media?.length ||
-      options.responseProtocol
-    ) {
-      if (options.images?.length && !target.inputModalities.includes("image"))
-        throw new BackendError(
-          "unsupported_image",
-          "Selected model does not declare image input",
-        );
-      if (options.images?.some((i: any) => i.detail && i.detail !== "auto"))
-        throw new BackendError(
-          "unsupported_parameter",
-          "Antigravity image detail control is unavailable; omit detail or use auto",
-        );
-      const endpointKey = `${endpoint.pid}:${endpoint.port}:${endpoint.csrf}`;
-      const sessionKey =
-        typeof options.execution?.taskId === "string" &&
-        options.execution.taskId
-          ? options.execution.taskId
-          : undefined;
-      const canReuse = this.reuseCascades && !options.responseProtocol?.repair;
-      const coreMessages =
-        options.responseProtocol && messages.length >= 2
-          ? messages.slice(1, -1)
-          : messages;
-      const prefixHash = canReuse
-        ? hashText(options.responseProtocol?.prefixInstruction ?? "")
-        : "";
-      const coreHashes = canReuse ? coreMessages.map(hashMessage) : [];
-      const imageHashes = canReuse ? prepared.images.map(hashImage) : [];
-      const mediaHashes = canReuse ? preparedMedia.items.map(hashMedia) : [];
-      const cached = this.reuseCascades
-        ? this.checkoutCascade(
-            sessionKey,
-            canReuse,
-            endpointKey,
-            target.rpcModel,
-            includeReasoning,
-            prefixHash,
-            coreHashes,
-            imageHashes,
-            mediaHashes,
-          )
+    }
+
+    const sessionKey =
+      typeof options.execution?.taskId === "string" && options.execution.taskId
+        ? options.execution.taskId
         : undefined;
-      const metadata = cached?.metadata ?? {
-        ideName: "antigravity",
-        extensionName: "cortex",
-        extensionVersion: "0.5.23",
-        os: process.platform,
-        sessionId: randomUUID(),
-      };
-      let cascadeId: string;
-      const baseStepCount = cached?.stepCount ?? 0;
-      let turnPrompt = prompt;
-      let turnImages = prepared.images;
-      let turnMedia = preparedMedia.items;
-      if (cached) {
-        cascadeId = cached.cascadeId;
-        const deltaMessages = coreMessages.slice(cached.coreHashes.length);
-        turnImages = prepared.images.slice(cached.imageHashes.length);
-        turnMedia = preparedMedia.items.slice(cached.mediaHashes.length);
-        turnPrompt = formatModelPrompt(
-          deltaMessages,
-          "",
-          options.responseProtocol,
+    const canReuse = this.reuseSessions && !options.responseProtocol?.repair;
+    const coreMessages =
+      options.responseProtocol && messages.length >= 2
+        ? messages.slice(1, -1)
+        : messages;
+    const prefixHash = canReuse
+      ? hashText(options.responseProtocol?.prefixInstruction ?? "")
+      : "";
+    const coreHashes = canReuse ? coreMessages.map(hashMessage) : [];
+    const imageHashes = canReuse ? prepared.images.map(hashImage) : [];
+    const mediaHashes = canReuse ? preparedMedia.items.map(hashMedia) : [];
+
+    const cached = this.reuseSessions
+      ? this.checkoutSession(
+          sessionKey,
+          canReuse,
+          target.id,
+          prefixHash,
+          coreHashes,
+          imageHashes,
+          mediaHashes,
+        )
+      : undefined;
+
+    let session: AgyAcpSession;
+    let turnPrompt = prompt;
+    let turnImages = prepared.images;
+    let turnMedia = preparedMedia.items;
+
+    if (cached) {
+      session = cached.session;
+      const deltaMessages = coreMessages.slice(cached.coreHashes.length);
+      turnImages = prepared.images.slice(cached.imageHashes.length);
+      turnMedia = preparedMedia.items.slice(cached.mediaHashes.length);
+      turnPrompt = formatModelPrompt(
+        deltaMessages,
+        "",
+        options.responseProtocol,
+      );
+      options.onInputStats?.({
+        serialized_prompt_bytes: Buffer.byteLength(turnPrompt),
+        images_forwarded: turnImages.length,
+        ...(preparedMedia.items.length
+          ? { media_forwarded: turnMedia.length }
+          : {}),
+      });
+    } else {
+      // Enforce active process budget (active + idle cached sessions)
+      while (
+        this.activeProcessCount + this.sessionCache.length >=
+        this.maxActiveProcesses
+      ) {
+        const evicted = this.evictOldestIdle();
+        if (!evicted) break;
+        await this.closeQuiet(evicted.session);
+      }
+      if (this.activeProcessCount >= this.maxActiveProcesses) {
+        throw new BackendError(
+          "rate_limited",
+          `Antigravity ACP 活动进程数已达上限 (${this.maxActiveProcesses})，请稍后重试。`,
         );
-        options.onInputStats?.({
-          serialized_prompt_bytes: Buffer.byteLength(turnPrompt),
-          images_forwarded: turnImages.length,
-          ...(preparedMedia.items.length
-            ? { media_forwarded: turnMedia.length }
-            : {}),
+      }
+      session = await this.io.openSession({
+        modelId: target.id,
+        signal,
+      });
+    }
+
+    options.onStage?.("session_ready_ms");
+    this.activeProcessCount++;
+
+    const instructionPrefix =
+      "You are a model backend. Native tools are disabled. Answer only from the supplied conversation and attached media. Client tools, if described below, must be returned as text intents for the caller to execute.\n";
+    const blocks: AgyPromptBlock[] = [
+      { type: "text", text: instructionPrefix + turnPrompt },
+      ...turnImages.map((img: any) => ({
+        type: "image" as const,
+        mimeType: img.mimeType,
+        data: img.base64,
+      })),
+      ...turnMedia.map((item: any) => ({
+        type: "audio" as const,
+        mimeType: item.mimeType,
+        data: item.base64,
+      })),
+    ];
+
+    const deadline = new GenerationDeadline(this.io.now);
+    let firstBodySent = false;
+    let succeededCleanly = false;
+
+    try {
+      const result = await session.prompt(blocks, {
+        modelId: target.id,
+        signal,
+        timeoutMs: Math.max(60_000, deadline.remainingMs()),
+        hooks: {
+          onDelta: (chunk) => {
+            deadline.progress("body", chunk.length);
+            if (!firstBodySent) {
+              firstBodySent = true;
+              options.onStage?.("first_body_ms");
+            }
+            options.onDelta?.(chunk);
+          },
+          onReasoning: (chunk) => {
+            deadline.progress("summary", chunk.length);
+            options.onReasoning?.(chunk);
+          },
+          onUsage: (usage) => {
+            options.onUsage?.(usage);
+          },
+          onInputStats: (stats) => {
+            options.onInputStats?.(stats);
+          },
+        },
+      });
+      options.onInputStats?.(deadline.diagnostics());
+      if (!result.content) {
+        throw new BackendError(
+          "invalid_upstream_response",
+          "Antigravity ACP returned an empty response",
+        );
+      }
+      succeededCleanly = true;
+      return {
+        content: result.content,
+        reasoning: "",
+        usage: result.usage,
+        pid: session.pid,
+      };
+    } finally {
+      this.activeProcessCount = Math.max(0, this.activeProcessCount - 1);
+      if (canReuse && succeededCleanly && !signal?.aborted && session.isAlive) {
+        this.parkSession({
+          sessionKey,
+          session,
+          modelId: target.id,
+          prefixHash,
+          coreHashes,
+          imageHashes,
+          mediaHashes,
+          lastUsedAt: this.io.now(),
         });
       } else {
-        const created = await this.io.rpc(
-          endpoint,
-          "StartCascade",
-          { metadata, source: 18 },
-          signal,
-          10000,
-        );
-        cascadeId = created.cascadeId;
-        if (!cascadeId)
-          throw new BackendError(
-            "invalid_upstream_response",
-            "Missing model conversation ID",
-          );
-      }
-      options.onStage?.("session_ready_ms");
-      const controller = new AbortController();
-      const turnSignal = signal
-        ? AbortSignal.any([signal, controller.signal])
-        : controller.signal;
-      let sendDone = false,
-        sendError: unknown;
-      const send = this.io
-        .rpc(
-          endpoint,
-          "SendUserCascadeMessage",
-          {
-            cascadeId,
-            metadata,
-            items: [
-              {
-                text:
-                  "You are a model backend. Native tools are disabled. Answer only from the supplied conversation and images. Client tools, if described below, must be returned as text intents for the caller to execute.\n" +
-                  turnPrompt,
-              },
-            ],
-            cascadeConfig: imageCascadeConfig(target.rpcModel, inputWindow),
-            media: [...turnImages, ...turnMedia].map((i: any) => ({
-              mimeType: i.mimeType,
-              inlineData: i.base64,
-            })),
-          },
-          turnSignal,
-          60000,
-        )
-        .then(
-          () => {
-            sendDone = true;
-            options.onStage?.("turn_ack_ms");
-          },
-          (error) => {
-            sendDone = true;
-            sendError = error;
-          },
-        );
-      let completedStepCount = 0;
-      let succeededCleanly = false;
-      try {
-        deadline = new GenerationDeadline(this.io.now);
-        let previous = "";
-        let responseBytes = 0;
-        while (true) {
-          deadline.check("Antigravity");
-          options.onInputStats?.(deadline.diagnostics());
-          turnSignal.throwIfAborted();
-          if (sendError) throw sendError;
-          const out = await this.io.rpc(
-            endpoint,
-            "GetCascadeTrajectory",
-            { cascadeId },
-            turnSignal,
-            10000,
-            (stats) => {
-              responseBytes = stats.upstream_response_bytes;
-              options.onInputStats?.(stats);
-            },
-          );
-          if (sendError) throw sendError;
-          deadline.check("Antigravity");
-          const allSteps = out.trajectory?.steps ?? [];
-          const steps =
-            baseStepCount > 0 ? allSteps.slice(baseStepCount) : allSteps;
-          completedStepCount = allSteps.length;
-          if (
-            steps.some(
-              (step: any) => step.type === "CORTEX_STEP_TYPE_ERROR_MESSAGE",
-            )
-          )
-            throw new BackendError(
-              "upstream_rejected",
-              "Antigravity model turn reported an error",
-            );
-          const allowed = [
-            "CORTEX_STEP_TYPE_USER_INPUT",
-            "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
-            "CORTEX_STEP_TYPE_CHECKPOINT",
-            "CORTEX_STEP_TYPE_EPHEMERAL_MESSAGE",
-          ];
-          if (steps.some((step: any) => !allowed.includes(step.type)))
-            throw new BackendError(
-              "native_tool_attempt",
-              "Antigravity attempted a native tool in a model-only turn; request rejected",
-            );
-          for (const generator of out.trajectory?.generatorMetadata ?? []) {
-            const context =
-              generator.chatModel?.chatStartMetadata?.contextWindowMetadata
-                ?.maxContextTokens;
-            if (Number.isSafeInteger(context) && context > 0)
-              options.onInputStats?.({ model_context_window: context });
-          }
-          const measured = antigravityTokenUsage(steps);
-          if (measured) options.onUsage?.(measured);
-          summaries.handle(steps);
-          const answer = [...steps]
-            .reverse()
-            .find((step: any) => step.plannerResponse)?.plannerResponse;
-          const rawText = answer?.response ?? answer?.content;
-          const text = options.responseProtocol
-            ? rawText === undefined || rawText === null || rawText === ""
-              ? sendDone && out.status === "CASCADE_RUN_STATUS_IDLE"
-                ? (answer?.modifiedResponse ?? "")
-                : ""
-              : rawText
-            : (answer?.modifiedResponse ??
-              answer?.response ??
-              answer?.content ??
-              "");
-          options.onInputStats?.({
-            raw_response_chars:
-              typeof answer?.response === "string" ? answer.response.length : 0,
-            modified_response_chars:
-              typeof answer?.modifiedResponse === "string"
-                ? answer.modifiedResponse.length
-                : 0,
-            raw_frame_present: [
-              options.responseProtocol?.resultOpen,
-              options.responseProtocol?.textOpen,
-            ].some(
-              (tag) =>
-                typeof tag === "string" &&
-                typeof rawText === "string" &&
-                rawText.includes(tag),
-            )
-              ? 1
-              : 0,
-            modified_frame_present: [
-              options.responseProtocol?.resultOpen,
-              options.responseProtocol?.textOpen,
-            ].some(
-              (tag) =>
-                typeof tag === "string" &&
-                typeof answer?.modifiedResponse === "string" &&
-                answer.modifiedResponse.includes(tag),
-            )
-              ? 1
-              : 0,
-          });
-          if (typeof text !== "string" || !text.startsWith(previous))
-            throw new BackendError(
-              "invalid_upstream_response",
-              "Model response changed previously emitted text",
-            );
-          const hadProgress = text.length > previous.length;
-          if (hadProgress) {
-            deadline.progress("body", text.length - previous.length);
-            options.onStage?.("first_body_ms");
-            options.onDelta?.(text.slice(previous.length));
-          }
-          previous = text;
-          options.onInputStats?.(deadline.diagnostics());
-          if (sendDone && out.status === "CASCADE_RUN_STATUS_IDLE" && text) {
-            succeededCleanly = true;
-            return {
-              content: text,
-              reasoning: includeReasoning ? summaries.finish() : "",
-              usage: measured,
-              pid: endpoint.pid,
-            };
-          }
-          const pollMs =
-            responseBytes > 4 * 1024 * 1024 ? 220 : hadProgress ? 40 : 90;
-          await this.io.sleep(
-            Math.min(pollMs, Math.max(1, deadline.remainingMs())),
-            turnSignal,
-          );
-        }
-      } finally {
-        controller.abort();
-        await send;
-        if (
-          canReuse &&
-          succeededCleanly &&
-          !signal?.aborted &&
-          completedStepCount > baseStepCount
-        ) {
-          this.parkCascade({
-            sessionKey,
-            cascadeId,
-            endpointKey,
-            rpcModel: target.rpcModel,
-            includeReasoning,
-            prefixHash,
-            coreHashes,
-            imageHashes,
-            mediaHashes,
-            stepCount: completedStepCount,
-            metadata,
-            endpoint,
-          });
-        } else {
-          await this.deleteCascadeQuiet(endpoint, cascadeId);
-        }
+        await this.closeQuiet(session);
       }
     }
-    const value = await this.io.rpc(
-      endpoint,
-      "GetModelResponse",
-      { prompt, model: target.rpcModel },
-      signal,
-      generationTimeouts.firstProgressMs,
-    );
-    if (typeof value.response !== "string")
-      throw new BackendError(
-        "invalid_upstream_response",
-        "Missing model response",
-      );
-    options.onStage?.("first_body_ms");
-    return {
-      content: value.response,
-      reasoning: "",
-      usage: null,
-      pid: endpoint.pid,
-    };
   }
 }

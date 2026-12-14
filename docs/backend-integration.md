@@ -1,6 +1,6 @@
 # Cortex 后端接入准则
 
-更新：2026-12-04。以当前工程实现为准，适用于后续新增客户端；旧 `design.md` 是目标设计草稿，不替代这里的已实现契约。
+更新：2026-12-11。以当前工程实现为准，适用于后续新增客户端；旧 `design.md` 是目标设计草稿，不替代这里的已实现契约。
 
 ## 安装边界
 
@@ -12,7 +12,9 @@ WorkBuddy 5.8.3 另有已获用户明确授权的官方本地加密初始化：�
 
 ## 当前架构
 
-请求经过 OpenAI 兼容入口、参数协商、就绪检查、RoutingPool 和 Scheduler，交给选定适配器；结果经工具协议校验、SSE 输出与用量记录后返回。OpenCode 执行自己的工具；后端客户端仅负责模型调用。
+入口包括 OpenAI Chat Completions，以及通过 `protocol-bridge.ts` / `protocol-ir.ts` 转换的 Anthropic Messages 和 OpenAI Responses。请求复用统一聊天流水线，经过可选中间件、参数协商、就绪检查、RoutingPool 和 Scheduler，交给选定适配器；结果经工具协议校验、输出恢复、SSE 转换与用量记录后返回。OpenCode 等调用方执行自己的工具；后端客户端仅负责模型调用。
+
+2026-12-11 已合入分级冷却、额度周期感知、最近路由决策、缓存感知的会话复用，以及默认关闭的隐私脱敏。新增后端沿用这些公共流程，提供真实错误分类、单轮缓存用量与官方额度重置时间；缺失值保持未知，不在适配器中重复实现整套选路或协议转换。脱敏恢复要覆盖正文、公开思考摘要和工具参数。具体边界、提交与验证记录见[网关架构演进说明](gateway-evolution-2026-12-11.md)。
 
 - 内置客户端使用 `<name>-client`；外部 OpenAI 兼容渠道使用 `openai:<providerId>`。两者共享路由池，不把官方 CLI 登录转换成直连 API Key。
 - 客户端路径通过 `core/locator.ts` 统一发现：配置覆盖 → 环境变量 → 系统 PATH / 常见用户安装位置。`applyClientOverrides` 已从 `CLIENT_SPECS` 动态派生，新增客户端只需注册 spec。

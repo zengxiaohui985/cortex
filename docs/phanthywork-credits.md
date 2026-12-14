@@ -4,7 +4,7 @@
 
 ## 数据口径与读取
 
-本机 PhanthyWork 2.54.0 前端 `activityStore-DzLgE_2P.js` 通过 GET `/api/credits-usage` 读取积分；官方 `wallet=1` 选项仅查询钱包，返回 `available`、`balance`、`fetchedAt`、`balanceFetchedAt` 与 `cacheExpiresAt`。本实现选择该选项，不拉取用量历史、活动、邀请、奖励领取等无关数据，也不触发注册或签到。
+本机 PhanthyWork 2.54.0 前端 `activityStore-DzLgE_2P.js` 通过 GET `/api/credits-usage` 读取积分；当前查询使用桌面端额度响应，返回 `available`、`balance`、`fetchedAt`、`balanceFetchedAt` 与 `cacheExpiresAt`。查询不会直接调用签到领取接口。
 
 - 主值：`balance.availablePoints`，与官方侧栏选择的字段一致。
 - 积分余额：`balance.balancePoints`。
@@ -21,9 +21,9 @@
 
 ## 刷新与故障
 
-与 Codex/Antigravity 额度共用缓存与并发去重。概览页面可见时每 60 秒请求刷新，跳过 Aether 普通缓存以避免页面轮询与缓存刚好错开而变成两分钟；仍受手动刷新最短 5 秒合并保护，官方客户端自身可能缓存余额。隐藏或关闭页面不进行后台轮询。
+服务每分钟尝试读取一次本机桌面端余额，页面轮询不会启动客户端。签到启动或检测到客户端已运行后独立同步余额。积分卡上的“刷新积分”可临时启动未运行的客户端，60 秒后只对本次启动的实例请求正常退出。已经运行的实例不受影响。刷新不更新签到记录。
 
-积分查询失败单独标明不可用，其他客户端额度仍可显示。未知、0 分、负数余额和小数均分别处理。超过 90 秒未更新的官方余额快照标注过期，不冒充实时值。
+Cortex 在本机 SQLite 只保存最近一次成功读取的可用积分和时间，不保存凭据。当前无法连接时显示“上次余额”和原始时间。首次读取失败显示“待同步”。换账号后请重新刷新，历史余额属于本机上次成功同步的账号。余额不参与模型路由。
 
 ## 验证
 

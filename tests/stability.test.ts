@@ -7,9 +7,7 @@ import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { createSecureServer, type ServerHttp2Stream } from "node:http2";
 import {
-  rpc,
   AntigravityAdapter,
-  imageCascadeConfig,
   formatModelPrompt,
 } from "../packages/backend-adapters/antigravity.ts";
 import { codexTurnFailure } from "../packages/backend-adapters/codex.ts";
@@ -32,100 +30,43 @@ const usage = (input: number, output: number) => ({
   outputTokens: output,
   totalTokens: input + output,
 });
-test("all local RPC response methods accept a multi-megabyte response under the shared protection bound", async () => {
-  const root = await mkdtemp(join(tmpdir(), "aether-rpc-size-"));
-  execFileSync(
-    "openssl",
-    [
-      "req",
-      "-x509",
-      "-newkey",
-      "rsa:2048",
-      "-nodes",
-      "-days",
-      "1",
-      "-subj",
-      "/CN=localhost",
-      "-keyout",
-      join(root, "key.pem"),
-      "-out",
-      join(root, "cert.pem"),
-    ],
-    { stdio: "ignore" },
-  );
-  const server = createSecureServer({
-    key: await readFile(join(root, "key.pem")),
-    cert: await readFile(join(root, "cert.pem")),
-  });
-  const payload = JSON.stringify({
-    trajectory: { ownedFixture: "x".repeat(5 * 1024 * 1024), steps: [] },
-  });
-  server.on("stream", (incoming) => {
-    const stream = incoming as ServerHttp2Stream;
-    stream.on("error", () => {});
-    stream.resume();
-    stream.respond({ ":status": 200, "content-type": "application/json" });
-    stream.end(payload);
-  });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const ep = {
-    pid: 0,
-    port: (server.address() as any).port,
-    csrf: "owned-fixture-token",
-  };
-  try {
-    let bytes = 0;
-    const result = await rpc(
-      ep,
-      "GetCascadeTrajectory",
-      {},
-      undefined,
-      5000,
-      (stats) => (bytes = stats.upstream_response_bytes),
-    );
-    assert.equal(result.trajectory.ownedFixture.length, 5 * 1024 * 1024);
-    assert.ok(bytes > 4 * 1024 * 1024);
-    const status = await rpc(ep, "GetUserStatus", {});
-    assert.equal(status.trajectory.ownedFixture.length, 5 * 1024 * 1024);
-  } finally {
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-    await rm(root, { recursive: true, force: true });
-  }
-});
-test("tool transport uses canonical response instead of display-modified JSON", async () => {
+test("tool transport preserves canonical ACP envelope response", async () => {
   const raw = '<gateway_result_owned>{"calls":[]}</gateway_result_owned>';
-  const adapter = new AntigravityAdapter({
-    discover: async () => ({ pid: 0, port: 1, csrf: "fixture" }),
-    models: async () => [{ id: "fixture", rpcModel: "FIXTURE" }],
-    rpc: async (_ep, method) => {
-      if (method === "StartCascade") return { cascadeId: "owned" };
-      if (
-        method === "SendUserCascadeMessage" ||
-        method === "DeleteCascadeTrajectory"
-      )
-        return {};
-      return {
-        status: "CASCADE_RUN_STATUS_IDLE",
-        trajectory: {
-          steps: [
-            {
-              type: "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
-              plannerResponse: {
-                response: raw,
-                modifiedResponse: '{"calls":[]}',
-              },
-            },
-          ],
+  const adapter = new AntigravityAdapter(
+    {
+      models: async () => [
+        {
+          id: "fixture",
+          name: "Fixture",
+          inputModalities: ["text"],
+          source: "client_catalog",
+          verification: "declared",
         },
-      };
+      ],
+      openSession: async () =>
+        ({
+          sessionId: "owned",
+          availableModels: [],
+          pid: 1,
+          isAlive: true,
+          async prompt() {
+            return {
+              content: raw,
+              reasoning: "",
+              stopReason: "end_turn",
+              usage: null,
+            };
+          },
+          async close() {},
+        }) as any,
     },
-  });
+    { reuseSessions: false },
+  );
   const output = await adapter.complete(
     "fixture",
     [{ role: "user", content: "owned" }],
     undefined,
-    { reasoningSummary: "auto", responseProtocol: true },
+    { responseProtocol: true },
   );
   assert.equal(output.content, raw);
 });
@@ -254,26 +195,7 @@ for (const kind of ["format", "terminal"] as const)
     }
   });
 
-test("Google long-input conversion uses its verified model window and rejects truncation", () => {
-  const config = imageCascadeConfig("MODEL_OWNED", 512000);
-  assert.equal(
-    imageCascadeConfig("UNKNOWN").trajectoryConversionConfig,
-    undefined,
-  );
-  assert.equal(
-    config.trajectoryConversionConfig!.maxTokensPerUserInputStep,
-    512000,
-  );
-  assert.equal(config.trajectoryConversionConfig!.maxTokensPerStep, 512000);
-  assert.equal(
-    config.trajectoryConversionConfig!.errorOnTruncationWithoutCheckpoint,
-    true,
-  );
-  assert.equal(
-    config.trajectoryConversionConfig!.raiseStepConversionError,
-    true,
-  );
-});
+
 test("format control stays outside quoted conversation and preserves all supplied text", () => {
   const content = "中文🙂".repeat(90000) + "END_OF_OWNED_HISTORY";
   const prompt = formatModelPrompt(

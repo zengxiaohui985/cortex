@@ -1,0 +1,236 @@
+{
+  "date": "2026-12-12",
+  "scope": "Static evidence only. Selected menu labels, not an account catalog or price list. Paths are not local APIs.",
+  "bundleId": "com.bot.pc.doubao",
+  "desktopVersion": "2.39.20",
+  "platform": "macOS",
+  "desktopInferenceTested": false,
+  "freeEntitlementVerified": false,
+  "imageRecognitionVerified": false,
+  "desktopModelIdsVerified": false,
+  "resourcesRoot": "extensions/ai-views/static/js",
+  "modelResource": "39371.js",
+  "sampleLabels": [
+    {
+      "label": "DeepSeek V4.1 Flash",
+      "descriptionKey": "model_menu_deepseek_v4_1_flash_description",
+      "imageOrMultimodalHint": true,
+      "tagKey": "model_menu_tag_dps41f_cn",
+      "resourceLabel": "限时优惠 0.01x"
+    },
+    {
+      "label": "DeepSeek V4 Pro",
+      "descriptionKey": "model_menu_deepseek_v4_pro_description",
+      "imageOrMultimodalHint": false,
+      "tagKey": "model_menu_tag_dps4p_cn",
+      "resourceLabel": "0.46x"
+    },
+    {
+      "label": "GLM 5.3 Flash",
+      "descriptionKey": "model_menu_glm_5_3_flash_description",
+      "imageOrMultimodalHint": true,
+      "tagKey": "model_menu_tag_glm53f_cn",
+      "resourceLabel": "0.08x"
+    },
+    {
+      "label": "GLM 5.3",
+      "descriptionKey": "model_menu_glm_5_3_description",
+      "imageOrMultimodalHint": false,
+      "tagKey": "model_menu_tag_glm53_cn",
+      "resourceLabel": "0.80x"
+    },
+    {
+      "label": "GLM 5.4",
+      "descriptionKey": "model_menu_glm_5_4_description",
+      "imageOrMultimodalHint": false,
+      "tagKey": "model_menu_tag_glm5.4_cn",
+      "resourceLabel": "新上线 0.80x"
+    },
+    {
+      "label": "豆包 2.1 Lite",
+      "descriptionKey": "model_menu_doubao_2_1_lite_description",
+      "imageOrMultimodalHint": false,
+      "tagKey": "model_menu_tag_seed21lite_cn",
+      "resourceLabel": "限时优惠 0.01x"
+    },
+    {
+      "label": "豆包 2.1 Pro",
+      "descriptionKey": "model_menu_doubao_2_1_pro_description",
+      "imageOrMultimodalHint": false,
+      "tagKey": "model_menu_tag_seed21pro_cn",
+      "resourceLabel": "0.65x"
+    },
+    {
+      "label": "Qwen 3.8 Flash",
+      "descriptionKey": "model_menu_qwen_3_8_flash_description",
+      "imageOrMultimodalHint": true,
+      "tagKey": "model_menu_tag_qwen3.8flash_cn",
+      "resourceLabel": "0.05x"
+    },
+    {
+      "label": "Qwen 3.8 Max",
+      "descriptionKey": "model_menu_qwen_3_8_max_description",
+      "imageOrMultimodalHint": true,
+      "tagKey": "model_menu_tag_qwen3.8max_cn",
+      "resourceLabel": "0.74x"
+    },
+    {
+      "label": "Qwen 4 Max",
+      "descriptionKey": "model_menu_qwen_4_max_description",
+      "imageOrMultimodalHint": true,
+      "tagKey": "model_menu_tag_qwen4max_cn",
+      "resourceLabel": "新上线 0.47x"
+    },
+    {
+      "label": "Kimi K3",
+      "descriptionKey": "model_menu_kimi_k3_description",
+      "imageOrMultimodalHint": true,
+      "tagKey": "model_menu_tag_kimik3_cn",
+      "resourceLabel": "1.48x"
+    },
+    {
+      "label": "Kimi K3.1 Pro",
+      "descriptionKey": "model_menu_kimi_k3_1_pro_description",
+      "imageOrMultimodalHint": false,
+      "tagKey": "model_menu_tag_kimik3.1pro_cn",
+      "resourceLabel": "0.95x"
+    },
+    {
+      "label": "Kimi K3.1 Pro 高速",
+      "descriptionKey": "model_menu_kimi_k3_1_pro_high_speed_description",
+      "imageOrMultimodalHint": false,
+      "tagKey": "model_menu_tag_kimik3.1prohs_cn",
+      "resourceLabel": "1.44x"
+    },
+    {
+      "label": "MiMo V2.6 Flash",
+      "descriptionKey": "model_menu_xiaomi_mimo_v2_6_flash_description",
+      "imageOrMultimodalHint": true,
+      "tagKey": "model_menu_tag_mimov2.6flash_cn",
+      "resourceLabel": "0.03x"
+    },
+    {
+      "label": "MiMo V2.6 Pro",
+      "descriptionKey": "model_menu_xiaomi_mimo_v2_6_pro_description",
+      "imageOrMultimodalHint": false,
+      "tagKey": "model_menu_tag_mimov2.6pro_cn",
+      "resourceLabel": "0.07x"
+    },
+    {
+      "label": "MiniMax M4",
+      "descriptionKey": "model_menu_minimax_m4_description",
+      "imageOrMultimodalHint": false,
+      "tagKey": "model_menu_tag_minimaxm4_cn",
+      "resourceLabel": "0.38x"
+    },
+    {
+      "label": "Step 5",
+      "descriptionKey": "model_menu_step_5_preview_description",
+      "imageOrMultimodalHint": false,
+      "tagKey": "model_menu_tag_step5_cn",
+      "resourceLabel": "0.38x"
+    }
+  ],
+  "routeDeclarations": [
+    {
+      "method": "POST",
+      "path": "/alice/slot/mode_model/menu",
+      "source": "async/async-business-input-mode-select.js"
+    },
+    {
+      "method": "POST",
+      "path": "/im/conversation/create",
+      "source": "81442.js"
+    },
+    {
+      "method": "POST",
+      "path": "/im/conversation/info",
+      "source": "81442.js"
+    },
+    {
+      "method": "POST",
+      "path": "/alice/upload/auth_token",
+      "source": "81442.js"
+    },
+    {
+      "method": "POST",
+      "path": "/chat/completion",
+      "source": "81442.js"
+    },
+    {
+      "method": "POST",
+      "path": "/chat/completion/action",
+      "source": "81442.js"
+    },
+    {
+      "method": "POST",
+      "path": "/samantha/chat/completion",
+      "source": "81442.js"
+    },
+    {
+      "method": "POST",
+      "path": "/chat/async/chunk_stream",
+      "source": "81442.js"
+    },
+    {
+      "method": "POST",
+      "path": "/im/message/stream_load",
+      "source": "81442.js"
+    },
+    {
+      "method": "POST",
+      "path": "/im/message/batch_get",
+      "source": "81442.js"
+    },
+    {
+      "method": "POST",
+      "path": "/im/message/break_stream_msg",
+      "source": "81442.js"
+    },
+    {
+      "method": "POST",
+      "path": "/chat/queue/item/cancel",
+      "source": "81442.js"
+    },
+    {
+      "method": "POST",
+      "path": "/alice/commerce/sale/subscription/quota/summary/",
+      "source": "42284.js"
+    },
+    {
+      "method": "POST",
+      "path": "/alice/commerce/sale/subscription/quota_balance/detail/",
+      "source": "42284.js"
+    }
+  ],
+  "symbols": {
+    "async/async-fallback-logics.js": [
+      "model_item_key",
+      "disable_click",
+      "mode_list",
+      "model_list",
+      "use_menu_conf_v2"
+    ],
+    "14966.js": [
+      "ApplyImageUpload",
+      "CommitImageUpload"
+    ],
+    "81442.js": [
+      "need_create_conversation",
+      "model_item_key",
+      "reasoning_effort",
+      "image_model:{image_list",
+      "ImChatQueryUplinkBody",
+      "break_stream_msg_uplink_body"
+    ],
+    "async/93754.js": [
+      "model_extra_params",
+      "model_item_key"
+    ],
+    "39371.js": [
+      "doubao_chat_page_message_quota_free_model_info",
+      "doubao_chat_page_message_quota_point_model_info",
+      "doubao_chat_page_message_quota_usage_model_info"
+    ]
+  }
+}

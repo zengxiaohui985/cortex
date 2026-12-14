@@ -1,0 +1,126 @@
+{
+  "date": "2026-12-12",
+  "scope": "Official Doubao CLI interactive terminal only; no desktop automation, no extra model API",
+  "platform": "darwin-arm64",
+  "cliVersion": "2.40.2",
+  "manifestFilesVerified": 25,
+  "authStatusVerifyExitCode": 0,
+  "catalog": {
+    "id": "5101",
+    "name": "DeepSeek V4.1 Flash",
+    "source": "model list --json"
+  },
+  "terminal": {
+    "permissionMode": "ask_always",
+    "modelLabelVerified": true,
+    "systemClipboardUsed": false,
+    "input": "Absolute path via PTY bracketed paste",
+    "fixture": "non-sensitive PNG, same file twice",
+    "oneAttachment": [
+      "[Image #1]"
+    ],
+    "twoAttachments": [
+      "[Image #1]",
+      "[Image #2]"
+    ],
+    "firstCleanup": "PTY EIO during close, exit status unavailable",
+    "retestExitCode": 0
+  },
+  "offlineConstruction": {
+    "scope": "In-memory test of bundled attachment builder and content_blocks_v2 with mocked transport dependencies",
+    "inputAttachmentCounts": [
+      0,
+      1,
+      2
+    ],
+    "observedAttachmentCounts": [
+      0,
+      1,
+      2
+    ],
+    "textBlock": 10000,
+    "attachmentBlock": 10052,
+    "attachmentType": 8,
+    "localFileType": 1,
+    "contentReference": "local_item.abs_path",
+    "networkTransmissionVerified": false
+  },
+  "quotaSourceReportedByCLI": false,
+  "liveImageRequestSubmitted": true,
+  "recognitionVerified": true,
+  "cortexEnabled": false,
+  "accountTierSource": "User confirmed free personal account. No CLI quota breakdown.",
+  "liveFixture": {
+    "content": "macOS stock macaw photo, 512x512 PNG",
+    "fileName": "input.png",
+    "sha256": "d59b19fb5e3dfd1c745e10ada2ed50ecddb9e7d24bde2605f61fc1e872fdfd04",
+    "answerInPrompt": false
+  },
+  "liveTrials": [
+    {
+      "outerSandbox": true,
+      "input": "synthetic PNG",
+      "model": "5101",
+      "mode": "pty",
+      "result": "NO_IMAGE, outside work directory, tools disallowed"
+    },
+    {
+      "outerSandbox": true,
+      "input": "synthetic PNG",
+      "model": "5101",
+      "mode": "pty",
+      "result": "UNSEEN, inside work directory"
+    },
+    {
+      "outerSandbox": true,
+      "input": "photo",
+      "model": "seed-lite-7b",
+      "mode": "pty",
+      "result": "could not read attachment"
+    },
+    {
+      "outerSandbox": true,
+      "input": "photo",
+      "model": "5101",
+      "mode": "pty",
+      "result": "read failed; stopped on approval prompt without granting copy command"
+    },
+    {
+      "outerSandbox": true,
+      "input": "photo",
+      "model": "5101",
+      "mode": "batch-file",
+      "result": "model reported Read failed with SBoxSDK_CreateSandbox returned false, sbox_error=416001; not independently verified from runtime"
+    },
+    {
+      "outerSandbox": false,
+      "input": "photo",
+      "model": "5101",
+      "mode": "batch-file",
+      "result": "macaw, bright red feathers, pale yellow beak and green blurred background",
+      "exitCode": 0
+    },
+    {
+      "outerSandbox": false,
+      "input": "photo",
+      "model": "5101",
+      "mode": "pty",
+      "result": "macaw close-up, red feathers, pale yellow beak and green blurred background",
+      "readImageLabel": true,
+      "exitCode": 0
+    },
+    {
+      "outerSandbox": false,
+      "input": "photo",
+      "model": "seed-lite-7b",
+      "mode": "pty",
+      "result": "macaw close-up, red-orange feathers, yellow beak with black tip and blurred blue-green background",
+      "readImageLabel": true,
+      "exitCode": 0
+    }
+  ],
+  "nativeSandboxDisabled": false,
+  "acpImageBlockVerified": false,
+  "nativeVisionWithoutToolsVerified": false,
+  "extraModelApiUsed": false
+}

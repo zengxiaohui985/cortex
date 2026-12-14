@@ -239,25 +239,40 @@ const CLIENT_SPECS: ClientSpec[] = [
   },
   {
     id: "antigravity-client",
-    name: "Antigravity",
+    name: "Antigravity CLI",
     envVar: "CORTEX_ANTIGRAVITY_BIN",
-    supportedPlatforms: ["darwin", "win32"],
-    hint: "启动本机 Antigravity 桌面客户端即可自动发现本地语言服务。",
+    supportedPlatforms: ["darwin", "win32", "linux"],
+    hint: "安装官方 Antigravity CLI（agy）并运行 agy login 登录即可通过 ACP 接入；支持 PATH 中的 agy，也可手动指定可执行文件路径。",
     auto(plat, env, exists) {
-      return firstExisting(
-        desktopAppCandidates(
-          {
-            darwin: [
-              "/Applications/Antigravity.app/Contents/Resources/bin/language_server",
-              "/Applications/Antigravity.app",
-            ],
-            win32: { appDirs: ["Antigravity"], exes: ["Antigravity.exe"] },
-            linux: ["/usr/bin/antigravity", "/opt/Antigravity/antigravity"],
-          },
-          { platform: plat, env },
-        ),
-        exists,
-      );
+      if (plat === "win32") {
+        const fromPath = findOnPath(
+          ["agy.exe", "agy.cmd", "agy.bat", "agy"],
+          env,
+          plat,
+          exists,
+        );
+        if (fromPath) return fromPath;
+        const home = env.USERPROFILE || homedir();
+        const localApp = env.LOCALAPPDATA || "";
+        const appData = env.APPDATA || "";
+        const known = [
+          home && join(home, ".local", "bin", "agy.exe"),
+          localApp && join(localApp, "Programs", "antigravity", "agy.exe"),
+          localApp && join(localApp, "Programs", "Antigravity", "agy.exe"),
+          appData && join(appData, "npm", "agy.cmd"),
+        ].filter(Boolean) as string[];
+        return firstExisting(known, exists);
+      }
+      const fromPath = findOnPath(["agy"], env, plat, exists);
+      if (fromPath) return fromPath;
+      const home = env.HOME || homedir();
+      const known = [
+        home && join(home, ".local", "bin", "agy"),
+        "/opt/homebrew/bin/agy",
+        "/usr/local/bin/agy",
+        "/usr/bin/agy",
+      ].filter(Boolean) as string[];
+      return firstExisting(known, exists);
     },
   },
   {

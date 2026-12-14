@@ -22,6 +22,7 @@ import {
 import { miniMaxClient } from "../../packages/backend-adapters/minimax-client.ts";
 import { lobsterAIClient } from "../../packages/backend-adapters/lobsterai-client.ts";
 import { doubaoClient } from "../../packages/backend-adapters/doubao-client.ts";
+import { clearAntigravityCache } from "../../packages/backend-adapters/antigravity.ts";
 
 export type AdminApiDeps = {
   server: Server;
@@ -36,6 +37,7 @@ export type AdminApiDeps = {
   requestBudgetMs: number;
   readiness: any;
   quotas: any;
+  phanthyWallet?: import("../../packages/core/phanthy-wallet.ts").PhanthyWallet;
   checkins: any;
   routingPool: any;
   inferenceKeys: any;
@@ -359,6 +361,16 @@ export async function handleAdminApi(
     await configs.update(value?.aliases, value?.revision);
     return json(res, 200, configSnapshot());
   }
+  if (path === "/admin/api/quotas/phanthy/refresh" && method === "POST") {
+    if ((await body(req))?.confirm !== true)
+      return json(res, 400, { error: { code: "confirmation_required", message: "请点击刷新积分。" } });
+    try {
+      if (!deps.phanthyWallet) throw Error();
+      return json(res, 200, await deps.phanthyWallet.refresh(true));
+    } catch {
+      return json(res, 503, { error: { code: "wallet_unavailable", message: "无法刷新积分，请检查 PhanthyWork 安装路径和登录状态。" } });
+    }
+  }
   if (path === "/admin/api/quotas" && method === "GET")
     return json(
       res,
@@ -474,9 +486,11 @@ export async function handleAdminApi(
       miniMaxClient.invalidate();
       lobsterAIClient.invalidate();
       doubaoClient.invalidate();
+      clearAntigravityCache();
       readiness?.invalidate("minimax-client");
       readiness?.invalidate("lobsterai-client");
       readiness?.invalidate("doubao-client");
+      readiness?.invalidate("antigravity-client");
     }
     return json(res, 200, clientsPayload());
   }

@@ -14,7 +14,6 @@ import {
   parseWin32ListeningPorts,
   parseWin32ProcessJson,
 } from "../packages/backend-adapters/win32-process.ts";
-import { parseWin32Candidates } from "../packages/backend-adapters/antigravity.ts";
 import { installedQoderSdk } from "../packages/backend-adapters/qoder-sdk.ts";
 import { queryTraeCredits } from "../packages/backend-adapters/trae-credits-helper.mjs";
 import { queryTraeCheckin } from "../packages/backend-adapters/trae-checkin-helper.mjs";
@@ -32,7 +31,7 @@ test("locateClients enables and discovers all 9 clients on Windows (win32)", () 
     "C:/Users/dev/AppData/Roaming/npm/codex.cmd",
     "C:/Tools/traecli.exe",
     "C:/Users/dev/AppData/Local/Programs/Qoder/Qoder.exe",
-    "C:/Users/dev/AppData/Local/Programs/Antigravity/Antigravity.exe",
+    "C:/Users/dev/.local/bin/agy.exe",
     "C:/Users/dev/AppData/Local/Programs/WorkBuddy/WorkBuddy.exe",
     "C:/Users/dev/AppData/Local/Programs/Aether/Aether.exe",
     "C:/Users/dev/AppData/Local/Programs/LobsterAI/LobsterAI.exe",
@@ -165,11 +164,6 @@ test("win32-process parsers handle CIM JSON, PowerShell listening ports, netstat
   );
   assert.equal(singleProc.length, 1);
   assert.equal(singleProc[0].pid, 4242);
-
-  const candidates = parseWin32Candidates(singleProc);
-  assert.deepEqual(candidates, [
-    { pid: 4242, csrf: "tok-win-1234", stdinAuth: true },
-  ]);
 
   assert.deepEqual(
     parseWin32ListeningPorts("[51234, 51235, 51234]"),

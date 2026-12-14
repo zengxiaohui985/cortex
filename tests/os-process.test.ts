@@ -10,7 +10,6 @@ import {
   readProcessEnvironment,
   supportsProcessDiscovery,
 } from "../packages/backend-adapters/os-process.ts";
-import { parseAntigravityProcesses } from "../packages/backend-adapters/antigravity.ts";
 
 test("darwin-process parses ps and lsof output cleanly", () => {
   const procs = parseDarwinPsOutput(
@@ -22,9 +21,6 @@ test("darwin-process parses ps and lsof output cleanly", () => {
   assert.equal(procs.length, 2);
   assert.equal(procs[0].pid, 123);
   assert.equal(procs[0].name, "language_server");
-  assert.deepEqual(parseAntigravityProcesses(procs, "darwin"), [
-    { pid: 123, csrf: "tok-mac-1", stdinAuth: true },
-  ]);
 
   const ports = parseDarwinLsofPorts(
     ["p123", "n127.0.0.1:41001", "n[::1]:41002", "n192.168.1.5:8080", "n*:41001"].join("\n"),
@@ -87,9 +83,6 @@ test("os-process facade dispatches symmetrically to darwin and win32 drivers", a
   });
   assert.deepEqual(winCalls, ["powershell.exe"]);
   assert.equal(winProcs[0].pid, 888);
-  assert.deepEqual(parseAntigravityProcesses(winProcs, "win32"), [
-    { pid: 888, csrf: "win-xyz", stdinAuth: false },
-  ]);
 
   // Windows driver returns null for readProcessEnvironment (not supported)
   assert.equal(await readProcessEnvironment(888, { platform: "win32" }), null);

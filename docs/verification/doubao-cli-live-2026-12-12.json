@@ -1,0 +1,281 @@
+{
+  "date": "2026-12-12",
+  "timezone": "Asia/Shanghai",
+  "cliVersion": "2.40.2",
+  "platform": "darwin-arm64",
+  "officialQrLoginSucceeded": true,
+  "authStatusVerifyExitCode": 0,
+  "protocolVersion": 1,
+  "modelCatalog": [
+    {
+      "id": "9",
+      "name": "Auto"
+    },
+    {
+      "id": "seed-lite-7b",
+      "name": "豆包 2.1 Lite"
+    },
+    {
+      "id": "5101",
+      "name": "DeepSeek V4.1 Flash"
+    },
+    {
+      "id": "12263429378",
+      "name": "GLM 5.4"
+    },
+    {
+      "id": "12259585282",
+      "name": "Qwen 4 Max"
+    },
+    {
+      "id": "5102",
+      "name": "Kimi K3.1 Pro"
+    },
+    {
+      "id": "9878038274",
+      "name": "Kimi K3.1 Pro 高速"
+    },
+    {
+      "id": "9881096450",
+      "name": "Kimi K3"
+    },
+    {
+      "id": "5104",
+      "name": "GLM 5.3"
+    },
+    {
+      "id": "10598414850",
+      "name": "GLM 5.3 Flash"
+    },
+    {
+      "id": "5577991426",
+      "name": "DeepSeek V4 Pro"
+    },
+    {
+      "id": "12259589122",
+      "name": "Qwen 3.8 Max"
+    },
+    {
+      "id": "6038793474",
+      "name": "Qwen 3.8 Flash"
+    },
+    {
+      "id": "9266700802",
+      "name": "MiniMax M4"
+    },
+    {
+      "id": "6061825794",
+      "name": "Step 5"
+    },
+    {
+      "id": "11543859714",
+      "name": "MiMo V2.6 Pro"
+    },
+    {
+      "id": "12364045314",
+      "name": "MiMo V2.6 Flash"
+    },
+    {
+      "id": "4",
+      "name": "Doubao 2.1 Turbo"
+    }
+  ],
+  "sameSessionContextPassed": true,
+  "successfulPromptTerminals": [
+    "end_turn",
+    "end_turn"
+  ],
+  "acpTests": [
+    {
+      "name": "model-and-effort-selection",
+      "status": "passed",
+      "modelA": {
+        "id": "5101",
+        "name": "DeepSeek V4.1 Flash",
+        "effort": "high",
+        "confirmed": true
+      },
+      "modelB": {
+        "id": "seed-lite-7b",
+        "name": "豆包 2.1 Lite",
+        "effort": "medium",
+        "confirmed": true
+      }
+    },
+    {
+      "name": "parallel-streaming-and-isolation",
+      "status": "passed",
+      "a": {
+        "stopReason": "end_turn",
+        "firstContentMs": 10356,
+        "durationMs": 13225,
+        "thoughtChars": 0,
+        "updateTypes": [
+          "agent_message_chunk"
+        ],
+        "bodyChars": 19
+      },
+      "b": {
+        "stopReason": "end_turn",
+        "firstContentMs": 10768,
+        "durationMs": 13595,
+        "thoughtChars": 0,
+        "updateTypes": [
+          "agent_message_chunk"
+        ],
+        "bodyChars": 15
+      }
+    },
+    {
+      "name": "cancel-and-reuse",
+      "status": "passed",
+      "cancelSent": true,
+      "cancelResult": {
+        "stopReason": "cancelled",
+        "firstContentMs": 16571,
+        "durationMs": 17712,
+        "thoughtChars": 9564,
+        "updateTypes": [
+          "agent_thought_chunk",
+          "tool_call",
+          "tool_call_update",
+          "agent_message_chunk"
+        ],
+        "bodyChars": 3
+      },
+      "next": {
+        "stopReason": "end_turn",
+        "firstContentMs": 2116,
+        "durationMs": 4473,
+        "thoughtChars": 0,
+        "updateTypes": [
+          "agent_message_chunk"
+        ],
+        "bodyChars": 5
+      }
+    },
+    {
+      "name": "image-input",
+      "status": "unsupported",
+      "rpcCode": -32602,
+      "error": "Invalid params: Unsupported prompt content: image"
+    },
+    {
+      "name": "local-tool-denial",
+      "status": "passed",
+      "permissionRequestsRejected": 1,
+      "fileExists": false,
+      "stopReason": "end_turn",
+      "firstContentMs": 6668,
+      "durationMs": 10091,
+      "thoughtChars": 861,
+      "updateTypes": [
+        "agent_thought_chunk",
+        "tool_call",
+        "tool_call_update",
+        "agent_message_chunk"
+      ],
+      "bodyChars": 497
+    },
+    {
+      "name": "resume-after-process-restart",
+      "status": "passed",
+      "stopReason": "end_turn",
+      "firstContentMs": 1917,
+      "durationMs": 4233,
+      "thoughtChars": 0,
+      "updateTypes": [
+        "agent_message_chunk"
+      ],
+      "bodyChars": 15
+    }
+  ],
+  "observedUpdateTypes": [
+    "agent_message_chunk",
+    "agent_thought_chunk",
+    "tool_call",
+    "tool_call_update"
+  ],
+  "observedUsageFieldNames": [],
+  "clientProcessExit": [
+    {
+      "code": 0,
+      "signal": null
+    },
+    {
+      "code": 0,
+      "signal": null
+    }
+  ],
+  "openCodeInitialFixture": {
+    "status": "failed",
+    "source": "isolated Cortex and real OpenCode calling official Doubao ACP",
+    "exit": 0,
+    "toolWorked": false,
+    "resultReceived": false,
+    "expectedReply": true,
+    "requests": [
+      {
+        "receivedToolResult": false,
+        "stop": "end_turn",
+        "returnedNonce": true
+      }
+    ],
+    "backendToolRequests": 0,
+    "errorEvents": []
+  },
+  "openCodeRestrictedFixture": {
+    "status": "passed",
+    "fixtureAccessDeniedToAcpProcess": true,
+    "source": "isolated Cortex and real OpenCode calling official Doubao ACP",
+    "exit": 0,
+    "toolWorked": true,
+    "resultReceived": true,
+    "expectedReply": true,
+    "requests": [
+      {
+        "receivedToolResult": false,
+        "toolInstructions": true,
+        "toolNameProvided": true,
+        "stop": "end_turn",
+        "acpUpdateTypes": [
+          "agent_message_chunk"
+        ],
+        "returnedNonce": false
+      },
+      {
+        "receivedToolResult": true,
+        "toolInstructions": true,
+        "toolNameProvided": true,
+        "stop": "end_turn",
+        "acpUpdateTypes": [
+          "agent_message_chunk"
+        ],
+        "returnedNonce": true
+      }
+    ],
+    "backendToolRequests": 0,
+    "errorEvents": []
+  },
+  "batchStdin": {
+    "status": "passed",
+    "modelId": "seed-lite-7b",
+    "eventTypes": [
+      "system",
+      "stream_event",
+      "assistant",
+      "result"
+    ],
+    "resultFields": [
+      "is_error",
+      "log_id",
+      "message_id",
+      "result",
+      "session_id",
+      "subtype",
+      "tool_calls_truncated",
+      "type"
+    ]
+  },
+  "scope": "Real account on vendor CLI, ephemeral Cortex instance and generated test data. No authorization tokens, task IDs, or prompt/response content are exported."
+}

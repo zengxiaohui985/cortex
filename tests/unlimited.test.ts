@@ -132,48 +132,50 @@ test("default gateway accepts 64 held requests with both backends and all classe
     store.close();
   }
 });
-test("parallel Antigravity calls keep independent cascade IDs, inputs, answers and cleanup", async () => {
+test("parallel Antigravity calls keep independent ACP sessions, inputs, answers and cleanup", async () => {
   let ids = 0,
     sends = 0,
     release!: () => void;
   const gate = new Promise<void>((resolve) => (release = resolve));
   const inputs = new Map<string, string>();
-  const deleted = new Set<string>();
-  const adapter = new AntigravityAdapter({
-    discover: async () => ({ pid: 0, port: 1, csrf: "owned" }),
-    models: async () => [
-      { id: "fixture", rpcModel: "FIXTURE", inputModalities: ["text"] },
-    ],
-    sleep: async () => {},
-    rpc: async (_endpoint, method, body: any) => {
-      if (method === "StartCascade") return { cascadeId: "owned_" + ++ids };
-      if (method === "SendUserCascadeMessage") {
-        inputs.set(body.cascadeId, body.items[0].text);
-        if (++sends === 2) release();
-        await gate;
-        return {};
-      }
-      if (method === "GetCascadeTrajectory") {
-        await gate;
+  const closed = new Set<string>();
+  const adapter = new AntigravityAdapter(
+    {
+      models: async () => [
+        {
+          id: "fixture",
+          name: "Fixture",
+          inputModalities: ["text"],
+          source: "client_catalog",
+          verification: "declared",
+        },
+      ],
+      openSession: async () => {
+        const sid = "owned_" + ++ids;
         return {
-          status: "CASCADE_RUN_STATUS_IDLE",
-          trajectory: {
-            steps: [
-              {
-                type: "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
-                plannerResponse: { response: "ANSWER_" + body.cascadeId },
-              },
-            ],
+          sessionId: sid,
+          availableModels: [],
+          pid: 1000 + ids,
+          isAlive: true,
+          async prompt(blocks: any[]) {
+            inputs.set(sid, blocks[0]?.text ?? "");
+            if (++sends === 2) release();
+            await gate;
+            return {
+              content: "ANSWER_" + sid,
+              reasoning: "",
+              stopReason: "end_turn",
+              usage: null,
+            };
           },
-        };
-      }
-      if (method === "DeleteCascadeTrajectory") {
-        deleted.add(body.cascadeId);
-        return {};
-      }
-      throw new Error("Unexpected owned RPC");
+          async close() {
+            closed.add(sid);
+          },
+        } as any;
+      },
     },
-  });
+    { reuseSessions: false },
+  );
   const results = await Promise.all([
     adapter.complete("fixture", [{ role: "user", content: "INPUT_A" }]),
     adapter.complete("fixture", [{ role: "user", content: "INPUT_B" }]),
@@ -188,5 +190,5 @@ test("parallel Antigravity calls keep independent cascade IDs, inputs, answers a
     inputs.get("owned_2")!.includes("INPUT_B") &&
       !inputs.get("owned_2")!.includes("INPUT_A"),
   );
-  assert.deepEqual([...deleted].sort(), ["owned_1", "owned_2"]);
+  assert.deepEqual([...closed].sort(), ["owned_1", "owned_2"]);
 });

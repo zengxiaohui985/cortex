@@ -1,5 +1,7 @@
 # 模型管理「智能路由」升级与遗留预算代码清理（2026-12-10）
 
+> 本文记录 v0.5.9 的实现。后续分级冷却、额度重置加分、缓存感知复用与决策流水已于 2026-12-11 合入 main，当前行为及验证范围见[网关架构演进说明](gateway-evolution-2026-12-11.md)。
+
 - **分支**：`feat/smart-routing`（基于 `main` `c17023f` `v0.5.8`，已合并入 `main` 并发布为 `0.5.9`）
 - **提交**：`1f88bf3` — `feat(routing): upgrade auto-switch to smart routing pool and remove legacy budgets`
 - **验证状态**：`npm run typecheck` 通过 · `npm test` 全部通过（含新增 `tests/routing-smart.test.ts` 5 项专项测试）

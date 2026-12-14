@@ -385,8 +385,10 @@ export class CheckinService {
           if (
             result.status === "desktop_started" ||
             result.status === "desktop_running"
-          )
+          ) {
             this.record(backend, result, result.status, null, source);
+            if (!this.stopped) this.onClaimed(backend);
+          }
           return this.save(backend, result);
         } catch (error) {
           return this.save(backend, this.failure(backend, error));

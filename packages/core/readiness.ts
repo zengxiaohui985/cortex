@@ -30,13 +30,16 @@ import { resolveCliSpawn } from "./platform.ts";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { inspectCodex, sharedCodexServer } from "../backend-adapters/codex.ts";
-import { antigravityModels } from "../backend-adapters/antigravity.ts";
+import {
+  antigravityModels,
+  verifyAgyBinary,
+} from "../backend-adapters/antigravity.ts";
 import { BackendError } from "../backend-adapters/error.ts";
 const exec = promisify(execFile);
 /** Historical tested versions for diagnostics only; never an allowlist. */
 export const verifiedClients = {
   codex: "0.165.0-alpha.1.2",
-  antigravity: "2.34.0",
+  antigravity: "1.5.30",
   opencode: "1.18.31",
   phanthy: "2.54.0",
   workbuddy: "5.8.3",
@@ -48,18 +51,6 @@ export async function installedClientVersions() {
   const commands: { id: string; file: string; args: string[] }[] = [
     { id: "codex", file: "codex", args: ["--version"] },
     { id: "opencode", file: "opencode", args: ["--version"] },
-    {
-      id: "antigravity",
-      file: "/usr/bin/plutil",
-      args: [
-        "-extract",
-        "CFBundleShortVersionString",
-        "raw",
-        "-o",
-        "-",
-        "/Applications/Antigravity.app/Contents/Info.plist",
-      ],
-    },
     {
       id: "phanthy",
       file: "/usr/bin/plutil",
@@ -119,6 +110,7 @@ export async function installedClientVersions() {
       }),
     ),
   );
+  const antigravity = await verifyAgyBinary().catch(() => null);
   const workbuddy = await discoverWorkBuddyDesktop().then(
     (e) => e.version,
     () => null,
@@ -132,7 +124,16 @@ export async function installedClientVersions() {
     const layout = findInstalledDesktop("qoder");
     if (layout) qoder = readDesktopVersion(layout);
   } catch {}
-  return { ...versions, workbuddy, trae, minimax, qoder, lobsterai, doubao };
+  return {
+    ...versions,
+    antigravity,
+    workbuddy,
+    trae,
+    minimax,
+    qoder,
+    lobsterai,
+    doubao,
+  };
 }
 export type BackendInspection = { loginRequired?: boolean; models: any[] };
 type Check = {

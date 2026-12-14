@@ -1007,39 +1007,24 @@ test("backend transport capability cannot be enabled by route flags, and explici
     },
   );
 });
-import { AntigravityAdapter } from "../packages/backend-adapters/antigravity.ts";
-test("Antigravity image requests enforce request-local denial of native tools", async () => {
-  const { imageCascadeConfig } =
-    await import("../packages/backend-adapters/antigravity.ts");
+import {
+  AntigravityAdapter,
+  AGY_DENY_RULES,
+} from "../packages/backend-adapters/antigravity.ts";
+test("Antigravity ACP enforces request-local denial of native tools", async () => {
   assert.equal(new AntigravityAdapter().supportsImages, true);
-  assert.equal(new AntigravityAdapter().supportsReasoningSummary, true);
-  const config = imageCascadeConfig("MODEL_TEST");
-  const tools = config.plannerConfig.toolConfig;
+  assert.equal(new AntigravityAdapter().supportsReasoningSummary, false);
   for (const action of [
     "command",
-    "unsandboxed",
     "read_file",
     "write_file",
     "read_url",
     "execute_url",
     "download_url",
     "mcp",
-  ])
-    assert.ok(
-      tools.permissionConfig.effectiveGrants.deny.includes(action + "(*)"),
-    );
-  assert.deepEqual(tools.permissionConfig.effectiveGrants.allow, []);
-  assert.equal(
-    tools.autoInteractionBehavior,
-    "AUTO_INTERACTION_BEHAVIOR_DENY_ALL",
-  );
-});
-import { rpc } from "../packages/backend-adapters/antigravity.ts";
-test("Antigravity global permission changes remain denied before opening a connection", async () => {
-  await assert.rejects(
-    rpc({ pid: 0, port: 1, csrf: "test-only" }, "UpdatePermissionSettings", {}),
-    (error: any) => error.code === "rpc_method_denied",
-  );
+  ]) {
+    assert.ok(AGY_DENY_RULES.includes((action + "(*)") as any));
+  }
 });
 
 test("local admin page bootstraps a browser session without exposing persistent keys or requiring a login form", async () => {

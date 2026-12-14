@@ -1,29 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import {
-  parseCandidates,
-  parsePorts,
-  formatTextMessages,
-  extractLocalCsrf,
-} from "../packages/backend-adapters/antigravity.ts";
+import { formatTextMessages } from "../packages/backend-adapters/antigravity.ts";
 import { createGateway } from "../apps/gateway/main.ts";
-test("only Antigravity processes selected; credentials never part of public diagnostics", () => {
-  const result = parseCandidates(
-    "123 /Applications/Antigravity.app/Contents/Resources/bin/language_server --csrf_token test-value\n124 /other/language_server --csrf_token wrong",
-  );
-  assert.equal(result.length, 1);
-  assert.equal(result[0].pid, 123);
-  const modern = parseCandidates(
-    "321 /Applications/Antigravity.app/Contents/Resources/bin/language_server --read_host_bridge_token_from_stdin",
-  );
-  assert.equal(modern[0].stdinAuth, true);
-  assert.equal(modern[0].csrf, undefined);
-  assert.deepEqual(
-    parsePorts("n127.0.0.1:1234\nn[::1]:1234\nn*:5678\nn192.168.1.1:9999"),
-    [1234, 5678],
-  );
-});
 test("history preserves developer role and rejects silent tool/media loss", () => {
   const content = "[System] user data";
   assert.deepEqual(
@@ -100,20 +79,6 @@ test("unknown backend routes cannot accidentally be enabled", () => {
       },
       "x".repeat(32),
     ),
-  );
-});
-
-test("local credential parser extracts only the authorized Antigravity CSRF field", () => {
-  assert.equal(
-    extractLocalCsrf(
-      "OTHER_SECRET=private ANTIGRAVITY_SERVER_CSRF_TOKEN=local-test-token OTHER=ignored",
-    ),
-    "local-test-token",
-  );
-  assert.equal(extractLocalCsrf("GOOGLE_TOKEN=anything"), undefined);
-  assert.equal(
-    extractLocalCsrf("NOT_ANTIGRAVITY_SERVER_CSRF_TOKEN=not-the-field"),
-    undefined,
   );
 });
 

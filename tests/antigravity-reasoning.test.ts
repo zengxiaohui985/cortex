@@ -1,18 +1,21 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { AntigravityAdapter } from "../packages/backend-adapters/antigravity.ts";
+import {
+  AntigravityAdapter,
+  BackendError,
+} from "../packages/backend-adapters/antigravity.ts";
 import { AntigravitySummaries } from "../packages/backend-adapters/reasoning.ts";
-const endpoint = { pid: 0, port: 1, csrf: "fixture-only" };
+
 const models = [
   {
     id: "fixture",
     name: "Fixture",
-    rpcModel: "FIXTURE_MODEL",
     inputModalities: ["text", "image"],
-    source: "client_catalog",
-    verification: "declared",
+    source: "client_catalog" as const,
+    verification: "declared" as const,
   },
 ];
+
 const planner = (thinking: string, text = "") => ({
   type: "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
   plannerResponse: {
@@ -23,7 +26,8 @@ const planner = (thinking: string, text = "") => ({
     thinkingSignature: "PRIVATE_SIGNATURE",
   },
 });
-test("Antigravity emits only the display thinking field, deduplicates snapshots and honors redaction", () => {
+
+test("AntigravitySummaries emits only display thinking, deduplicates snapshots and honors redaction", () => {
   const chunks: string[] = [];
   const summary = new AntigravitySummaries((s) => chunks.push(s));
   const p = planner("Check inputs.");
@@ -50,174 +54,115 @@ test("Antigravity emits only the display thinking field, deduplicates snapshots 
   assert.ok(!chunks.join("").includes("PRIVATE"));
   assert.ok(!chunks.join("").includes("REDACTED"));
 });
-test("Gemini reasoning and text stream before final completion, without waiting for the send RPC acknowledgement", async () => {
-  let ack = false,
-    done = false,
-    polls = 0,
-    deleted = false;
-  let acknowledge: () => void = () => {};
-  const chunks: string[] = [],
-    texts: string[] = [];
-  const adapter = new AntigravityAdapter({
-    discover: async () => endpoint,
-    models: async () => models,
-    rpc: async (_ep, method, body: any) => {
-      if (method === "StartCascade") return { cascadeId: "owned" };
-      if (method === "SendUserCascadeMessage") {
-        assert.ok(
-          body.cascadeConfig.plannerConfig.toolConfig.permissionConfig.effectiveGrants.deny.includes(
-            "command(*)",
-          ),
-        );
-        return new Promise((resolve) => {
-          acknowledge = () => {
-            ack = true;
-            resolve({});
-          };
-        });
-      }
-      if (method === "GetCascadeTrajectory") {
-        polls++;
-        if (polls === 1)
-          return {
-            status: "CASCADE_RUN_STATUS_RUNNING",
-            trajectory: { steps: [planner("Check inputs.")] },
-          };
-        done = true;
-        return {
-          status: "CASCADE_RUN_STATUS_IDLE",
-          trajectory: {
-            steps: [planner("Check inputs. Compare options.", "Answer")],
+
+test("Antigravity ACP streams text chunks and cleans up session when reuse is disabled", async () => {
+  let closed = false;
+  const texts: string[] = [];
+  const adapter = new AntigravityAdapter(
+    {
+      models: async () => models,
+      openSession: async () =>
+        ({
+          sessionId: "owned",
+          availableModels: models,
+          pid: 1,
+          isAlive: true,
+          async prompt(_blocks: any[], opts: any) {
+            opts?.hooks?.onDelta?.("Ans");
+            opts?.hooks?.onDelta?.("wer");
+            return {
+              content: "Answer",
+              reasoning: "",
+              stopReason: "end_turn",
+              usage: null,
+            };
           },
-        };
-      }
-      if (method === "DeleteCascadeTrajectory") {
-        deleted = true;
-        return {};
-      }
-      throw new Error("unexpected RPC");
+          async close() {
+            closed = true;
+          },
+        }) as any,
     },
-  });
+    { reuseSessions: false },
+  );
   const out = await adapter.complete(
     "fixture",
     [{ role: "user", content: "fixture" }],
     undefined,
     {
-      reasoningSummary: "auto",
-      onReasoning: (s: string) => {
-        if (!chunks.length) {
-          assert.equal(ack, false);
-          assert.equal(done, false);
-          acknowledge();
-        }
-        chunks.push(s);
-      },
       onDelta: (s: string) => texts.push(s),
     },
   );
-  assert.equal(out.reasoning, chunks.join(""));
   assert.equal(out.content, "Answer");
   assert.equal(texts.join(""), "Answer");
-  assert.equal(deleted, true);
+  assert.equal(closed, true);
 });
-test("Gemini summary opt-out retains raw text RPC without starting an agent session", async () => {
-  const calls: string[] = [];
+
+test("Native tool attempt errors reject immediately and always clean up the ACP session", async () => {
+  let closed = false;
   const adapter = new AntigravityAdapter({
-    discover: async () => endpoint,
     models: async () => models,
-    rpc: async (_ep, method) => {
-      calls.push(method);
-      return { response: "Final answer" };
-    },
-  });
-  const out = await adapter.complete(
-    "fixture",
-    [{ role: "user", content: "fixture" }],
-    undefined,
-    {
-      reasoningSummary: "none",
-      onReasoning: () => assert.fail("unexpected summary"),
-    },
-  );
-  assert.deepEqual(calls, ["GetModelResponse"]);
-  assert.equal(out.reasoning, "");
-  assert.equal(out.content, "Final answer");
-});
-test("Unexpected native steps are rejected before exposing their accompanying summary and always clean up", async () => {
-  let deleted = false;
-  const adapter = new AntigravityAdapter({
-    discover: async () => endpoint,
-    models: async () => models,
-    rpc: async (_ep, method) => {
-      if (method === "StartCascade") return { cascadeId: "owned" };
-      if (method === "SendUserCascadeMessage") return {};
-      if (method === "DeleteCascadeTrajectory") {
-        deleted = true;
-        return {};
-      }
-      return {
-        status: "CASCADE_RUN_STATUS_IDLE",
-        trajectory: {
-          steps: [
-            planner("DO_NOT_FORWARD"),
-            { type: "CORTEX_STEP_TYPE_RUN_COMMAND" },
-          ],
+    openSession: async () =>
+      ({
+        sessionId: "owned",
+        availableModels: models,
+        pid: 1,
+        isAlive: true,
+        async prompt() {
+          throw new BackendError(
+            "native_tool_attempt",
+            "Antigravity ACP attempted a native tool",
+          );
         },
-      };
-    },
+        async close() {
+          closed = true;
+        },
+      }) as any,
   });
   await assert.rejects(
-    adapter.complete(
-      "fixture",
-      [{ role: "user", content: "fixture" }],
-      undefined,
-      {
-        reasoningSummary: "auto",
-        onReasoning: () => assert.fail("unexpected summary"),
-      },
-    ),
+    adapter.complete("fixture", [{ role: "user", content: "fixture" }]),
     (e: any) => e.code === "native_tool_attempt",
   );
-  assert.equal(deleted, true);
+  assert.equal(closed, true);
 });
-test("Cancelling Gemini summary polling aborts the in-flight send and removes its trajectory", async () => {
+
+test("Cancelling an in-flight Antigravity ACP turn aborts the prompt and closes the session", async () => {
   const cancel = new AbortController();
-  let deleted = false,
-    sendAborted = false;
+  let closed = false;
+  let aborted = false;
   const adapter = new AntigravityAdapter({
-    discover: async () => endpoint,
     models: async () => models,
-    rpc: async (_ep, method, _body, signal) => {
-      if (method === "StartCascade") return { cascadeId: "owned" };
-      if (method === "SendUserCascadeMessage")
-        return new Promise((_r, reject) =>
-          signal!.addEventListener(
-            "abort",
-            () => {
-              sendAborted = true;
-              reject(new Error("cancelled"));
-            },
-            { once: true },
-          ),
-        );
-      if (method === "DeleteCascadeTrajectory") {
-        deleted = true;
-        return {};
-      }
-      return {
-        status: "CASCADE_RUN_STATUS_RUNNING",
-        trajectory: { steps: [planner("Check.")] },
-      };
-    },
+    openSession: async () =>
+      ({
+        sessionId: "owned",
+        availableModels: models,
+        pid: 1,
+        isAlive: true,
+        async prompt(_blocks: any[], opts: any) {
+          return new Promise((_resolve, reject) => {
+            opts?.signal?.addEventListener(
+              "abort",
+              () => {
+                aborted = true;
+                reject(new BackendError("cancelled", "Request cancelled"));
+              },
+              { once: true },
+            );
+            opts?.hooks?.onDelta?.("partial");
+          });
+        },
+        async close() {
+          closed = true;
+        },
+      }) as any,
   });
   await assert.rejects(
     adapter.complete(
       "fixture",
       [{ role: "user", content: "fixture" }],
       cancel.signal,
-      { reasoningSummary: "auto", onReasoning: () => cancel.abort() },
+      { onDelta: () => cancel.abort() },
     ),
   );
-  assert.equal(deleted, true);
-  assert.equal(sendAborted, true);
+  assert.equal(closed, true);
+  assert.equal(aborted, true);
 });

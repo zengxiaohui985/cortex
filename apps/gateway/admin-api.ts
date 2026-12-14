@@ -1,3 +1,4 @@
+import { codeoPaths } from "../../packages/core/phanthy-codeo.ts";
 import type { IncomingMessage, ServerResponse, Server } from "node:http";
 import { networkInterfaces } from "node:os";
 import {
@@ -402,6 +403,7 @@ export async function handleAdminApi(
     clients: locateClients(configs.value.clients ?? {}, {
       rootDir: projectRoot,
     }).map((c) => {
+      if(c.id==="phanthy-client")return {...c,codeoPath:codeoPaths()[0]??null};
       const envVars = CLIENT_AUTH_ENV[c.id];
       return envVars
         ? {

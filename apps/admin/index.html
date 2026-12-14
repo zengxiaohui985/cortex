@@ -6931,8 +6931,9 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
           cAv.style.background = cAvBg;
           const cMeta = text("div", "", "q-name-meta");
           cMeta.append(text("h3", item.name));
-          const cSubText =
-            item.source === "override"
+          const cSubText = item.id === "phanthy-client"
+            ? (item.codeoPath ? "本机 ACP · 已发现 CLI" : "本机 ACP · 未找到 CLI")
+            : item.source === "override"
               ? "自定义路径覆盖"
               : item.source === "auto" || item.source === "env"
                 ? "自动发现 · 登录态有效"
@@ -6995,7 +6996,13 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
           const sum = document.createElement("summary");
           sum.textContent = item.overridePath ? "自定义路径（已设置）" : "自定义路径覆盖";
           fold.append(sum, formRow);
-          card.append(head, pathCode, fold);
+          if (item.id === "phanthy-client") {
+            headRight.replaceChildren(badge(item.codeoPath ? "CLI 已发现" : "CLI 未发现",item.codeoPath ? "good" : "warn"));
+            sum.textContent = "桌面端路径设置";
+            card.append(head, text("code", item.codeoPath || "请安装 phanthy-codeo 或设置 CORTEX_PHANTHY_CODEO", "client-path-code"),
+              text("div", "独立任务在 Cortex 目录运行 npm run phanthy:agent -- 项目目录。登录和模型可用性以 CLI 为准。", "q-tier"),
+              text("div", "桌面端 · 签到、余额和旧版模型通道", "q-tier"), pathCode, fold);
+          } else card.append(head, pathCode, fold);
           grid.append(card);
         }
 

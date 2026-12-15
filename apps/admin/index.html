@@ -155,7 +155,7 @@
             <option value="antigravity-client">Antigravity</option>
             <option value="codex-client">Codex</option>
             <option value="phanthy-client">PhanthyWork（历史）</option>
-            <option value="workbuddy-client">WorkBuddy</option>
+            <option value="workbuddy-client">CodeBuddy CLI</option>
             <option value="trae-client">Trae</option>
             <option value="qoder-client">Qoder</option>
             <option value="minimax-client">MiniMax Code</option>
@@ -1656,7 +1656,6 @@
         quotaReport = null,
         quotaSequence = 0,
         quotaLoading = false,
-        refreshingPhanthy = false,
         editingAlias = null,
         routeBackendFilter = "",
         logPage = 1,
@@ -2394,7 +2393,7 @@
             "codex-client": "Codex",
             "antigravity-client": "Antigravity",
             "phanthy-client": "PhanthyWork",
-            "workbuddy-client": "WorkBuddy",
+            "workbuddy-client": "CodeBuddy CLI",
             "trae-client": "Trae",
             "qoder-client": "Qoder",
             "minimax-client": "MiniMax Code",
@@ -3441,7 +3440,7 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
       const BASE_RP_BACKENDS = [
         ["codex-client", "Codex"],
         ["antigravity-client", "Antigravity"],
-        ["workbuddy-client", "WorkBuddy"],
+        ["workbuddy-client", "CodeBuddy CLI"],
         ["trae-client", "Trae"],
         ["qoder-client", "Qoder"],
         ["minimax-client", "MiniMax Code"],
@@ -5616,12 +5615,9 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
               const t = w.resetsAt ? Date.parse(w.resetsAt) : NaN;
               return Number.isFinite(t) && t > Date.now() && t - Date.now() <= 24 * 3600 * 1000;
             });
-            const isPhanthy = backend.backend === "phanthy-client";
             const checkedAt = group?.credits?.updatedAt || backend.checkedAt;
-            const stale = backend.cached || Date.now() - Date.parse(checkedAt) > 90000;
-            const statusPill = isPhanthy && (!group || stale)
-              ? text("span", group ? "上次余额" : "待同步", "badge warn")
-              : !group
+            const stale = Date.now() - Date.parse(checkedAt) > 90000;
+            const statusPill = !group
               ? text("span", backend.status === "not_provided" ? "暂未提供" : "未登录", "badge")
               : soonReset
                 ? text("span", "临期优先", "badge warn")
@@ -5633,7 +5629,7 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
               card.append(
                 text(
                   "p",
-                  isPhanthy ? "暂无余额记录，点击下方按钮同步。" : backend.status === "not_provided"
+                  backend.status === "not_provided"
                     ? "暂未提供"
                     : "未登录或暂不可读",
                   "muted quota-empty",
@@ -5709,31 +5705,6 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
               }
               row.append(text("div", quotaReset(item.resetsAt), "quota-reset"));
               card.append(row);
-            }
-            if (isPhanthy) {
-              if (group) card.append(text("div", "更新于 " + new Date(checkedAt).toLocaleString("zh-CN", {hour12:false}), "quota-reset"));
-              const button = text("button", refreshingPhanthy ? "同步中…" : "刷新积分", "small");
-              button.type = "button";
-              button.disabled = refreshingPhanthy;
-              button.title = "优先直接查询 PhanthyWork 云端积分；若本地登录态不可用，才回退临时启动桌面端。";
-              button.onclick = () => busy(button, async () => {
-                if (refreshingPhanthy) return;
-                refreshingPhanthy = true;
-                button.textContent = "同步中…";
-                try {
-                  const result = await api("quotas/phanthy/refresh", {
-                    method: "POST", body: JSON.stringify({ confirm: true }),
-                  });
-                  quotaSequence++;
-                  quotaReport.backends = quotaReport.backends.map(b => b.backend === result.backend ? result : b);
-                  const ok = result.status === "available";
-                  notice(ok ? "PhanthyWork 积分已同步。" : result.cached ? "本次未能同步，显示上次余额。" : "未读取到积分，请检查桌面端登录状态。", !ok);
-                } finally {
-                  refreshingPhanthy = false;
-                  renderQuotas();
-                }
-              });
-              card.append(button);
             }
             cards.append(card);
         }
@@ -5825,7 +5796,7 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
       function uaBackendLabel(b) {
         if (b === "antigravity-client") return "Antigravity";
         if (b === "codex-client") return "Codex";
-        if (b === "workbuddy-client") return "WorkBuddy";
+        if (b === "workbuddy-client") return "CodeBuddy CLI";
         if (b === "phanthy-client") return "Phanthy";
         if (b === "trae-client") return "Trae";
         if (b === "qoder-client") return "Qoder";
@@ -6913,7 +6884,77 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
           const headRight = text("div", "", "actions");
           headRight.style.gap = "6px";
           headRight.append(clientSourceBadge(item.source));
-          if (item.authRequired) {
+          if (item.id === "workbuddy-client" && item.cloudOAuth) {
+            const oauth = item.cloudOAuth;
+            if (oauth.authorized) {
+              const b = badge("云端已授权", "good");
+              const exp = oauth.expiresAt ? oauth.expiresAt.slice(0, 10) : "";
+              b.title = [
+                oauth.nickname ? `账号：${oauth.nickname}` : "",
+                exp ? `有效期至：${exp}` : "",
+              ]
+                .filter(Boolean)
+                .join(" · ");
+              headRight.append(b);
+              const revokeBtn = text("button", "解绑", "small");
+              revokeBtn.type = "button";
+              revokeBtn.onclick = () =>
+                busy(revokeBtn, async () => {
+                  const res = await api(
+                    "clients/workbuddy-client/oauth/revoke",
+                    { method: "POST" },
+                  );
+                  clientsState = res;
+                  renderClientsPanel();
+                  await refresh();
+                  notice("已解绑 CodeBuddy CLI 云端签到/余额授权。");
+                });
+              headRight.append(revokeBtn);
+            } else {
+              const oauthBtn = text(
+                "button",
+                oauth.expired ? "重新网页授权" : "网页授权签到/余额",
+                "primary small",
+              );
+              oauthBtn.type = "button";
+              oauthBtn.onclick = () =>
+                busy(oauthBtn, async () => {
+                  oauthBtn.textContent = "等待登录…";
+                  const started = await api(
+                    "clients/workbuddy-client/oauth/start",
+                    { method: "POST" },
+                  );
+                  if (started?.authUrl) {
+                    window.open(started.authUrl, "_blank", "noopener");
+                    notice(
+                      "已打开腾讯官方登录页，请在浏览器中完成扫码确认。",
+                    );
+                  }
+                  const deadline = Date.now() + 180000;
+                  while (Date.now() < deadline) {
+                    await new Promise((r) => setTimeout(r, 2000));
+                    const st = await api(
+                      "clients/workbuddy-client/oauth/status",
+                    );
+                    if (st?.authorized) {
+                      clientsState = await api("clients");
+                      renderClientsPanel();
+                      await refresh();
+                      notice(
+                        `CodeBuddy CLI 云端授权成功${st.nickname ? "（" + st.nickname + "）" : ""}，签到与积分余额已免桌面端生效。`,
+                      );
+                      return;
+                    }
+                    if (st?.error) {
+                      throw new Error("授权未完成：" + st.error);
+                    }
+                    if (!st?.pending) break;
+                  }
+                  throw new Error("网页登录超时，请重试。");
+                });
+              headRight.append(oauthBtn);
+            }
+          } else if (item.authRequired) {
             if (item.authorized) {
               headRight.append(badge("已授权", "good"));
             } else {
@@ -6957,11 +6998,15 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
           cMeta.append(text("h3", item.name));
           const cSubText = item.id === "phanthy-client"
             ? (item.codeoPath ? "本机 ACP · 已发现 CLI" : "本机 ACP · 未找到 CLI")
-            : item.source === "override"
-              ? "自定义路径覆盖"
-              : item.source === "auto" || item.source === "env"
-                ? "自动发现 · 登录态有效"
-                : "暂未检测到本机安装";
+            : item.id === "workbuddy-client" && item.standaloneCli
+              ? (item.cloudOAuth?.authorized
+                  ? `CodeBuddy CLI · 免开桌面端（${item.cloudOAuth.nickname || "云端已授权"}）`
+                  : "CodeBuddy CLI · 免开桌面端")
+              : item.source === "override"
+                ? "自定义路径覆盖"
+                : item.source === "auto" || item.source === "env"
+                  ? "自动发现 · 登录态有效"
+                  : "暂未检测到本机安装";
           cMeta.append(text("div", cSubText, "q-tier"));
           cNameWrap.append(cAv, cMeta);
           head.append(cNameWrap, headRight);

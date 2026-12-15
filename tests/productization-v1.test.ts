@@ -46,7 +46,9 @@ test("locateClients prioritizes override > env > auto without bundled runtimes a
 
   assert.equal(byId["antigravity-client"].found, false);
   assert.equal(byId["antigravity-client"].source, "not_found");
-  assert.equal(byId["workbuddy-client"].source, "unsupported_platform");
+  assert.equal(byId["workbuddy-client"].found, false);
+  assert.equal(byId["workbuddy-client"].source, "not_found");
+  assert.equal(byId["phanthy-client"].source, "unsupported_platform");
 });
 
 test("validateConfig accepts clients, providers, and openai:<id> routes while rejecting plaintext apiKey", () => {

@@ -175,7 +175,7 @@ npm run key -- inference   # 查看默认推理 API Key
 如果你想深入了解配置细节、接入新的客户端后端，或查看技术演进与基准测试：
 
 - [使用与配置指南](docs/usage.md)
-- [PhanthyWork 仅支持本机 ACP 任务，桌面端用于签到和积分查询](docs/phanthy-local-acp.md)
+- [PhanthyWork 仅支持本机 ACP 任务，桌面端用于签到，积分直接查询云端](docs/phanthy-local-acp.md)
 - [后端接入准则](docs/backend-integration.md)
 - [Cortex v2 健壮性加固、性能优化与架构演进报告](docs/cortex-v2-hardening-and-refactor-2026-12-06.md)
 - [Windows 客户端稳定性修复与验收步骤（2026-12-13）](docs/windows-reliability-2026-12-13.md)

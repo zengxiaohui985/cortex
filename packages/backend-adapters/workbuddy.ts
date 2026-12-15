@@ -264,7 +264,9 @@ export class WorkBuddyAdapter {
             ? this.cachedCatalog
             : workBuddyCatalog(
                 session,
-                JSON.parse(await readFile(runtime.endpoint.product, "utf8")),
+                runtime.endpoint.product
+                  ? JSON.parse(await readFile(runtime.endpoint.product, "utf8"))
+                  : null,
                 runtime.endpoint.version,
               );
         if (this.reuseSessions) this.cachedCatalog = catalog;

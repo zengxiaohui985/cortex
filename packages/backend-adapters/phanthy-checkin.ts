@@ -114,16 +114,6 @@ const native = {
     }));
   },
 };
-export async function ensurePhanthyDesktop() {
-  const path = native.path();
-  if (
-    !path ||
-    !isAbsolute(path) ||
-    !/^PhanthyWork\.(app|exe)$/i.test(basename(path))
-  )
-    throw Error("desktop_missing");
-  return native.run(path, "claim");
-}
 export async function phanthyCheckin(
   action: string,
   ctx: CheckinContext,

@@ -45,8 +45,6 @@ import { schedulingIdentity } from "../../packages/core/workloads.ts";
 import { resourcePolicy } from "../../packages/core/resource-limits.ts";
 import { requestTimeoutMs } from "../../packages/backend-adapters/deadline.ts";
 import { ReadinessService } from "../../packages/core/readiness.ts";
-import { PhanthyWallet } from "../../packages/core/phanthy-wallet.ts";
-import { ensurePhanthyDesktop } from "../../packages/backend-adapters/phanthy-checkin.ts";
 import { QuotaService } from "../../packages/core/quota.ts";
 import { RoutingPool } from "../../packages/core/routing-pool.ts";
 import { ConversationTracker } from "../../packages/core/conversation-tracker.ts";
@@ -227,8 +225,6 @@ export function createGateway(
   const readiness =
     options.readiness ??
     (!options.adapters ? new ReadinessService({ useSharedPool: true }) : null);
-  const phanthyWallet = options.phanthyWallet ?? (options.adapters || options.quotas ? undefined :
-    new PhanthyWallet(store.db, readPhanthyCredits, ensurePhanthyDesktop));
   const quotas =
     options.quotas ??
     new QuotaService(
@@ -237,13 +233,13 @@ export function createGateway(
         : {
             "codex-client": readCodexQuota,
             "antigravity-client": readAntigravityQuota,
+            "phanthy-client": readPhanthyCredits,
             "workbuddy-client": readWorkBuddyCredits,
             "trae-client": readTraeQuota,
             "qoder-client": readQoderQuota,
             "minimax-client": readMiniMaxQuota,
             "lobsterai-client": readLobsterAIQuota,
           },
-      Date.now, phanthyWallet,
     );
   const checkins =
     options.checkins ??
@@ -253,7 +249,6 @@ export function createGateway(
       Date.now,
       (backend) => {
         quotas.invalidate?.(backend);
-        if (backend === "phanthy-client") void phanthyWallet?.refresh(false).catch(() => {});
       },
     );
   const routingPool: RoutingPool = options.routingPool ?? new RoutingPool({ db: store.db });
@@ -350,7 +345,7 @@ export function createGateway(
       if (url.pathname.startsWith("/v1/"))
         res.setHeader("x-cortex-request-id", id);
       if (req.method === "GET" && url.pathname === "/healthz")
-        return json(res, 200, { status: "ok", version: "0.5.25" });
+        return json(res, 200, { status: "ok", version: "0.5.26" });
       if (
         url.pathname === "/admin" ||
         url.pathname === "/admin/" ||
@@ -435,7 +430,6 @@ export function createGateway(
           requestBudgetMs,
           readiness,
           quotas,
-          phanthyWallet,
           checkins,
           routingPool,
           inferenceKeys,
@@ -560,11 +554,9 @@ export function createGateway(
   server.requestTimeout = 30000;
   server.headersTimeout = 10000;
   server.on("listening", () => {
-    phanthyWallet?.start();
     checkins.start();
   });
   server.on("close", () => {
-    phanthyWallet?.stop();
     checkins.stop();
     if (!options.store) store.close();
   });
@@ -603,7 +595,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     );
   server.listen(config.port, config.host || "127.0.0.1", () =>
     console.log(
-      `Cortex v0.5.25 — 多端归一，智路由你 (:${config.port}; http://127.0.0.1:${config.port}/admin)`,
+      `Cortex v0.5.26 — 多端归一，智路由你 (:${config.port}; http://127.0.0.1:${config.port}/admin)`,
     ),
   );
   for (const signal of ["SIGINT", "SIGTERM"] as const)

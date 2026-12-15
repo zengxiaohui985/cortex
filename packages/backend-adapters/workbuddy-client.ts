@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { promisify } from "node:util";
 import { createConnection, type Socket } from "node:net";
 import {
@@ -10,7 +10,7 @@ import {
   realpath,
 } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash, randomUUID, randomBytes } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
@@ -605,6 +605,177 @@ const ownedRuntimes = new Set<WorkBuddyRuntime>();
 export async function disposeWorkBuddyRuntimes() {
   await Promise.allSettled([...ownedRuntimes].map((runtime) => runtime.stop()));
 }
+export function isStandaloneCodeBuddyCliPath(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  if (/\.app(?:[\\/]|$)/i.test(trimmed)) return false;
+  if (/workbuddy(?:-app)?\.exe$/i.test(trimmed)) return false;
+  const base = (trimmed.split(/[\\/]/).pop() ?? "").toLowerCase();
+  return /^(?:codebuddy(?:-code)?|cbc)(?:\.(?:cmd|exe|bat))?$/.test(base);
+}
+export async function discoverCodeBuddyCli(): Promise<{
+  cli: string;
+  version: string;
+  config: string;
+} | null> {
+  if (process.env.CORTEX_WORKBUDDY_DISABLE_STANDALONE_CLI === "1") return null;
+  const envCli = process.env.CORTEX_CODEBUDDY_CLI?.trim();
+  const located = locateClients().find((c) => c.id === "workbuddy-client");
+  const candidates = [envCli, located?.path].filter(
+    (x): x is string => Boolean(x && isStandaloneCodeBuddyCliPath(x)),
+  );
+  for (const candidate of candidates) {
+    try {
+      const info = await stat(candidate);
+      if (!info.isFile()) continue;
+      let version = "cli";
+      try {
+        const isCmd = process.platform === "win32" && /\.(?:cmd|bat)$/i.test(candidate);
+        const { stdout } = isCmd
+          ? await exec(
+              process.env.ComSpec || "cmd.exe",
+              ["/d", "/s", "/c", candidate, "--version"],
+              { timeout: 5000, maxBuffer: 8192, windowsHide: true },
+            )
+          : await exec(candidate, ["--version"], {
+              timeout: 5000,
+              maxBuffer: 8192,
+              windowsHide: true,
+            });
+        const matched = stdout.trim().match(/\d+\.\d+[^\s]*/);
+        if (matched) version = matched[0];
+      } catch {}
+      return {
+        cli: candidate,
+        version,
+        config: join(homedir(), ".codebuddy"),
+      };
+    } catch {}
+  }
+  return null;
+}
+function spawnStandaloneCodeBuddyServe(
+  cli: string,
+  password: string,
+  cwd: string,
+  signal?: AbortSignal,
+): Promise<{ child: ChildProcess; pid: number; port: number; origin: string }> {
+  return new Promise((resolve, reject) => {
+    const args = [
+      "--serve",
+      "--host",
+      "127.0.0.1",
+      "--port",
+      "0",
+      "--auth",
+      "password",
+      "--no-session-persistence",
+      "--tools",
+      "",
+      "--strict-mcp-config",
+      "--mcp-config",
+      '{"mcpServers":{}}',
+      "--setting-sources",
+      "",
+      "--settings",
+      '{"disableAllHooks":true}',
+      "--system-prompt",
+      "Continue the supplied conversation as a model. Local tools are disabled. Functions described in the conversation belong to the external client; output their requested text protocol without executing them.",
+    ];
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      CODEBUDDY_GATEWAY_AUTH: "password",
+      CODEBUDDY_GATEWAY_PASSWORD: password,
+      CODEBUDDY_GATEWAY_DISABLE_API_DOCS: "1",
+      DISABLE_TELEMETRY: "1",
+      DISABLE_AUTOUPDATER: "1",
+      CODEBUDDY_DISABLE_CRON: "1",
+      CODEBUDDY_DISABLE_AUTO_MEMORY: "1",
+      CODEBUDDY_DISABLE_SYSTEM_REMINDER_MD: "1",
+      CODEBUDDY_CODE_DISABLE_SESSION_SUMMARY: "1",
+      CODEBUDDY_DISABLE_IDE: "1",
+    };
+    const isCmd = process.platform === "win32" && /\.(?:cmd|bat)$/i.test(cli);
+    const child = isCmd
+      ? spawn(process.env.ComSpec || "cmd.exe", ["/d", "/s", "/c", cli, ...args], {
+          cwd,
+          env,
+          stdio: ["ignore", "pipe", "pipe"],
+          windowsHide: true,
+        })
+      : spawn(cli, args, {
+          cwd,
+          env,
+          stdio: ["ignore", "pipe", "pipe"],
+          windowsHide: true,
+        });
+    let settled = false;
+    const finish = (err: Error | null, value?: { child: ChildProcess; pid: number; port: number; origin: string }) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+      if (err) {
+        try {
+          child.kill("SIGTERM");
+        } catch {}
+        reject(err);
+      } else {
+        resolve(value!);
+      }
+    };
+    const onAbort = () => {
+      finish(
+        signal?.reason instanceof Error
+          ? signal.reason
+          : new BackendError("aborted", "请求已取消。"),
+      );
+    };
+    if (signal?.aborted) {
+      onAbort();
+      return;
+    }
+    signal?.addEventListener("abort", onAbort, { once: true });
+    const timer = setTimeout(() => {
+      finish(
+        new BackendError(
+          "upstream_timeout",
+          "CodeBuddy CLI 启动超时，请检查本机 codebuddy 命令和登录状态。",
+          "workbuddy_cli_start_timeout",
+        ),
+      );
+    }, 25000);
+    const onChunk = (chunk: Buffer) => {
+      const text = chunk.toString("utf8");
+      const m = text.match(/https?:\/\/127\.0\.0\.1:(\d+)/);
+      if (m && child.pid) {
+        const port = Number(m[1]);
+        if (port > 0) {
+          finish(null, {
+            child,
+            pid: child.pid,
+            port,
+            origin: `http://127.0.0.1:${port}`,
+          });
+        }
+      }
+    };
+    child.stdout?.on("data", onChunk);
+    child.stderr?.on("data", onChunk);
+    child.once("error", () => finish(unavailable()));
+    child.once("exit", () => {
+      if (!settled) {
+        finish(
+          new BackendError(
+            "workbuddy_unavailable",
+            "CodeBuddy CLI 启动异常退出，请检查安装和登录状态。",
+            "workbuddy_cli_early_exit",
+          ),
+        );
+      }
+    });
+  });
+}
 export class WorkBuddyRuntime {
   readonly sessionId = "cortex-" + randomUUID();
   readonly password = randomBytes(32).toString("base64url");
@@ -615,6 +786,7 @@ export class WorkBuddyRuntime {
   private runtimeId?: string;
   private sidecar?: WorkBuddySidecar;
   private bootstrapHost?: WorkBuddyBootstrapHost;
+  private cliChild?: ChildProcess;
   private connectionHeaders: Record<string, string> = {};
   private next = 0;
   private closed = false;
@@ -623,6 +795,81 @@ export class WorkBuddyRuntime {
     const runtime = new WorkBuddyRuntime();
     try {
       signal?.throwIfAborted();
+      const standaloneCli = !accountOnly ? await discoverCodeBuddyCli() : null;
+      if (standaloneCli) {
+        runtime.endpoint = {
+          app: dirname(standaloneCli.cli),
+          version: standaloneCli.version,
+          cli: standaloneCli.cli,
+          product: "",
+          config: standaloneCli.config,
+        };
+        runtime.cwd = await realpath(
+          await mkdtemp(join(tmpdir(), "cortex-codebuddy-cli-")),
+        );
+        ownedRuntimes.add(runtime);
+        signal?.throwIfAborted();
+        const started = await spawnStandaloneCodeBuddyServe(
+          standaloneCli.cli,
+          runtime.password,
+          runtime.cwd,
+          signal,
+        );
+        runtime.cliChild = started.child;
+        runtime.pid = started.pid;
+        runtime.base = started.origin;
+        signal?.throwIfAborted();
+        const health = await runtime.json(
+          "/api/v1/health",
+          "GET",
+          undefined,
+          signal,
+        );
+        if (health?.data?.status !== "ok") throw unavailable();
+        if (Number.isSafeInteger(health?.data?.pid) && health.data.pid > 0) {
+          runtime.pid = health.data.pid;
+        }
+        const authStatus = await runtime
+          .json("/api/v1/auth/account/status", "GET", undefined, signal)
+          .catch(() => null);
+        if (authStatus && authStatus?.data?.authenticated === false) {
+          throw new BackendError(
+            "workbuddy_login_required",
+            "CodeBuddy CLI 尚未登录，请先在终端运行 codebuddy 完成登录。",
+            "workbuddy_login_required",
+          );
+        }
+        const con = await runtime.json(
+          "/api/v1/acp/connect",
+          "POST",
+          undefined,
+          signal,
+        );
+        if (
+          typeof con.connectionId !== "string" ||
+          !con.connectionId ||
+          typeof con.sessionToken !== "string" ||
+          !con.sessionToken
+        )
+          throw unavailable();
+        runtime.connectionHeaders = {
+          "acp-connection-id": con.connectionId,
+          "acp-session-token": con.sessionToken,
+        };
+        await runtime.request(
+          "initialize",
+          {
+            protocolVersion: 1,
+            clientCapabilities: {
+              fs: { readTextFile: false, writeTextFile: false },
+              terminal: false,
+            },
+            clientInfo: { name: "cortex", version: "0.5.26" },
+          },
+          signal,
+        );
+        return runtime;
+      }
       const independent = workBuddyBootstrapEnabled();
       runtime.endpoint = await discoverWorkBuddyForExecution();
       runtime.cwd = await realpath(
@@ -698,7 +945,7 @@ export class WorkBuddyRuntime {
             fs: { readTextFile: false, writeTextFile: false },
             terminal: false,
           },
-          clientInfo: { name: "cortex", version: "0.5.25" },
+          clientInfo: { name: "cortex", version: "0.5.26" },
         },
         signal,
       );
@@ -893,6 +1140,25 @@ export class WorkBuddyRuntime {
   private async stopOnce() {
     this.closed = true;
     try {
+      if (this.cliChild) {
+        const child = this.cliChild;
+        this.cliChild = undefined;
+        try {
+          if (child.exitCode === null) child.kill("SIGTERM");
+        } catch {}
+        const targetPid = this.pid ?? child.pid;
+        if (targetPid) {
+          const until = Date.now() + 4000;
+          while (!gone(targetPid) && Date.now() < until) await delay(80);
+          if (!gone(targetPid)) {
+            try {
+              process.kill(targetPid, "SIGKILL");
+            } catch {}
+            const killUntil = Date.now() + 2000;
+            while (!gone(targetPid) && Date.now() < killUntil) await delay(80);
+          }
+        }
+      }
       if (this.bootstrapHost) {
         try {
           await this.bootstrapHost.stop();
@@ -1001,7 +1267,7 @@ export function workBuddyCatalog(
     const meta = m._meta ?? {},
       positive = (n: any) => Number.isSafeInteger(n) && n > 0;
     const context = meta.maxInputTokens,
-      output = known?.maxOutputTokens;
+      output = known?.maxOutputTokens ?? meta.maxOutputTokens ?? (product ? undefined : 65536);
     return [
       {
         id: m.modelId,
@@ -1127,9 +1393,9 @@ export class WorkBuddyClient {
           cwd: runtime.cwd,
           mcpServers: [],
         });
-        const product = JSON.parse(
-          await readFile(runtime.endpoint.product, "utf8"),
-        );
+        const product = runtime.endpoint.product
+          ? JSON.parse(await readFile(runtime.endpoint.product, "utf8"))
+          : null;
         const models = workBuddyCatalog(
           session,
           product,
@@ -1160,6 +1426,7 @@ export class WorkBuddyClient {
 export const workBuddyClient = new WorkBuddyClient();
 export const workBuddyModels = () => workBuddyClient.models(true);
 export const inspectWorkBuddy = async () => {
-  await discoverWorkBuddyForExecution();
+  const cli = await discoverCodeBuddyCli();
+  if (!cli) await discoverWorkBuddyForExecution();
   return { models: await workBuddyClient.models() };
 };

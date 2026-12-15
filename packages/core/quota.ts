@@ -561,7 +561,6 @@ export function lobsterAICreditQuota(value: any): QuotaData {
 }
 
 export class QuotaService {
-  private wallet?:import("./phanthy-wallet.ts").PhanthyWallet;
   private cache = new Map<string, { until: number; value: BackendQuota }>();
   private pending = new Map<string, Promise<BackendQuota>>();
   private readers: Record<string, () => Promise<QuotaData>>;
@@ -569,9 +568,7 @@ export class QuotaService {
   constructor(
     readers: Record<string, () => Promise<QuotaData>>,
     now = Date.now,
-    wallet?:import("./phanthy-wallet.ts").PhanthyWallet,
   ) {
-    this.wallet=wallet;
     this.readers = readers;
     this.now = now;
   }
@@ -622,8 +619,8 @@ export class QuotaService {
     const backends = await Promise.all([
       this.read("codex-client", "Codex", force),
       this.read("antigravity-client", "Antigravity", force),
-      this.wallet?.read(force) ?? this.read("phanthy-client", "PhanthyWork", force),
-      this.read("workbuddy-client", "WorkBuddy", force),
+      this.read("phanthy-client", "PhanthyWork", force),
+      this.read("workbuddy-client", "CodeBuddy CLI", force),
       this.read("trae-client", "Trae", force),
       this.read("qoder-client", "Qoder", force),
       this.read("minimax-client", "MiniMax Code", force),

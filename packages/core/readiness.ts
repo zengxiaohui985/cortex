@@ -17,6 +17,7 @@ import {
   verifyTraeBinary,
 } from "../backend-adapters/trae-client.ts";
 import {
+  discoverCodeBuddyCli,
   discoverWorkBuddyDesktop,
   workBuddyDormantMessage,
   inspectWorkBuddy,
@@ -111,10 +112,15 @@ export async function installedClientVersions() {
     ),
   );
   const antigravity = await verifyAgyBinary().catch(() => null);
-  const workbuddy = await discoverWorkBuddyDesktop().then(
-    (e) => e.version,
-    () => null,
-  );
+  const workbuddy =
+    (await discoverCodeBuddyCli().then(
+      (c) => (c ? `cli ${c.version}` : null),
+      () => null,
+    )) ??
+    (await discoverWorkBuddyDesktop().then(
+      (e) => e.version,
+      () => null,
+    ));
   const trae = await verifyTraeBinary().catch(() => null);
   const minimax = await verifyMiniMaxBinary().catch(() => null);
   const lobsterai = await readLobsterAIDesktopVersion().catch(() => null);

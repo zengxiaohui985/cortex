@@ -357,77 +357,42 @@ test("Phanthy point precision, zero, missing and invalid amounts remain distinct
     { groups: [] },
   );
 });
-test("official wallet query is GET-only, limited to the verified desktop control port and carries no model credentials", async () => {
+test("Phanthy joins normal quota polling and discards old balances after a cloud failure", async () => {
+  let now = Date.now();
   let calls = 0;
-  const gateway = {
-    source: "desktop-process",
-    pid: 123,
-    baseURL: "http://127.0.0.1:40001/v1",
-    controlPort: 40002,
-  };
-  const run = (g: any) =>
-    readPhanthyCredits({
-      discover: async () => g,
-      fetch: async (input, init) => {
+  const service = new QuotaService({
+    "codex-client": async () =>
+      codexQuota({ rateLimits: { primary: { usedPercent: 1 } } }),
+    "phanthy-client": () => readPhanthyCredits({
+      cloud: async () => {
         calls++;
-        assert.equal(
-          String(input),
-          "http://127.0.0.1:40002/api/credits-usage",
-        );
-        assert.equal(init?.method, "GET");
-        assert.equal(init?.redirect, "error");
-        assert.equal(init?.credentials, "omit");
-        assert.equal(init?.headers, undefined);
-        assert.equal(init?.body, undefined);
-        return new Response(
-          JSON.stringify({
-            available: true,
-            balance: { availablePoints: 6358, reservedPoints: 0 },
-          }),
-        );
+        if (calls === 2) throw Error("PRIVATE");
+        if (calls === 3) return { available: false, reason: "PRIVATE" };
+        return { available: true, balance: { availablePoints: calls === 1 ? 35 : 0 } };
       },
-    });
-  assert.equal((await run(gateway)).groups[0].credits?.availablePoints, 6358);
-  for (const g of [
-    { ...gateway, source: "environment" },
-    { ...gateway, controlPort: 40001 },
-    { ...gateway, pid: 0 },
-    { ...gateway, controlPort: 65536 },
-    { ...gateway, baseURL: "https://outside.invalid/v1" },
-  ])
-    await assert.rejects(run(g));
-  assert.equal(calls, 1);
-});
-test("Phanthy unavailable wallet never becomes zero or leaks raw account errors; other quota readers still succeed", async () => {
-  const gateway = {
-    source: "desktop-process",
-    pid: 123,
-    baseURL: "http://127.0.0.1:40001/v1",
-    controlPort: 40002,
-  };
-  for (const response of [
-    () => new Response("PRIVATE", { status: 500 }),
-    () => new Response(JSON.stringify({ available: false, reason: "PRIVATE" })),
-    () => new Response("invalid JSON PRIVATE"),
-  ]) {
-    const service = new QuotaService({
-      "codex-client": async () =>
-        codexQuota({ rateLimits: { primary: { usedPercent: 1 } } }),
-      "phanthy-client": () =>
-        readPhanthyCredits({
-          discover: async () => gateway,
-          fetch: async () => response(),
-        }),
-    });
+    }),
+  }, () => now);
+  const read = async () => {
     const report = await service.report();
     assert.equal(report.backends[0].status, "available");
-    const phanthy = report.backends.find(
-      (b) => b.backend === "phanthy-client",
-    )!;
-    assert.equal(phanthy.status, "unavailable");
-    assert.deepEqual(phanthy.groups, []);
     assert.ok(!JSON.stringify(report).includes("PRIVATE"));
+    return report.backends.find(b => b.backend === "phanthy-client")!;
+  };
+  const [a, b] = await Promise.all([read(), read()]);
+  assert.equal(a.groups[0].credits?.availablePoints, 35);
+  assert.equal(a, b);
+  now += 59000;
+  assert.equal(await read(), a);
+  assert.equal(calls, 1);
+  now += 1000;
+  for (let i = 0; i < 2; i++) {
+    const failed = await read();
+    assert.equal(failed.status, "unavailable");
+    assert.deepEqual(failed.groups, []);
+    now += 10000;
   }
+  assert.equal((await read()).groups[0].credits?.availablePoints, 0);
+  assert.equal(calls, 4);
 });
 test("Phanthy direct cloud credits query works without desktop, refreshes once on 401, and maps wallet/plan/usage fields", async () => {
   let tokenPhase = 0;

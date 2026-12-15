@@ -23,6 +23,12 @@ import { miniMaxClient } from "../../packages/backend-adapters/minimax-client.ts
 import { lobsterAIClient } from "../../packages/backend-adapters/lobsterai-client.ts";
 import { doubaoClient } from "../../packages/backend-adapters/doubao-client.ts";
 import { clearAntigravityCache } from "../../packages/backend-adapters/antigravity.ts";
+import { isStandaloneCodeBuddyCliPath } from "../../packages/backend-adapters/workbuddy-client.ts";
+import {
+  getCodeBuddyOAuthStatus,
+  revokeCodeBuddyOAuth,
+  startCodeBuddyOAuth,
+} from "../../packages/backend-adapters/codebuddy-cloud.ts";
 
 export type AdminApiDeps = {
   server: Server;
@@ -37,7 +43,6 @@ export type AdminApiDeps = {
   requestBudgetMs: number;
   readiness: any;
   quotas: any;
-  phanthyWallet?: import("../../packages/core/phanthy-wallet.ts").PhanthyWallet;
   checkins: any;
   routingPool: any;
   inferenceKeys: any;
@@ -361,16 +366,6 @@ export async function handleAdminApi(
     await configs.update(value?.aliases, value?.revision);
     return json(res, 200, configSnapshot());
   }
-  if (path === "/admin/api/quotas/phanthy/refresh" && method === "POST") {
-    if ((await body(req))?.confirm !== true)
-      return json(res, 400, { error: { code: "confirmation_required", message: "请点击刷新积分。" } });
-    try {
-      if (!deps.phanthyWallet) throw Error();
-      return json(res, 200, await deps.phanthyWallet.refresh(true));
-    } catch {
-      return json(res, 503, { error: { code: "wallet_unavailable", message: "无法刷新积分，请检查 PhanthyWork 安装路径和登录状态。" } });
-    }
-  }
   if (path === "/admin/api/quotas" && method === "GET")
     return json(
       res,
@@ -409,23 +404,59 @@ export async function handleAdminApi(
     "lobsterai-client": ["CORTEX_LOBSTERAI_CHECKIN"],
     "doubao-client": ["CORTEX_DOUBAO_EXECUTION", "CORTEX_DOUBAO_IMAGE"],
   };
-  const clientsPayload = () => ({
-    revision: configs.revision,
-    platform: process.platform,
-    clients: locateClients(configs.value.clients ?? {}, {
-      rootDir: projectRoot,
-    }).map((c) => {
-      if(c.id==="phanthy-client")return {...c,codeoPath:codeoPaths()[0]??null};
-      const envVars = CLIENT_AUTH_ENV[c.id];
-      return envVars
-        ? {
+  const clientsPayload = async () => {
+    const cloudOAuth = await getCodeBuddyOAuthStatus();
+    return {
+      revision: configs.revision,
+      platform: process.platform,
+      clients: locateClients(configs.value.clients ?? {}, {
+        rootDir: projectRoot,
+      }).map((c) => {
+        if (c.id === "phanthy-client")
+          return { ...c, codeoPath: codeoPaths()[0] ?? null };
+        if (c.id === "workbuddy-client") {
+          return {
             ...c,
-            authRequired: true,
-            authorized: envVars.every((k) => process.env[k] === "1"),
-          }
-        : c;
-    }),
-  });
+            standaloneCli: Boolean(c.path && isStandaloneCodeBuddyCliPath(c.path)),
+            cloudOAuth,
+          };
+        }
+        const envVars = CLIENT_AUTH_ENV[c.id];
+        return envVars
+          ? {
+              ...c,
+              authRequired: true,
+              authorized: envVars.every((k) => process.env[k] === "1"),
+            }
+          : c;
+      }),
+    };
+  };
+  if (
+    path === "/admin/api/clients/workbuddy-client/oauth/status" &&
+    method === "GET"
+  ) {
+    return json(res, 200, await getCodeBuddyOAuthStatus());
+  }
+  if (
+    path === "/admin/api/clients/workbuddy-client/oauth/start" &&
+    method === "POST"
+  ) {
+    const started = await startCodeBuddyOAuth({
+      onAuthorized: () => {
+        readiness?.invalidate("workbuddy-client");
+      },
+    });
+    return json(res, 200, started);
+  }
+  if (
+    path === "/admin/api/clients/workbuddy-client/oauth/revoke" &&
+    method === "POST"
+  ) {
+    await revokeCodeBuddyOAuth();
+    readiness?.invalidate("workbuddy-client");
+    return json(res, 200, await clientsPayload());
+  }
   const clientAuthMatch = path.match(
     /^\/admin\/api\/clients\/([a-z-]+)\/authorize$/,
   );
@@ -454,10 +485,10 @@ export async function handleAdminApi(
       doubaoClient.invalidate();
     }
     readiness?.invalidate(clientAuthMatch[1]);
-    return json(res, 200, clientsPayload());
+    return json(res, 200, await clientsPayload());
   }
   if (path === "/admin/api/clients" && method === "GET") {
-    return json(res, 200, clientsPayload());
+    return json(res, 200, await clientsPayload());
   }
   if (path === "/admin/api/clients" && method === "PUT") {
     const payload = await body(req);
@@ -491,8 +522,9 @@ export async function handleAdminApi(
       readiness?.invalidate("lobsterai-client");
       readiness?.invalidate("doubao-client");
       readiness?.invalidate("antigravity-client");
+      readiness?.invalidate("workbuddy-client");
     }
-    return json(res, 200, clientsPayload());
+    return json(res, 200, await clientsPayload());
   }
 
   // --- Providers ---

@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 export const checkinPlatforms = {
-  "workbuddy-client": "WorkBuddy",
+  "workbuddy-client": "CodeBuddy CLI",
   "trae-client": "TRAE",
   "minimax-client": "MiniMax Code",
   "qoder-client": "Qoder",

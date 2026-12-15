@@ -277,11 +277,46 @@ const CLIENT_SPECS: ClientSpec[] = [
   },
   {
     id: "workbuddy-client",
-    name: "WorkBuddy",
+    name: "CodeBuddy CLI",
     envVar: "CORTEX_WORKBUDDY_APP",
-    supportedPlatforms: ["darwin", "win32"],
-    hint: "启动并登录 WorkBuddy；允许官方登录初始化后，Cortex 自动启动独立执行器，无需先在客户端聊天。",
+    supportedPlatforms: ["darwin", "win32", "linux"],
+    hint: "优先使用独立 CodeBuddy CLI（npm i -g @tencent-ai/codebuddy-code 并登录后即可免开桌面端）；未安装时兼容 WorkBuddy 桌面端。签到与积分余额支持浏览器一键 OAuth 授权。",
     auto(plat, env, exists) {
+      if (plat === "win32") {
+        const fromPath = findOnPath(
+          ["codebuddy.cmd", "codebuddy.exe", "codebuddy"],
+          env,
+          plat,
+          exists,
+        );
+        if (fromPath) return fromPath;
+        const appData = env.APPDATA || "";
+        const localApp = env.LOCALAPPDATA || "";
+        const cliKnown = [
+          appData && join(appData, "npm", "codebuddy.cmd"),
+          localApp && join(localApp, "Programs", "codebuddy", "codebuddy.exe"),
+        ].filter(Boolean) as string[];
+        const foundCli = firstExisting(cliKnown, exists);
+        if (foundCli) return foundCli;
+      } else {
+        const fromPath = findOnPath(
+          ["codebuddy", "codebuddy-code"],
+          env,
+          plat,
+          exists,
+        );
+        if (fromPath) return fromPath;
+        const home = env.HOME || homedir();
+        const cliKnown = [
+          "/opt/homebrew/bin/codebuddy",
+          "/usr/local/bin/codebuddy",
+          "/usr/bin/codebuddy",
+          home && join(home, ".npm-global", "bin", "codebuddy"),
+          home && join(home, ".local", "bin", "codebuddy"),
+        ].filter(Boolean) as string[];
+        const foundCli = firstExisting(cliKnown, exists);
+        if (foundCli) return foundCli;
+      }
       return firstExisting(
         desktopAppCandidates(
           {

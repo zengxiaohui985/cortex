@@ -16,6 +16,10 @@ import { readLobsterAIDesktopVersion } from "./lobsterai-client.ts";
 import { installedQoderSdk } from "./qoder-sdk.ts";
 import { workBuddyBootstrapEnabled } from "./workbuddy-bootstrap.ts";
 import { WorkBuddyRuntime } from "./workbuddy-client.ts";
+import {
+  hasCodeBuddyCloudAuth,
+  runCodeBuddyCloudCheckin,
+} from "./codebuddy-cloud.ts";
 function helper(
   file: string,
   args: string[],
@@ -98,6 +102,9 @@ async function minimax(action: string, ctx: CheckinContext) {
   }
 }
 async function workbuddy(action: string, ctx: CheckinContext) {
+  if (await hasCodeBuddyCloudAuth()) {
+    return runCodeBuddyCloudCheckin(action as "status" | "claim", ctx);
+  }
   let runtime: WorkBuddyRuntime;
   try {
     runtime = await WorkBuddyRuntime.open(ctx.signal, true);

@@ -81,7 +81,10 @@ export async function readCodeBuddyIntlCredits() {
 
 /** Opt-in v2 desktop credits; legacy CLI quota remains available when credential access is disabled. */
 export async function readTraeQuota(host = sharedTraeServer) {
-  if (process.env.CORTEX_TRAE_CREDITS === "1") {
+  if (
+    process.env.CORTEX_TRAE_CREDITS === "1" ||
+    process.env.CORTEX_TRAE_CHECKIN === "1"
+  ) {
     return traeCreditQuota(await readTraeDesktopCredits());
   }
   await verifyTraeBinary();

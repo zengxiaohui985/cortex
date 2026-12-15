@@ -8,7 +8,10 @@ const exec = promisify(execFile);
 
 /** One short-lived process; only sanitized quota data returns to the gateway. */
 export async function readTraeDesktopCredits(run = exec) {
-  if (process.env.CORTEX_TRAE_CREDITS !== "1")
+  if (
+    process.env.CORTEX_TRAE_CREDITS !== "1" &&
+    process.env.CORTEX_TRAE_CHECKIN !== "1"
+  )
     throw new BackendError(
       "trae_credits_unavailable",
       "尚未启用 Trae 官方积分查询授权。",

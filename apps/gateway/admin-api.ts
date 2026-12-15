@@ -399,7 +399,7 @@ export async function handleAdminApi(
 
   // --- Clients ---
   const CLIENT_AUTH_ENV: Record<string, string[]> = {
-    "trae-client": ["CORTEX_TRAE_CHECKIN"],
+    "trae-client": ["CORTEX_TRAE_CHECKIN", "CORTEX_TRAE_CREDITS"],
     "workbuddy-client": ["CORTEX_WORKBUDDY_BOOTSTRAP_CONSENT"],
     "lobsterai-client": ["CORTEX_LOBSTERAI_CHECKIN"],
     "doubao-client": ["CORTEX_DOUBAO_EXECUTION", "CORTEX_DOUBAO_IMAGE"],

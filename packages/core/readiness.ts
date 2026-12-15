@@ -23,6 +23,7 @@ import {
   inspectCodeBuddyIntl,
   inspectWorkBuddy,
 } from "../backend-adapters/workbuddy-client.ts";
+import { inspectPhanthy } from "../backend-adapters/phanthy-acp.ts";
 import {
   findInstalledDesktop,
   readDesktopVersion,
@@ -184,6 +185,7 @@ export class ReadinessService {
         inspectCodex(options.useSharedPool ? sharedCodexServer : undefined),
       "workbuddy-client": () => inspectWorkBuddy(),
       "codebuddy-intl-client": () => inspectCodeBuddyIntl(),
+      "phanthy-client": (refresh = false) => inspectPhanthy(refresh),
       "trae-client": () => inspectTrae(options.useSharedPool === true),
       "qoder-client": () => inspectQoder(),
       "minimax-client": (refresh = false) => inspectMiniMax(refresh),

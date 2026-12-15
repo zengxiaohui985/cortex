@@ -89,6 +89,10 @@ import { RequestStore } from "../../packages/core/store.ts";
 import { InferenceKeys } from "../../packages/core/keys.ts";
 import { applyClientOverrides } from "../../packages/core/locator.ts";
 import { OpenAICompatibleAdapter } from "../../packages/backend-adapters/openai-compatible.ts";
+import {
+  PhanthyAcpAdapter,
+  phanthyModels,
+} from "../../packages/backend-adapters/phanthy-acp.ts";
 const defaultAdapters: Record<string, any> = {
   "minimax-client": new MiniMaxAdapter(),
   "codex-client": new CodexAdapter(undefined, {
@@ -96,6 +100,7 @@ const defaultAdapters: Record<string, any> = {
     reuseThreads: true,
   }),
   "antigravity-client": new AntigravityAdapter({}, { reuseSessions: true }),
+  "phanthy-client": new PhanthyAcpAdapter(undefined, { reuseSessions: true }),
   "workbuddy-client": new WorkBuddyAdapter(undefined, { reuseSessions: true }),
   "codebuddy-intl-client": new WorkBuddyAdapter(undefined, {
     reuseSessions: true,
@@ -136,6 +141,7 @@ export function createGateway(
         const results = await Promise.allSettled([
           codexModels(),
           antigravityModels(undefined, force),
+          phanthyModels(force),
           workBuddyClient.adminModels(force),
           codeBuddyIntlClient.adminModels(force),
           traeModels(force),
@@ -152,6 +158,7 @@ export function createGateway(
         const keys = [
           "codex-client",
           "antigravity-client",
+          "phanthy-client",
           "workbuddy-client",
           "codebuddy-intl-client",
           "trae-client",
@@ -354,7 +361,7 @@ export function createGateway(
       if (url.pathname.startsWith("/v1/"))
         res.setHeader("x-cortex-request-id", id);
       if (req.method === "GET" && url.pathname === "/healthz")
-        return json(res, 200, { status: "ok", version: "0.5.38" });
+        return json(res, 200, { status: "ok", version: "0.5.39" });
       if (
         url.pathname === "/admin" ||
         url.pathname === "/admin/" ||
@@ -604,7 +611,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     );
   server.listen(config.port, config.host || "127.0.0.1", () =>
     console.log(
-      `Cortex v0.5.38 — 多端归一，智路由你 (:${config.port}; http://127.0.0.1:${config.port}/admin)`,
+      `Cortex v0.5.39 — 多端归一，智路由你 (:${config.port}; http://127.0.0.1:${config.port}/admin)`,
     ),
   );
   for (const signal of ["SIGINT", "SIGTERM"] as const)

@@ -13,4 +13,4 @@ npm run phanthy:agent -- "/path/to/project"
 
 官方 CLI 可以在本机执行命令和读写文件。工作目录并非沙箱，部分动作可能不触发审批。只对可信目录和任务使用。CLI 发起审批时，仅允许人工单次同意。不要向 Agent 提交密码和访问令牌。
 
-该功能只接受本机交互终端任务，不接收网络请求。已移除 PhanthyWork HTTP 模型通道。配置中不再接受 phanthy-client 作为模型或路由阶段。桌面端签到和钱包查询保持独立。启动本机 Agent 不经过 Cortex 的 HTTP 脱敏、路由或统计流程。
+Cortex 同时支持通过 `phanthy-codeo acp --pure` 接入 HTTP 模型路由（`phanthy-client`），网关会话会自动在独立临时目录注入 `permission: "deny"` 禁用本机工具并在协议层拦截一切工具调用请求；终端交互模式 `npm run phanthy:agent` 与桌面端签到、云端积分查询均保持可用。

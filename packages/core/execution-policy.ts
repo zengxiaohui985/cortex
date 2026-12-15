@@ -10,6 +10,11 @@ export const executionPolicies = {
     isolation: "cascade",
     source: "request_scoped_cascades",
   },
+  "phanthy-client": {
+    concurrency: "global",
+    isolation: "process",
+    source: "official_cli_acp_tool_denied_session",
+  },
   "workbuddy-client": {
     concurrency: "global",
     isolation: "process",

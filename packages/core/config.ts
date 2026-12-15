@@ -4,6 +4,7 @@ import { fail } from "./protocol.ts";
 export const VALID_ADAPTERS = [
   "codex-client",
   "antigravity-client",
+  "phanthy-client",
   "workbuddy-client",
   "codebuddy-intl-client",
   "trae-client",

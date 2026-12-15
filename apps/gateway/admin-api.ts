@@ -22,6 +22,7 @@ import {
 import { miniMaxClient } from "../../packages/backend-adapters/minimax-client.ts";
 import { lobsterAIClient } from "../../packages/backend-adapters/lobsterai-client.ts";
 import { doubaoClient } from "../../packages/backend-adapters/doubao-client.ts";
+import { phanthyClient } from "../../packages/backend-adapters/phanthy-acp.ts";
 import { clearAntigravityCache } from "../../packages/backend-adapters/antigravity.ts";
 import { isStandaloneCodeBuddyCliPath } from "../../packages/backend-adapters/workbuddy-client.ts";
 import {
@@ -526,6 +527,7 @@ export async function handleAdminApi(
       miniMaxClient.invalidate();
       lobsterAIClient.invalidate();
       doubaoClient.invalidate();
+      phanthyClient.invalidate();
       clearAntigravityCache();
       invalidateClientState("minimax-client");
       invalidateClientState("lobsterai-client");

@@ -154,7 +154,7 @@
             <option value="">全部客户端</option>
             <option value="antigravity-client">Antigravity</option>
             <option value="codex-client">Codex</option>
-            <option value="phanthy-client">PhanthyWork（历史）</option>
+            <option value="phanthy-client">PhanthyWork</option>
             <option value="workbuddy-client">WorkBuddy</option>
             <option value="codebuddy-intl-client">WorkBuddy 国际版</option>
             <option value="trae-client">Trae</option>
@@ -2445,6 +2445,7 @@
           for (const backend of [
             "codex-client",
             "antigravity-client",
+            "phanthy-client",
             "workbuddy-client",
           "codebuddy-intl-client",
             "trae-client",
@@ -3459,6 +3460,7 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
       const BASE_RP_BACKENDS = [
         ["codex-client", "Codex"],
         ["antigravity-client", "Antigravity"],
+        ["phanthy-client", "PhanthyWork"],
         ["workbuddy-client", "WorkBuddy"],
         ["codebuddy-intl-client", "WorkBuddy 国际版"],
         ["trae-client", "Trae"],
@@ -3472,7 +3474,7 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
         if (!Array.isArray(clientsState?.clients)) return [];
         const foundIds = new Set(
           clientsState.clients
-            .filter((c) => c.found === true)
+            .filter((c) => c.found === true || Boolean(c.codeoPath))
             .map((c) => c.id),
         );
         return BASE_RP_BACKENDS.filter(([id]) => foundIds.has(id));
@@ -5327,6 +5329,7 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
           const key = {
             "codex-client": "codex",
             "antigravity-client": "antigravity",
+            "phanthy-client": "phanthy",
             "workbuddy-client": "workbuddy",
             "codebuddy-intl-client": "workbuddy",
             "trae-client": "trae",
@@ -7124,7 +7127,7 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
             card.append(
               head,
               text("code", item.codeoPath || "请安装 phanthy-codeo 或设置 CORTEX_PHANTHY_CODEO", "client-path-code"),
-              text("div", "仅支持本机 ACP 任务。在 Cortex 目录运行 npm run phanthy:agent -- 项目目录。", "q-tier"),
+              text("div", "支持 Cortex ACP 模型路由（已禁用本机工具）；也可终端运行 npm run phanthy:agent -- 项目目录。", "q-tier"),
               text("div", "桌面端 · 仅签到与积分查询", "q-tier"),
               pathCode,
               ...(desktopNote ? [desktopNote] : []),

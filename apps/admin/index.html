@@ -1836,7 +1836,7 @@
         if (!Array.isArray(clientsState?.clients)) return true;
         const found = clientsState.clients.find((c) => c.id === backendId);
         if (!found) return true;
-        return Boolean(found.found || found.cloudOAuth?.authorized);
+        return Boolean(found.found || found.codeoPath || found.cloudOAuth?.authorized);
       }
       function renderCheckins() {
         if (!checkinReport) return;
@@ -7087,6 +7087,8 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
               clientsState = res;
               renderClientsPanel();
               await refresh();
+              void loadQuotas(true);
+              void loadCheckins(true);
               notice(
                 val
                   ? `已保存 ${item.name} 自定义路径。`
@@ -7110,11 +7112,24 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
           sum.textContent = item.overridePath ? "自定义路径（已设置）" : "自定义路径覆盖";
           fold.append(sum, formRow);
           if (item.id === "phanthy-client") {
-            headRight.replaceChildren(badge(item.codeoPath ? "CLI 已发现" : "CLI 未发现",item.codeoPath ? "good" : "warn"));
+            headRight.replaceChildren(
+              badge(item.codeoPath ? "CLI 已发现" : "CLI 未发现", item.codeoPath ? "good" : "warn"),
+              badge(item.found ? "桌面端已发现" : "桌面端未找到", item.found ? "good" : "warn"),
+            );
             sum.textContent = "桌面端路径设置";
-            card.append(head, text("code", item.codeoPath || "请安装 phanthy-codeo 或设置 CORTEX_PHANTHY_CODEO", "client-path-code"),
+            const desktopNote = !item.found && item.overridePath
+              ? text("div", item.hint || `手动指定的路径不存在：${item.overridePath}`, "q-tier")
+              : null;
+            if (desktopNote) desktopNote.style.color = "var(--danger, #dc2626)";
+            card.append(
+              head,
+              text("code", item.codeoPath || "请安装 phanthy-codeo 或设置 CORTEX_PHANTHY_CODEO", "client-path-code"),
               text("div", "仅支持本机 ACP 任务。在 Cortex 目录运行 npm run phanthy:agent -- 项目目录。", "q-tier"),
-              text("div", "桌面端 · 仅签到与积分查询", "q-tier"), pathCode, fold);
+              text("div", "桌面端 · 仅签到与积分查询", "q-tier"),
+              pathCode,
+              ...(desktopNote ? [desktopNote] : []),
+              fold,
+            );
           } else card.append(head, pathCode, fold);
           grid.append(card);
         }

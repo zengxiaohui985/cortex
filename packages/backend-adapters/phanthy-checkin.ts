@@ -29,7 +29,7 @@ function run(argv) {
 }`;
 const windows = String.raw`
 $ErrorActionPreference='Stop'
-if(Get-Process -Name PhanthyWork -ErrorAction SilentlyContinue){'desktop_running';exit}
+if(Get-Process -Name PhanthyWork,Aether -ErrorAction SilentlyContinue){'desktop_running';exit}
 if($env:CORTEX_ACTION -ne 'claim'){'available';exit}
 $app=Start-Process -FilePath $env:CORTEX_APP_PATH -WindowStyle Minimized -PassThru
 if($app.HasExited -or $app.Path -ne $env:CORTEX_APP_PATH){throw 'launch'}
@@ -126,7 +126,7 @@ export async function phanthyCheckin(
   const ok =
     path &&
     isAbsolute(path) &&
-    /^PhanthyWork\.(app|exe)$/i.test(basename(path));
+    /^(PhanthyWork|Aether)\.(app|exe)$/i.test(basename(path));
   return {
     day,
     account: createHmac("sha256", ctx.salt)

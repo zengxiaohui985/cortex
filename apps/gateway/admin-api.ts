@@ -535,6 +535,7 @@ export async function handleAdminApi(
       invalidateClientState("codebuddy-intl-client");
       invalidateClientState("trae-client");
       invalidateClientState("qoder-client");
+      invalidateClientState("phanthy-client");
     }
     return json(res, 200, await clientsPayload());
   }

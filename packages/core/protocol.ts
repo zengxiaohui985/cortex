@@ -741,12 +741,39 @@ export function toolProtocol(
       const dsmlToolTagPattern =
         /<\/?\s*[|｜]+\s*DSML\s*[|｜]+\s*(?:function_)?(?:calls|invoke|parameter)\b/i;
       const xmlInvokeLeakPattern =
-        /(?:<minimax:tool_call>|<invoke\s+name=[\s\S]*?<\/invoke>|<function_calls>[\s\S]*?<\/function_calls>)/i;
+        /(?:<minimax:tool_call>|<[^>\n]{0,40}\binvoke\b[^>\n]*>[\s\S]*?<\/[^>\n]{0,40}\binvoke\b|<[^>\n]{0,40}\bparameter\s+name=["'][^"'\n]+["'][^>\n]*>[\s\S]*?<\/[^>\n]{0,40}\bparameter\b|<function_calls>[\s\S]*?<\/function_calls>)/i;
+      const escapeRegExp = (s: string) =>
+        s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const registeredNames = [...tools.keys()].filter(Boolean);
+      const htmlSafeTags = new Set([
+        "a", "b", "i", "p", "u", "s", "em", "br", "hr", "h1", "h2", "h3", "h4",
+        "h5", "h6", "ul", "ol", "li", "dl", "dt", "dd", "tr", "td", "th", "div",
+        "span", "code", "pre", "img", "sub", "sup", "kbd", "var", "del", "ins",
+        "mark", "small", "strong", "table", "thead", "tbody", "details", "summary",
+        "blockquote", "section", "article", "header", "footer", "nav", "main",
+      ]);
+      const toolNameAttrPattern = registeredNames.length
+        ? new RegExp(
+            `<[^<>\\n]{1,60}\\s(?:name|tool|function)=["'](?:${registeredNames.map(escapeRegExp).join("|")})["']`,
+            "i",
+          )
+        : null;
+      const nonHtmlToolNames = registeredNames.filter(
+        (n) => !htmlSafeTags.has(n.toLowerCase()),
+      );
+      const toolDirectTagPattern = nonHtmlToolNames.length
+        ? new RegExp(
+            `<(${nonHtmlToolNames.map(escapeRegExp).join("|")})(?:\\s[^<>\\n]*)?>[\\s\\S]*?<\\/\\1>`,
+            "i",
+          )
+        : null;
       const hasNativeToolLeak = (text: string) => {
         const outsideFences = text.replace(/```[\s\S]*?```/g, "");
         return (
           dsmlToolTagPattern.test(outsideFences) ||
           xmlInvokeLeakPattern.test(outsideFences) ||
+          Boolean(toolNameAttrPattern?.test(outsideFences)) ||
+          Boolean(toolDirectTagPattern?.test(outsideFences)) ||
           (nativeToolTagPattern.test(outsideFences) &&
             /"(?:calls|tool_calls|name|arguments)"\s*:/.test(outsideFences))
         );

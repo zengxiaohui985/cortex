@@ -330,3 +330,43 @@ test("DeepSeek DSML and XML invoke tool tags are rejected instead of leaking as 
     toolCalls: [],
   });
 });
+test("generic tool-name-aware XML/pseudo-tag detector catches novel model formats without false positives", () => {
+  const pwshTool = {
+    type: "function",
+    function: {
+      name: "pwsh",
+      description: "run powershell",
+      parameters: { type: "object", properties: { command: { type: "string" } } },
+    },
+  };
+  const codeTool = {
+    type: "function",
+    function: {
+      name: "code",
+      description: "code helper",
+      parameters: { type: "object", properties: {} },
+    },
+  };
+  const protocol = toolProtocol(compileTools([pwshTool, codeTool]))!;
+  for (const novelLeak of [
+    '<|||FUTURE_TAG||| call name="pwsh">git status</|||FUTURE_TAG|||>',
+    '<x_call tool="pwsh" arg="ls"/>',
+    "<pwsh>git status</pwsh>",
+    '<custom_prefix parameter name="command">git status</custom_prefix parameter>',
+  ]) {
+    assert.throws(
+      () => protocol.parse(novelLeak),
+      (e: any) =>
+        e instanceof BackendError &&
+        e.code === "invalid_tool_response" &&
+        e.reason === "frame_mismatch",
+    );
+  }
+  // Normal prose mentioning tool name or common HTML tags like <code> must not be rejected
+  const normalProse =
+    "你可以使用 <code>git status</code> 查看工作区，或者稍后我会调用 pwsh 来执行。";
+  assert.deepEqual(protocol.parse(normalProse), {
+    content: normalProse,
+    toolCalls: [],
+  });
+});

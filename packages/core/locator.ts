@@ -31,6 +31,34 @@ export type LocateOptions = {
 
 const originalEnvValues = new Map<string, string | undefined>();
 
+function windowsNodeGlobalBins(
+  names: string[],
+  env: NodeJS.ProcessEnv,
+): string[] {
+  const home = env.USERPROFILE || homedir();
+  const appData = env.APPDATA || "";
+  const localApp = env.LOCALAPPDATA || "";
+  const fnmDir = env.FNM_DIR || "";
+  const nvmSymlink = env.NVM_SYMLINK || "";
+  const voltaHome = env.VOLTA_HOME || "";
+  const dirs = [
+    appData && join(appData, "npm"),
+    fnmDir && join(fnmDir, "aliases", "default"),
+    home && join(home, "scoop", "apps", "fnm", "current", "aliases", "default"),
+    appData && join(appData, "fnm", "aliases", "default"),
+    localApp && join(localApp, "fnm", "aliases", "default"),
+    nvmSymlink,
+    home && join(home, "scoop", "shims"),
+    voltaHome && join(voltaHome, "bin"),
+    localApp && join(localApp, "Volta", "bin"),
+  ].filter(Boolean) as string[];
+  const out: string[] = [];
+  for (const dir of dirs) {
+    for (const name of names) out.push(join(dir, name));
+  }
+  return out;
+}
+
 function findOnPath(
   names: string[],
   env: NodeJS.ProcessEnv,
@@ -290,10 +318,9 @@ const CLIENT_SPECS: ClientSpec[] = [
           exists,
         );
         if (fromPath) return fromPath;
-        const appData = env.APPDATA || "";
         const localApp = env.LOCALAPPDATA || "";
         const cliKnown = [
-          appData && join(appData, "npm", "codebuddy.cmd"),
+          ...windowsNodeGlobalBins(["codebuddy.cmd", "codebuddy.exe"], env),
           localApp && join(localApp, "Programs", "codebuddy", "codebuddy.exe"),
         ].filter(Boolean) as string[];
         const foundCli = firstExisting(cliKnown, exists);
@@ -347,11 +374,10 @@ const CLIENT_SPECS: ClientSpec[] = [
           exists,
         );
         if (fromPath) return fromPath;
-        const appData = env.APPDATA || "";
         const localApp = env.LOCALAPPDATA || "";
         return firstExisting(
           [
-            appData && join(appData, "npm", "codebuddy.cmd"),
+            ...windowsNodeGlobalBins(["codebuddy.cmd", "codebuddy.exe"], env),
             localApp && join(localApp, "Programs", "codebuddy", "codebuddy.exe"),
           ].filter(Boolean) as string[],
           exists,

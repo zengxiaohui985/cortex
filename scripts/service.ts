@@ -175,6 +175,42 @@ async function checkRuntimeDependencies() {
   }
 }
 
+function renderWindowsServiceScripts() {
+  const cmdPath = join(DATA_DIR, "cortex-service.cmd");
+  const vbsPath = join(DATA_DIR, "cortex-service.vbs");
+  const explicitCfg = process.env.GATEWAY_CONFIG?.trim();
+  const cfgLine = explicitCfg
+    ? `set GATEWAY_CONFIG=${explicitCfg}\r\n`
+    : `if exist "config.local.json" set GATEWAY_CONFIG=config.local.json\r\n`;
+  writeFileSync(
+    cmdPath,
+    `@echo off\r\ncd /d "${ROOT}"\r\n${cfgLine}"${NODE_BIN}" --env-file-if-exists=.env "${ENTRY}" >> "${LOG_PATH}" 2>&1\r\n`,
+    "utf8",
+  );
+  writeFileSync(
+    vbsPath,
+    `Set WshShell = CreateObject("WScript.Shell")\r\nWshShell.Run """${cmdPath}""", 0, False\r\n`,
+    "utf8",
+  );
+  return { cmdPath, vbsPath };
+}
+
+function stopWindowsGatewayProcesses(port: number) {
+  // Terminate the actual node.exe listening on the configured Cortex port
+  // since wscript.exe exits immediately after spawning cortex-service.cmd.
+  const ps = [
+    `$p = ${port};`,
+    `$conns = Get-NetTCPConnection -LocalPort $p -State Listen -ErrorAction SilentlyContinue;`,
+    `foreach ($c in $conns) {`,
+    `  $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$($c.OwningProcess)" -ErrorAction SilentlyContinue;`,
+    `  if ($proc -and $proc.CommandLine -match 'apps[/\\\\]gateway[/\\\\]main\\.ts') {`,
+    `    Stop-Process -Id $proc.ProcessId -Force -ErrorAction SilentlyContinue;`,
+    `  }`,
+    `}`,
+  ].join(" ");
+  run("powershell", ["-NoProfile", "-Command", ps], true);
+}
+
 async function installService() {
   await checkRuntimeDependencies();
   mkdirSync(DATA_DIR, { recursive: true });
@@ -205,22 +241,9 @@ async function installService() {
     return;
   }
   if (os === "win32") {
-    const cmdPath = join(DATA_DIR, "cortex-service.cmd");
-    const vbsPath = join(DATA_DIR, "cortex-service.vbs");
-    const configEnv = existsSync(join(ROOT, "config.local.json"))
-      ? "config.local.json"
-      : process.env.GATEWAY_CONFIG || "config.example.json";
-    writeFileSync(
-      cmdPath,
-      `@echo off\r\ncd /d "${ROOT}"\r\nset GATEWAY_CONFIG=${configEnv}\r\n"${NODE_BIN}" --env-file-if-exists=.env "${ENTRY}" >> "${LOG_PATH}" 2>&1\r\n`,
-      "utf8",
-    );
-    writeFileSync(
-      vbsPath,
-      `Set WshShell = CreateObject("WScript.Shell")\r\nWshShell.Run """${cmdPath}""", 0, False\r\n`,
-      "utf8",
-    );
+    const { vbsPath } = renderWindowsServiceScripts();
     run("schtasks", ["/Create", "/F", "/TN", WIN_TASK_NAME, "/SC", "ONLOGON", "/TR", `wscript.exe "${vbsPath}"`]);
+    stopWindowsGatewayProcesses(port);
     run("schtasks", ["/Run", "/TN", WIN_TASK_NAME], true);
     const ok = await waitHealthy(port);
     console.log(`Installed Windows Scheduled Task: ${WIN_TASK_NAME}`);
@@ -249,6 +272,7 @@ async function uninstallService() {
   }
   if (os === "win32") {
     run("schtasks", ["/End", "/TN", WIN_TASK_NAME], true);
+    stopWindowsGatewayProcesses(configuredPort());
     run("schtasks", ["/Delete", "/F", "/TN", WIN_TASK_NAME], true);
     console.log(`Uninstalled Windows Scheduled Task: ${WIN_TASK_NAME}`);
     return;
@@ -273,7 +297,9 @@ async function restartService() {
   } else if (os === "linux") {
     run("systemctl", ["--user", "restart", LINUX_UNIT_NAME]);
   } else if (os === "win32") {
+    renderWindowsServiceScripts();
     run("schtasks", ["/End", "/TN", WIN_TASK_NAME], true);
+    stopWindowsGatewayProcesses(port);
     run("schtasks", ["/Run", "/TN", WIN_TASK_NAME]);
   } else {
     throw new Error(`Unsupported platform: ${os}`);

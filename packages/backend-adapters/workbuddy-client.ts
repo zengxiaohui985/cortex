@@ -615,17 +615,30 @@ export function isStandaloneCodeBuddyCliPath(raw: string): boolean {
   const base = (trimmed.split(/[\\/]/).pop() ?? "").toLowerCase();
   return /^(?:codebuddy(?:-code)?|cbc)(?:\.(?:cmd|exe|bat))?$/.test(base);
 }
-export async function discoverCodeBuddyCli(): Promise<{
+export async function discoverCodeBuddyCli(
+  region: "cn" | "intl" = "cn",
+): Promise<{
   cli: string;
   version: string;
   config: string;
 } | null> {
   if (process.env.CORTEX_WORKBUDDY_DISABLE_STANDALONE_CLI === "1") return null;
-  const envCli = process.env.CORTEX_CODEBUDDY_CLI?.trim();
-  const located = locateClients().find((c) => c.id === "workbuddy-client");
-  const candidates = [envCli, located?.path].filter(
-    (x): x is string => Boolean(x && isStandaloneCodeBuddyCliPath(x)),
-  );
+  const locatedAll = locateClients();
+  const locatedCn = locatedAll.find((c) => c.id === "workbuddy-client");
+  const locatedIntl = locatedAll.find((c) => c.id === "codebuddy-intl-client");
+  const candidates = (
+    region === "intl"
+      ? [
+          process.env.CORTEX_CODEBUDDY_INTL_CLI?.trim(),
+          locatedIntl?.path,
+          process.env.CORTEX_CODEBUDDY_CLI?.trim(),
+          locatedCn?.path,
+        ]
+      : [
+          process.env.CORTEX_CODEBUDDY_CLI?.trim(),
+          locatedCn?.path,
+        ]
+  ).filter((x): x is string => Boolean(x && isStandaloneCodeBuddyCliPath(x)));
   for (const candidate of candidates) {
     try {
       const info = await stat(candidate);
@@ -833,7 +846,9 @@ export class WorkBuddyRuntime {
     const runtime = new WorkBuddyRuntime();
     try {
       signal?.throwIfAborted();
-      const standaloneCli = !accountOnly ? await discoverCodeBuddyCli() : null;
+      const standaloneCli = !accountOnly
+        ? await discoverCodeBuddyCli(region)
+        : null;
       if (region === "intl" && !standaloneCli) {
         throw new BackendError(
           "workbuddy_unavailable",
@@ -929,7 +944,7 @@ export class WorkBuddyRuntime {
               fs: { readTextFile: false, writeTextFile: false },
               terminal: false,
             },
-            clientInfo: { name: "cortex", version: "0.5.32" },
+            clientInfo: { name: "cortex", version: "0.5.33" },
           },
           signal,
         );
@@ -1010,7 +1025,7 @@ export class WorkBuddyRuntime {
             fs: { readTextFile: false, writeTextFile: false },
             terminal: false,
           },
-          clientInfo: { name: "cortex", version: "0.5.32" },
+          clientInfo: { name: "cortex", version: "0.5.33" },
         },
         signal,
       );
@@ -1216,20 +1231,40 @@ export class WorkBuddyRuntime {
       if (this.cliChild) {
         const child = this.cliChild;
         this.cliChild = undefined;
-        try {
-          if (child.exitCode === null) child.kill("SIGTERM");
-        } catch {}
-        const targetPid = this.pid ?? child.pid;
-        if (targetPid) {
-          const until = Date.now() + 4000;
-          while (!gone(targetPid) && Date.now() < until) await delay(80);
-          if (!gone(targetPid)) {
-            try {
-              process.kill(targetPid, "SIGKILL");
-            } catch {}
-            const killUntil = Date.now() + 2000;
-            while (!gone(targetPid) && Date.now() < killUntil) await delay(80);
+        const pids = [...new Set([child.pid, this.pid].filter((p): p is number => Number.isSafeInteger(p) && p! > 0))];
+        if (process.platform === "win32") {
+          for (const pid of pids) {
+            await exec("taskkill", ["/PID", String(pid), "/T", "/F"], {
+              timeout: 5000,
+              windowsHide: true,
+            }).catch(() => {});
           }
+        } else {
+          try {
+            if (child.exitCode === null) child.kill("SIGTERM");
+          } catch {}
+          for (const pid of pids) {
+            if (!gone(pid)) {
+              try {
+                process.kill(pid, "SIGTERM");
+              } catch {}
+            }
+          }
+        }
+        const until = Date.now() + 4000;
+        while (pids.some((pid) => !gone(pid)) && Date.now() < until) {
+          await delay(80);
+        }
+        for (const pid of pids) {
+          if (!gone(pid)) {
+            try {
+              process.kill(pid, "SIGKILL");
+            } catch {}
+          }
+        }
+        const killUntil = Date.now() + 1500;
+        while (pids.some((pid) => !gone(pid)) && Date.now() < killUntil) {
+          await delay(80);
         }
       }
       if (this.bootstrapHost) {
@@ -1286,7 +1321,14 @@ export class WorkBuddyRuntime {
           }
         }
       }
-      if (this.cwd) await rm(this.cwd, { recursive: true, force: true });
+      if (this.cwd) {
+        await rm(this.cwd, {
+          recursive: true,
+          force: true,
+          maxRetries: 6,
+          retryDelay: 150,
+        }).catch(() => {});
+      }
       ownedRuntimes.delete(this);
     } finally {
       this.sidecar?.close();
@@ -1515,7 +1557,7 @@ export const codeBuddyIntlClient = new WorkBuddyClient({
 });
 export const codeBuddyIntlModels = () => codeBuddyIntlClient.models(true);
 export const inspectCodeBuddyIntl = async () => {
-  const cli = await discoverCodeBuddyCli();
+  const cli = await discoverCodeBuddyCli("intl");
   if (!cli) {
     throw new BackendError(
       "workbuddy_unavailable",

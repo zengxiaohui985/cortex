@@ -55,6 +55,22 @@ test("locateClients enables and discovers all 9 clients on Windows (win32)", () 
     assert.equal(item.source, "auto", `${item.id} should be auto-discovered`);
     assert.equal(item.found, true, `${item.id} should be found on win32`);
   }
+  // Verify fnm scoop alias directory auto-discovery when PATH does not include fnm
+  const fnmPath = "C:/Users/admin/scoop/apps/fnm/current/aliases/default/codebuddy.cmd";
+  const fnmResults = locateClients(
+    {},
+    {
+      platform: "win32",
+      env: { USERPROFILE: "C:\\Users\\admin", PATH: "C:\\Windows\\System32" },
+      exists: (p) => norm(p) === fnmPath,
+    },
+  );
+  const wbFnm = fnmResults.find((c) => c.id === "workbuddy-client");
+  const intlFnm = fnmResults.find((c) => c.id === "codebuddy-intl-client");
+  assert.equal(wbFnm?.found, true);
+  assert.equal(norm(wbFnm?.path ?? ""), fnmPath);
+  assert.equal(intlFnm?.found, true);
+  assert.equal(norm(intlFnm?.path ?? ""), fnmPath);
 });
 
 test("platform primitives resolve userDataDir, desktop candidates, Electron layouts, .cmd shims, and isolated Windows env", () => {

@@ -62,7 +62,8 @@ function runDesktop(path: string, action: string): Promise<Outcome> {
           ]
         : ["-l", "JavaScript", "-e", mac, path, action],
       {
-        detached: true,
+        // On Windows, libuv detached:true + windowsHide:true drops PowerShell stdout.
+        detached: !win,
         windowsHide: true,
         stdio: ["ignore", "pipe", "ignore"],
         env: {

@@ -1832,6 +1832,12 @@
       const CHECKIN_PAGE_SIZE = 6;
       let clientsCarouselPage = 0;
       const CLIENTS_PAGE_SIZE = 9;
+      function isClientDiscovered(backendId) {
+        if (!Array.isArray(clientsState?.clients)) return true;
+        const found = clientsState.clients.find((c) => c.id === backendId);
+        if (!found) return true;
+        return Boolean(found.found || found.cloudOAuth?.authorized);
+      }
       function renderCheckins() {
         if (!checkinReport) return;
         const data = checkinReport,
@@ -1839,10 +1845,13 @@
         const editedTime = $("checkinTime").value;
         cards.replaceChildren();
         $("checkinTime").value = checkinDirty ? editedTime : data.settings.time;
-        const completed = data.platforms.filter(
+        const visiblePlatforms = (data.platforms || []).filter((p) =>
+          isClientDiscovered(p.backend),
+        );
+        const completed = visiblePlatforms.filter(
           (p) => p.status === "claimed",
         ).length;
-        const availableList = data.platforms.filter(
+        const availableList = visiblePlatforms.filter(
           (p) => p.status === "available",
         );
         if ($("checkinNavDot")) {
@@ -1852,15 +1861,22 @@
           $("checkinClaimAll").disabled = availableList.length === 0;
           $("checkinClaimAll").textContent = availableList.length
             ? `一键全部签到 (${availableList.length})`
-            : completed === data.platforms.length && data.platforms.length > 0
+            : completed === visiblePlatforms.length && visiblePlatforms.length > 0
               ? "今日已全部签到"
               : "暂无可签到项";
         }
         $("checkinSummary").textContent =
-          `今日已签到 ${completed} / ${data.platforms.length} 个平台 · 每天 ${data.settings.time}（北京时间）自动检查`;
+          `今日已签到 ${completed} / ${visiblePlatforms.length} 个平台 · 每天 ${data.settings.time}（北京时间）自动检查`;
+        if (!visiblePlatforms.length) {
+          cards.classList.remove("is-paged");
+          if ($("checkinCarouselHead")) $("checkinCarouselHead").hidden = true;
+          if ($("checkinCardDots")) $("checkinCardDots").hidden = true;
+          cards.append(text("p", "暂未检测到支持签到的已安装客户端。", "muted"));
+          return;
+        }
         const totalCardPages = Math.max(
           1,
-          Math.ceil(data.platforms.length / CHECKIN_PAGE_SIZE),
+          Math.ceil(visiblePlatforms.length / CHECKIN_PAGE_SIZE),
         );
         if (checkinCarouselPage >= totalCardPages)
           checkinCarouselPage = totalCardPages - 1;
@@ -1891,13 +1907,12 @@
               dot.onclick = () => {
                 checkinCarouselPage = i;
                 renderCheckins();
-                resetCheckinAutoCarousel();
               };
               ckDots.append(dot);
             }
           }
         }
-        const pagePlatforms = data.platforms.slice(
+        const pagePlatforms = visiblePlatforms.slice(
           checkinCarouselPage * CHECKIN_PAGE_SIZE,
           (checkinCarouselPage + 1) * CHECKIN_PAGE_SIZE,
         );
@@ -5545,8 +5560,16 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
         }
         const entries = [];
         for (const backend of quotaReport.backends || []) {
+          if (!isClientDiscovered(backend.backend)) continue;
           const groups = quotaDisplayGroups(backend);
           for (const group of groups) entries.push({ backend, group });
+        }
+        if (!entries.length) {
+          cards.classList.remove("is-paged");
+          if (pager) pager.hidden = true;
+          if (dots) dots.hidden = true;
+          cards.append(text("p", "暂未检测到已安装的客户端。", "muted"));
+          return;
         }
         const totalPages = Math.max(1, Math.ceil(entries.length / QUOTA_PAGE_SIZE));
         if (quotaCarouselPage >= totalPages) quotaCarouselPage = totalPages - 1;
@@ -5718,10 +5741,9 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
       }
       if ($("quotaPrev")) {
         $("quotaPrev").onclick = () => {
-          const total = (quotaReport?.backends || []).reduce(
-            (sum, b) => sum + quotaDisplayGroups(b).length,
-            0,
-          );
+          const total = (quotaReport?.backends || [])
+            .filter((b) => isClientDiscovered(b.backend))
+            .reduce((sum, b) => sum + quotaDisplayGroups(b).length, 0);
           const pages = Math.max(1, Math.ceil(total / QUOTA_PAGE_SIZE));
           quotaCarouselPage = (quotaCarouselPage - 1 + pages) % pages;
           renderQuotas();
@@ -5729,10 +5751,9 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
       }
       if ($("quotaNext")) {
         $("quotaNext").onclick = () => {
-          const total = (quotaReport?.backends || []).reduce(
-            (sum, b) => sum + quotaDisplayGroups(b).length,
-            0,
-          );
+          const total = (quotaReport?.backends || [])
+            .filter((b) => isClientDiscovered(b.backend))
+            .reduce((sum, b) => sum + quotaDisplayGroups(b).length, 0);
           const pages = Math.max(1, Math.ceil(total / QUOTA_PAGE_SIZE));
           quotaCarouselPage = (quotaCarouselPage + 1) % pages;
           renderQuotas();
@@ -6830,6 +6851,8 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
             if ($("fallbackEnabled")?.checked) renderRouteStages();
           }
           renderClientsPanel();
+          if (quotaReport) renderQuotas();
+          if (checkinReport) renderCheckins();
         } catch (e) {
           if (view === "clients") notice(e.message, true);
         }
@@ -7442,72 +7465,22 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
         return Boolean(document.querySelector("dialog[open]"));
       }
       function resetQuotaAutoCarousel() {
-        if (quotaAutoTimer) clearInterval(quotaAutoTimer);
-        quotaAutoTimer = setInterval(() => {
-          if (
-            document.hidden ||
-            quotaHoverPaused ||
-            view !== "overview" ||
-            hasOpenDialog() ||
-            !quotaReport
-          )
-            return;
-          const entries = [];
-          for (const backend of quotaReport.backends || []) {
-            for (const g of quotaDisplayGroups(backend)) entries.push(g);
-          }
-          const totalPages = Math.max(1, Math.ceil(entries.length / QUOTA_PAGE_SIZE));
-          if (totalPages <= 1) return;
-          quotaCarouselPage = (quotaCarouselPage + 1) % totalPages;
-          renderQuotas();
-        }, AUTO_CAROUSEL_MS);
+        if (quotaAutoTimer) {
+          clearInterval(quotaAutoTimer);
+          quotaAutoTimer = null;
+        }
       }
       function resetCheckinAutoCarousel() {
-        if (checkinAutoTimer) clearInterval(checkinAutoTimer);
-        checkinAutoTimer = setInterval(() => {
-          if (
-            document.hidden ||
-            checkinHoverPaused ||
-            view !== "checkins" ||
-            hasOpenDialog() ||
-            !checkinReport
-          )
-            return;
-          const totalPages = Math.max(
-            1,
-            Math.ceil((checkinReport.platforms || []).length / CHECKIN_PAGE_SIZE),
-          );
-          if (totalPages <= 1) return;
-          checkinCarouselPage = (checkinCarouselPage + 1) % totalPages;
-          renderCheckins();
-        }, AUTO_CAROUSEL_MS);
+        if (checkinAutoTimer) {
+          clearInterval(checkinAutoTimer);
+          checkinAutoTimer = null;
+        }
       }
       function resetClientsAutoCarousel() {
-        if (clientsAutoTimer) clearInterval(clientsAutoTimer);
-        clientsAutoTimer = setInterval(() => {
-          const wrap = $("clientsCarouselWrap");
-          const editingInside =
-            wrap &&
-            document.activeElement &&
-            wrap.contains(document.activeElement) &&
-            document.activeElement.tagName === "INPUT";
-          if (
-            document.hidden ||
-            clientsHoverPaused ||
-            editingInside ||
-            view !== "clients" ||
-            hasOpenDialog() ||
-            !clientsState
-          )
-            return;
-          const totalPages = Math.max(
-            1,
-            Math.ceil((clientsState.clients || []).length / CLIENTS_PAGE_SIZE),
-          );
-          if (totalPages <= 1) return;
-          clientsCarouselPage = (clientsCarouselPage + 1) % totalPages;
-          renderClientsPanel();
-        }, AUTO_CAROUSEL_MS);
+        if (clientsAutoTimer) {
+          clearInterval(clientsAutoTimer);
+          clientsAutoTimer = null;
+        }
       }
       const quotaSectionEl = document.querySelector(".quota-section");
       if (quotaSectionEl) {

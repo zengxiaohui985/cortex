@@ -739,7 +739,7 @@ export function toolProtocol(
       const nativeToolTagPattern =
         /(?:<\/?tool_call>|<\/?arg_(?:key|value)>|<\/?function_call>|<minimax:tool_call>|<invoke\s+name=|\[TOOL_CALLS\]|<\|(?:tool_calls?_section_begin|tool_call_begin|python_tag)\|>|<｜tool▁calls?▁begin｜>)/i;
       const dsmlToolTagPattern =
-        /<\/?\s*[|｜]\s*DSML\s*[|｜]\s*(?:function_)?(?:calls|invoke|parameter)\b/i;
+        /<\/?\s*[|｜]+\s*DSML\s*[|｜]+\s*(?:function_)?(?:calls|invoke|parameter)\b/i;
       const xmlInvokeLeakPattern =
         /(?:<minimax:tool_call>|<invoke\s+name=[\s\S]*?<\/invoke>|<function_calls>[\s\S]*?<\/function_calls>)/i;
       const hasNativeToolLeak = (text: string) => {

@@ -297,11 +297,18 @@ test("DeepSeek DSML and XML invoke tool tags are rejected instead of leaking as 
     "</｜DSML｜invoke>",
     "</｜DSML｜calls>",
   ].join("\n");
+  const dsmlDoubleBar = [
+    "<｜｜DSML｜｜ calls>",
+    '<｜｜DSML｜｜ invoke name="save">',
+    '<｜｜DSML｜｜ parameter name="content" string="true">hello</｜｜DSML｜｜ parameter>',
+    "</｜｜DSML｜｜ invoke>",
+    "</｜｜DSML｜｜ calls>",
+  ].join("\n");
   const dsmlAscii =
     '<|DSML|calls><|DSML|invoke name="save"><|DSML|parameter name="content" string="true">hello</|DSML|parameter></|DSML|invoke></|DSML|calls>';
   const xmlInvoke =
     '<invoke name="save"><parameter name="content">hello</parameter></invoke>';
-  for (const leaked of [dsmlFullwidth, dsmlAscii, xmlInvoke]) {
+  for (const leaked of [dsmlFullwidth, dsmlDoubleBar, dsmlAscii, xmlInvoke]) {
     assert.throws(
       () => protocol.parse(leaked),
       (e: any) =>

@@ -156,6 +156,7 @@
             <option value="codex-client">Codex</option>
             <option value="phanthy-client">PhanthyWork（历史）</option>
             <option value="workbuddy-client">CodeBuddy CLI</option>
+            <option value="codebuddy-intl-client">CodeBuddy 国际版</option>
             <option value="trae-client">Trae</option>
             <option value="qoder-client">Qoder</option>
             <option value="minimax-client">MiniMax Code</option>
@@ -1910,6 +1911,7 @@
           const ckId = String(p.backend || p.name || "").toLowerCase();
           const ckAvatarMap = {
             workbuddy: ["W", "#0284c7"],
+            "codebuddy-intl": ["G", "#0ea5e9"],
             qoder: ["Q", "#6366f1"],
             trae: ["T", "#059669"],
             codex: ["C", "#0f172a"],
@@ -2394,6 +2396,7 @@
             "antigravity-client": "Antigravity",
             "phanthy-client": "PhanthyWork",
             "workbuddy-client": "CodeBuddy CLI",
+            "codebuddy-intl-client": "CodeBuddy 国际版",
             "trae-client": "Trae",
             "qoder-client": "Qoder",
             "minimax-client": "MiniMax Code",
@@ -2428,6 +2431,7 @@
             "codex-client",
             "antigravity-client",
             "workbuddy-client",
+          "codebuddy-intl-client",
             "trae-client",
             "qoder-client",
             "minimax-client",
@@ -3441,6 +3445,7 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
         ["codex-client", "Codex"],
         ["antigravity-client", "Antigravity"],
         ["workbuddy-client", "CodeBuddy CLI"],
+        ["codebuddy-intl-client", "CodeBuddy 国际版"],
         ["trae-client", "Trae"],
         ["qoder-client", "Qoder"],
         ["minimax-client", "MiniMax Code"],
@@ -5308,6 +5313,7 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
             "codex-client": "codex",
             "antigravity-client": "antigravity",
             "workbuddy-client": "workbuddy",
+            "codebuddy-intl-client": "workbuddy",
             "trae-client": "trae",
             "qoder-client": "qoder",
             "minimax-client": "minimax",
@@ -5580,6 +5586,7 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
             const bid = String(backend.backend || backend.name || "").toLowerCase();
             const avatarMap = {
               workbuddy: ["W", "#0284c7"],
+            "codebuddy-intl": ["G", "#0ea5e9"],
               qoder: ["Q", "#6366f1"],
               trae: ["T", "#059669"],
               codex: ["C", "#0f172a"],
@@ -5797,6 +5804,7 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
         if (b === "antigravity-client") return "Antigravity";
         if (b === "codex-client") return "Codex";
         if (b === "workbuddy-client") return "CodeBuddy CLI";
+        if (b === "codebuddy-intl-client") return "CodeBuddy 国际版";
         if (b === "phanthy-client") return "Phanthy";
         if (b === "trae-client") return "Trae";
         if (b === "qoder-client") return "Qoder";
@@ -6884,7 +6892,11 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
           const headRight = text("div", "", "actions");
           headRight.style.gap = "6px";
           headRight.append(clientSourceBadge(item.source));
-          if (item.id === "workbuddy-client" && item.cloudOAuth) {
+          if (
+            (item.id === "workbuddy-client" ||
+              item.id === "codebuddy-intl-client") &&
+            item.cloudOAuth
+          ) {
             const oauth = item.cloudOAuth;
             if (oauth.authorized) {
               const b = badge("云端已授权", "good");
@@ -6901,13 +6913,13 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
               revokeBtn.onclick = () =>
                 busy(revokeBtn, async () => {
                   const res = await api(
-                    "clients/workbuddy-client/oauth/revoke",
+                    "clients/" + item.id + "/oauth/revoke",
                     { method: "POST" },
                   );
                   clientsState = res;
                   renderClientsPanel();
                   await refresh();
-                  notice("已解绑 CodeBuddy CLI 云端签到/余额授权。");
+                  notice(`已解绑 ${item.name} 云端签到/余额授权。`);
                 });
               headRight.append(revokeBtn);
             } else {
@@ -6921,27 +6933,27 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
                 busy(oauthBtn, async () => {
                   oauthBtn.textContent = "等待登录…";
                   const started = await api(
-                    "clients/workbuddy-client/oauth/start",
+                    "clients/" + item.id + "/oauth/start",
                     { method: "POST" },
                   );
                   if (started?.authUrl) {
                     window.open(started.authUrl, "_blank", "noopener");
                     notice(
-                      "已打开腾讯官方登录页，请在浏览器中完成扫码确认。",
+                      `已打开 ${item.name} 官方登录页，请在浏览器中完成登录确认。`,
                     );
                   }
                   const deadline = Date.now() + 180000;
                   while (Date.now() < deadline) {
                     await new Promise((r) => setTimeout(r, 2000));
                     const st = await api(
-                      "clients/workbuddy-client/oauth/status",
+                      "clients/" + item.id + "/oauth/status",
                     );
                     if (st?.authorized) {
                       clientsState = await api("clients");
                       renderClientsPanel();
                       await refresh();
                       notice(
-                        `CodeBuddy CLI 云端授权成功${st.nickname ? "（" + st.nickname + "）" : ""}，签到与积分余额已免桌面端生效。`,
+                        `${item.name} 云端授权成功${st.nickname ? "（" + st.nickname + "）" : ""}，签到与积分余额已免桌面端生效。`,
                       );
                       return;
                     }
@@ -6978,6 +6990,7 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
           const cid = String(item.id || item.name || "").toLowerCase();
           const cAvatarMap = {
             workbuddy: ["W", "#0284c7"],
+            "codebuddy-intl": ["G", "#0ea5e9"],
             qoder: ["Q", "#6366f1"],
             trae: ["T", "#059669"],
             codex: ["C", "#0f172a"],
@@ -6998,10 +7011,12 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
           cMeta.append(text("h3", item.name));
           const cSubText = item.id === "phanthy-client"
             ? (item.codeoPath ? "本机 ACP · 已发现 CLI" : "本机 ACP · 未找到 CLI")
-            : item.id === "workbuddy-client" && item.standaloneCli
+            : (item.id === "workbuddy-client" ||
+                item.id === "codebuddy-intl-client") &&
+              item.standaloneCli
               ? (item.cloudOAuth?.authorized
-                  ? `CodeBuddy CLI · 免开桌面端（${item.cloudOAuth.nickname || "云端已授权"}）`
-                  : "CodeBuddy CLI · 免开桌面端")
+                  ? `${item.id === "codebuddy-intl-client" ? "国际站 workbuddy.ai" : "CodeBuddy CLI"} · 免开桌面端（${item.cloudOAuth.nickname || "云端已授权"}）`
+                  : `${item.id === "codebuddy-intl-client" ? "国际站 workbuddy.ai" : "CodeBuddy CLI"} · 免开桌面端`)
               : item.source === "override"
                 ? "自定义路径覆盖"
                 : item.source === "auto" || item.source === "env"

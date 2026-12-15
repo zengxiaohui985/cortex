@@ -188,9 +188,18 @@ async function lobsterai(action: string, ctx: CheckinContext) {
     }),
   );
 }
+async function codebuddyIntl(action: string, ctx: CheckinContext) {
+  if (await hasCodeBuddyCloudAuth(undefined, "intl")) {
+    return runCodeBuddyCloudCheckin(action as "status" | "claim", ctx, {
+      region: "intl",
+    });
+  }
+  return unauthorized("codebuddy-intl");
+}
 export const checkinDrivers: Record<string, CheckinDriver> = Object.fromEntries(
   Object.entries({
     "workbuddy-client": workbuddy,
+    "codebuddy-intl-client": codebuddyIntl,
     "trae-client": trae,
     "minimax-client": minimax,
     "qoder-client": qoder,

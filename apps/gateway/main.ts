@@ -34,6 +34,7 @@ import {
 } from "../../packages/backend-adapters/trae-client.ts";
 import { WorkBuddyAdapter } from "../../packages/backend-adapters/workbuddy.ts";
 import {
+  codeBuddyIntlClient,
   workBuddyClient,
   disposeWorkBuddyRuntimes,
 } from "../../packages/backend-adapters/workbuddy-client.ts";
@@ -53,6 +54,7 @@ import {
   readAntigravityQuota,
   readPhanthyCredits,
   readWorkBuddyCredits,
+  readCodeBuddyIntlCredits,
   readTraeQuota,
   readQoderQuota,
   readMiniMaxQuota,
@@ -95,6 +97,10 @@ const defaultAdapters: Record<string, any> = {
   }),
   "antigravity-client": new AntigravityAdapter({}, { reuseSessions: true }),
   "workbuddy-client": new WorkBuddyAdapter(undefined, { reuseSessions: true }),
+  "codebuddy-intl-client": new WorkBuddyAdapter(undefined, {
+    reuseSessions: true,
+    region: "intl",
+  }),
   "trae-client": new TraeAdapter(),
   "qoder-client": new QoderAdapter(),
   "lobsterai-client": new LobsterAIAdapter(),
@@ -131,6 +137,7 @@ export function createGateway(
           codexModels(),
           antigravityModels(undefined, force),
           workBuddyClient.adminModels(force),
+          codeBuddyIntlClient.adminModels(force),
           traeModels(force),
           qoderModels(force),
           miniMaxModels(force),
@@ -146,6 +153,7 @@ export function createGateway(
           "codex-client",
           "antigravity-client",
           "workbuddy-client",
+          "codebuddy-intl-client",
           "trae-client",
           "qoder-client",
           "minimax-client",
@@ -235,6 +243,7 @@ export function createGateway(
             "antigravity-client": readAntigravityQuota,
             "phanthy-client": readPhanthyCredits,
             "workbuddy-client": readWorkBuddyCredits,
+            "codebuddy-intl-client": readCodeBuddyIntlCredits,
             "trae-client": readTraeQuota,
             "qoder-client": readQoderQuota,
             "minimax-client": readMiniMaxQuota,
@@ -345,7 +354,7 @@ export function createGateway(
       if (url.pathname.startsWith("/v1/"))
         res.setHeader("x-cortex-request-id", id);
       if (req.method === "GET" && url.pathname === "/healthz")
-        return json(res, 200, { status: "ok", version: "0.5.26" });
+        return json(res, 200, { status: "ok", version: "0.5.27" });
       if (
         url.pathname === "/admin" ||
         url.pathname === "/admin/" ||
@@ -595,7 +604,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     );
   server.listen(config.port, config.host || "127.0.0.1", () =>
     console.log(
-      `Cortex v0.5.26 — 多端归一，智路由你 (:${config.port}; http://127.0.0.1:${config.port}/admin)`,
+      `Cortex v0.5.27 — 多端归一，智路由你 (:${config.port}; http://127.0.0.1:${config.port}/admin)`,
     ),
   );
   for (const signal of ["SIGINT", "SIGTERM"] as const)

@@ -14,9 +14,24 @@ import {
   type CheckinSnapshot,
 } from "../core/checkin.ts";
 
-const COPILOT_BASE = "https://copilot.tencent.com";
+export type CodeBuddyRegion = "cn" | "intl";
+
 const CODEBUDDY_UA = "CodeBuddyIDE/1.106.1";
 const PROJECT_ROOT = join(dirname(fileURLToPath(import.meta.url)), "../..");
+
+function regionConfig(region: CodeBuddyRegion = "cn") {
+  return region === "intl"
+    ? {
+        base: "https://www.workbuddy.ai",
+        domain: "www.workbuddy.ai",
+        filePrefix: "codebuddy-intl-cloud-auth",
+      }
+    : {
+        base: "https://copilot.tencent.com",
+        domain: "copilot.tencent.com",
+        filePrefix: "codebuddy-cloud-auth",
+      };
+}
 
 export type CodeBuddyCloudAuth = {
   version: 1;
@@ -47,10 +62,14 @@ function defaultDataDir() {
   return process.env.CORTEX_DATA_DIR?.trim() || join(PROJECT_ROOT, "data");
 }
 
-function authPaths(dataDir = defaultDataDir()) {
+function authPaths(
+  dataDir = defaultDataDir(),
+  region: CodeBuddyRegion = "cn",
+) {
+  const { filePrefix } = regionConfig(region);
   return {
-    enc: join(dataDir, "codebuddy-cloud-auth.enc"),
-    key: join(dataDir, "codebuddy-cloud-auth.key"),
+    enc: join(dataDir, `${filePrefix}.enc`),
+    key: join(dataDir, `${filePrefix}.key`),
   };
 }
 
@@ -79,8 +98,9 @@ async function readExistingKey(keyPath: string): Promise<Buffer | null> {
 export async function saveCodeBuddyCloudAuth(
   auth: CodeBuddyCloudAuth,
   dataDir = defaultDataDir(),
+  region: CodeBuddyRegion = "cn",
 ): Promise<void> {
-  const { enc, key: keyPath } = authPaths(dataDir);
+  const { enc, key: keyPath } = authPaths(dataDir, region);
   await mkdir(dirname(enc), { recursive: true });
   const key = await loadOrCreateSecretKey(keyPath);
   const iv = randomBytes(12);
@@ -99,8 +119,9 @@ export async function saveCodeBuddyCloudAuth(
 
 export async function loadCodeBuddyCloudAuth(
   dataDir = defaultDataDir(),
+  region: CodeBuddyRegion = "cn",
 ): Promise<CodeBuddyCloudAuth | null> {
-  const { enc, key: keyPath } = authPaths(dataDir);
+  const { enc, key: keyPath } = authPaths(dataDir, region);
   const key = await readExistingKey(keyPath);
   if (!key) return null;
   let raw: string;
@@ -142,15 +163,17 @@ export async function loadCodeBuddyCloudAuth(
 
 export async function clearCodeBuddyCloudAuth(
   dataDir = defaultDataDir(),
+  region: CodeBuddyRegion = "cn",
 ): Promise<void> {
-  const { enc } = authPaths(dataDir);
+  const { enc } = authPaths(dataDir, region);
   await rm(enc, { force: true }).catch(() => {});
 }
 
 export async function hasCodeBuddyCloudAuth(
   dataDir = defaultDataDir(),
+  region: CodeBuddyRegion = "cn",
 ): Promise<boolean> {
-  const auth = await loadCodeBuddyCloudAuth(dataDir);
+  const auth = await loadCodeBuddyCloudAuth(dataDir, region);
   return Boolean(auth && auth.accessToken);
 }
 
@@ -159,10 +182,12 @@ export function buildCodeBuddyHeaders(
     CodeBuddyCloudAuth,
     "accessToken" | "userId" | "enterpriseId" | "tenantId"
   >,
+  region: CodeBuddyRegion = "cn",
 ): Record<string, string> {
+  const { domain } = regionConfig(region);
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
-    "X-Domain": "copilot.tencent.com",
+    "X-Domain": domain,
     "X-Product": "SaaS",
     "X-Product-Code": "codebuddy",
     "User-Agent": CODEBUDDY_UA,
@@ -291,8 +316,11 @@ export async function fetchCodeBuddyCloudCredits(options?: {
   dataDir?: string;
   fetchImpl?: typeof fetch;
   signal?: AbortSignal;
+  region?: CodeBuddyRegion;
 }) {
-  const auth = await loadCodeBuddyCloudAuth(options?.dataDir);
+  const region = options?.region ?? "cn";
+  const { base } = regionConfig(region);
+  const auth = await loadCodeBuddyCloudAuth(options?.dataDir, region);
   if (!auth) throw Error("login_required");
   if (auth.expiresAt && Date.now() >= auth.expiresAt) {
     throw Error("login_required");
@@ -301,10 +329,10 @@ export async function fetchCodeBuddyCloudCredits(options?: {
     ? AbortSignal.any([options.signal, AbortSignal.timeout(20000)])
     : AbortSignal.timeout(20000);
   const { json } = await fetchJsonSafe(
-    `${COPILOT_BASE}/v2/billing/meter/get-user-resource`,
+    `${base}/v2/billing/meter/get-user-resource`,
     {
       method: "POST",
-      headers: buildCodeBuddyHeaders(auth),
+      headers: buildCodeBuddyHeaders(auth, region),
       body: "{}",
       signal,
     },
@@ -395,9 +423,12 @@ export async function runCodeBuddyCloudCheckin(
   options?: {
     dataDir?: string;
     fetchImpl?: typeof fetch;
+    region?: CodeBuddyRegion;
   },
 ): Promise<CheckinSnapshot> {
-  const auth = await loadCodeBuddyCloudAuth(options?.dataDir);
+  const region = options?.region ?? "cn";
+  const { base } = regionConfig(region);
+  const auth = await loadCodeBuddyCloudAuth(options?.dataDir, region);
   if (!auth) {
     return {
       account: "0".repeat(64),
@@ -410,13 +441,13 @@ export async function runCodeBuddyCloudCheckin(
   if (auth.expiresAt && Date.now() >= auth.expiresAt) {
     throw Error("login_required");
   }
-  const account = hashAccount(ctx.salt, auth.userId);
+  const account = hashAccount(ctx.salt, `${region}:${auth.userId}`);
   const day = checkinDay();
-  const headers = buildCodeBuddyHeaders(auth);
+  const headers = buildCodeBuddyHeaders(auth, region);
   const signal = AbortSignal.any([ctx.signal, AbortSignal.timeout(20000)]);
 
   const statusRes = await fetchJsonSafe(
-    `${COPILOT_BASE}/v2/billing/meter/checkin-activity-status`,
+    `${base}/v2/billing/meter/checkin-activity-status`,
     {
       method: "POST",
       headers,
@@ -438,7 +469,7 @@ export async function runCodeBuddyCloudCheckin(
   }
 
   const claimRes = await fetchJsonSafe(
-    `${COPILOT_BASE}/v2/billing/meter/daily-checkin`,
+    `${base}/v2/billing/meter/daily-checkin`,
     {
       method: "POST",
       headers,
@@ -487,24 +518,28 @@ type PendingOAuth = {
   startedAt: number;
 };
 
-let activeOAuth: PendingOAuth | null = null;
+const activeOAuthMap = new Map<CodeBuddyRegion, PendingOAuth>();
 
 export async function startCodeBuddyOAuth(options?: {
   dataDir?: string;
   fetchImpl?: typeof fetch;
   onAuthorized?: () => void;
+  region?: CodeBuddyRegion;
 }): Promise<{ authUrl: string; state: string }> {
+  const region = options?.region ?? "cn";
+  const { base } = regionConfig(region);
   const fetchImpl = options?.fetchImpl ?? fetch;
   const dataDir = options?.dataDir ?? defaultDataDir();
-  if (activeOAuth) {
-    activeOAuth.controller.abort();
-    activeOAuth = null;
+  const prev = activeOAuthMap.get(region);
+  if (prev) {
+    prev.controller.abort();
+    activeOAuthMap.delete(region);
   }
   const { json } = await fetchJsonSafe(
-    `${COPILOT_BASE}/v2/plugin/auth/state?platform=ide`,
+    `${base}/v2/plugin/auth/state?platform=ide`,
     {
       method: "POST",
-      headers: buildCodeBuddyHeaders(),
+      headers: buildCodeBuddyHeaders(undefined, region),
       body: "{}",
       signal: AbortSignal.timeout(15000),
     },
@@ -527,7 +562,7 @@ export async function startCodeBuddyOAuth(options?: {
     error: null,
     startedAt: Date.now(),
   };
-  activeOAuth = pending;
+  activeOAuthMap.set(region, pending);
 
   void (async () => {
     const deadline = Date.now() + 180_000;
@@ -536,10 +571,10 @@ export async function startCodeBuddyOAuth(options?: {
       while (!controller.signal.aborted && Date.now() < deadline) {
         try {
           const poll = await fetchJsonSafe(
-            `${COPILOT_BASE}/v2/plugin/auth/token?state=${encodeURIComponent(state)}`,
+            `${base}/v2/plugin/auth/token?state=${encodeURIComponent(state)}`,
             {
               method: "GET",
-              headers: buildCodeBuddyHeaders(),
+              headers: buildCodeBuddyHeaders(undefined, region),
               signal: AbortSignal.any([
                 controller.signal,
                 AbortSignal.timeout(10000),
@@ -576,10 +611,10 @@ export async function startCodeBuddyOAuth(options?: {
         return;
       }
       const accRes = await fetchJsonSafe(
-        `${COPILOT_BASE}/v2/plugin/login/account?state=${encodeURIComponent(state)}`,
+        `${base}/v2/plugin/login/account?state=${encodeURIComponent(state)}`,
         {
           method: "GET",
-          headers: buildCodeBuddyHeaders({ accessToken, userId: "" }),
+          headers: buildCodeBuddyHeaders({ accessToken, userId: "" }, region),
           signal: AbortSignal.any([
             controller.signal,
             AbortSignal.timeout(15000),
@@ -635,16 +670,17 @@ export async function startCodeBuddyOAuth(options?: {
           updatedAt: new Date(now).toISOString(),
         },
         dataDir,
+        region,
       );
-      if (activeOAuth === pending) activeOAuth = null;
+      if (activeOAuthMap.get(region) === pending) activeOAuthMap.delete(region);
       options?.onAuthorized?.();
     } catch {
       if (!controller.signal.aborted) {
         pending.error = "oauth_failed";
       }
     } finally {
-      if (activeOAuth === pending && !pending.error) {
-        activeOAuth = null;
+      if (activeOAuthMap.get(region) === pending && !pending.error) {
+        activeOAuthMap.delete(region);
       }
     }
   })();
@@ -654,9 +690,11 @@ export async function startCodeBuddyOAuth(options?: {
 
 export async function getCodeBuddyOAuthStatus(
   dataDir = defaultDataDir(),
+  region: CodeBuddyRegion = "cn",
 ): Promise<CodeBuddyOAuthPublicStatus> {
-  const auth = await loadCodeBuddyCloudAuth(dataDir);
+  const auth = await loadCodeBuddyCloudAuth(dataDir, region);
   const expired = Boolean(auth && auth.expiresAt && Date.now() >= auth.expiresAt);
+  const activeOAuth = activeOAuthMap.get(region) ?? null;
   const pending = Boolean(
     activeOAuth &&
       !activeOAuth.controller.signal.aborted &&
@@ -679,10 +717,12 @@ export async function getCodeBuddyOAuthStatus(
 
 export async function revokeCodeBuddyOAuth(
   dataDir = defaultDataDir(),
+  region: CodeBuddyRegion = "cn",
 ): Promise<void> {
+  const activeOAuth = activeOAuthMap.get(region);
   if (activeOAuth) {
     activeOAuth.controller.abort();
-    activeOAuth = null;
+    activeOAuthMap.delete(region);
   }
-  await clearCodeBuddyCloudAuth(dataDir);
+  await clearCodeBuddyCloudAuth(dataDir, region);
 }

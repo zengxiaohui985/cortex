@@ -333,6 +333,51 @@ const CLIENT_SPECS: ClientSpec[] = [
     },
   },
   {
+    id: "codebuddy-intl-client",
+    name: "CodeBuddy 国际版",
+    envVar: "CORTEX_CODEBUDDY_INTL_CLI",
+    supportedPlatforms: ["darwin", "win32", "linux"],
+    hint: "与国内版共用本机 codebuddy CLI，自动隔离 ~/.codebuddy-intl 并连接 www.workbuddy.ai；签到与积分余额支持浏览器一键 OAuth 授权。",
+    auto(plat, env, exists) {
+      if (plat === "win32") {
+        const fromPath = findOnPath(
+          ["codebuddy.cmd", "codebuddy.exe", "codebuddy"],
+          env,
+          plat,
+          exists,
+        );
+        if (fromPath) return fromPath;
+        const appData = env.APPDATA || "";
+        const localApp = env.LOCALAPPDATA || "";
+        return firstExisting(
+          [
+            appData && join(appData, "npm", "codebuddy.cmd"),
+            localApp && join(localApp, "Programs", "codebuddy", "codebuddy.exe"),
+          ].filter(Boolean) as string[],
+          exists,
+        );
+      }
+      const fromPath = findOnPath(
+        ["codebuddy", "codebuddy-code"],
+        env,
+        plat,
+        exists,
+      );
+      if (fromPath) return fromPath;
+      const home = env.HOME || homedir();
+      return firstExisting(
+        [
+          "/opt/homebrew/bin/codebuddy",
+          "/usr/local/bin/codebuddy",
+          "/usr/bin/codebuddy",
+          home && join(home, ".npm-global", "bin", "codebuddy"),
+          home && join(home, ".local", "bin", "codebuddy"),
+        ].filter(Boolean) as string[],
+        exists,
+      );
+    },
+  },
+  {
     id: "phanthy-client",
     name: "PhanthyWork",
     envVar: "CORTEX_PHANTHY_APP",

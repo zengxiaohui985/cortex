@@ -2,12 +2,14 @@ import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { promisify } from "node:util";
 import { createConnection, type Socket } from "node:net";
 import {
+  mkdir,
   readFile,
   readdir,
   stat,
   mkdtemp,
   rm,
   realpath,
+  writeFile,
 } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -654,11 +656,42 @@ export async function discoverCodeBuddyCli(): Promise<{
   }
   return null;
 }
+export async function ensureCodeBuddyIntlProductConfig(
+  cliPath: string,
+): Promise<string | null> {
+  const intlDir = join(homedir(), ".codebuddy-intl");
+  const outPath = join(intlDir, "product-intl.json");
+  const candidates: string[] = [];
+  try {
+    const real = await realpath(cliPath);
+    candidates.push(join(dirname(real), "..", "product.json"));
+    candidates.push(join(dirname(real), "product.json"));
+  } catch {}
+  candidates.push(
+    join(dirname(cliPath), "..", "product.json"),
+    join(dirname(cliPath), "node_modules", "@tencent-ai", "codebuddy-code", "product.json"),
+  );
+  for (const cand of candidates) {
+    try {
+      const raw = await readFile(cand, "utf8");
+      if (!raw.includes("codebuddy.ai") && !raw.includes("workbuddy.ai")) continue;
+      const patched = raw.replace(/www\.codebuddy\.ai/g, "www.workbuddy.ai");
+      await mkdir(intlDir, { recursive: true });
+      await writeFile(outPath, patched, "utf8");
+      return outPath;
+    } catch {}
+  }
+  try {
+    if ((await stat(outPath)).isFile()) return outPath;
+  } catch {}
+  return null;
+}
 function spawnStandaloneCodeBuddyServe(
   cli: string,
   password: string,
   cwd: string,
   signal?: AbortSignal,
+  extraEnv: Record<string, string> = {},
 ): Promise<{ child: ChildProcess; pid: number; port: number; origin: string }> {
   return new Promise((resolve, reject) => {
     const args = [
@@ -694,6 +727,7 @@ function spawnStandaloneCodeBuddyServe(
       CODEBUDDY_DISABLE_SYSTEM_REMINDER_MD: "1",
       CODEBUDDY_CODE_DISABLE_SESSION_SUMMARY: "1",
       CODEBUDDY_DISABLE_IDE: "1",
+      ...extraEnv,
     };
     const isCmd = process.platform === "win32" && /\.(?:cmd|bat)$/i.test(cli);
     const child = isCmd
@@ -791,21 +825,51 @@ export class WorkBuddyRuntime {
   private next = 0;
   private closed = false;
   private stopWork?: Promise<void>;
-  static async open(signal?: AbortSignal, accountOnly = false) {
+  static async open(
+    signal?: AbortSignal,
+    accountOnly = false,
+    region: "cn" | "intl" = "cn",
+  ) {
     const runtime = new WorkBuddyRuntime();
     try {
       signal?.throwIfAborted();
       const standaloneCli = !accountOnly ? await discoverCodeBuddyCli() : null;
+      if (region === "intl" && !standaloneCli) {
+        throw new BackendError(
+          "workbuddy_unavailable",
+          "请先安装独立 CodeBuddy CLI（npm i -g @tencent-ai/codebuddy-code）。",
+          "workbuddy_runtime_unavailable",
+        );
+      }
       if (standaloneCli) {
+        const intlDir = join(homedir(), ".codebuddy-intl");
+        const extraEnv: Record<string, string> = {};
+        if (region === "intl") {
+          await mkdir(intlDir, { recursive: true });
+          extraEnv.CODEBUDDY_CONFIG_DIR = intlDir;
+          extraEnv.CODEBUDDY_AUTH_FILE_PATH = join(intlDir, "auth.info");
+          extraEnv.CODEBUDDY_DISABLE_PRODUCT_CACHE = "1";
+          const intlProduct = await ensureCodeBuddyIntlProductConfig(
+            standaloneCli.cli,
+          );
+          if (intlProduct) extraEnv.ACC_PRODUCT_CONFIG_PATH = intlProduct;
+        }
         runtime.endpoint = {
           app: dirname(standaloneCli.cli),
           version: standaloneCli.version,
           cli: standaloneCli.cli,
           product: "",
-          config: standaloneCli.config,
+          config: region === "intl" ? intlDir : standaloneCli.config,
         };
         runtime.cwd = await realpath(
-          await mkdtemp(join(tmpdir(), "cortex-codebuddy-cli-")),
+          await mkdtemp(
+            join(
+              tmpdir(),
+              region === "intl"
+                ? "cortex-codebuddy-intl-"
+                : "cortex-codebuddy-cli-",
+            ),
+          ),
         );
         ownedRuntimes.add(runtime);
         signal?.throwIfAborted();
@@ -814,6 +878,7 @@ export class WorkBuddyRuntime {
           runtime.password,
           runtime.cwd,
           signal,
+          extraEnv,
         );
         runtime.cliChild = started.child;
         runtime.pid = started.pid;
@@ -864,7 +929,7 @@ export class WorkBuddyRuntime {
               fs: { readTextFile: false, writeTextFile: false },
               terminal: false,
             },
-            clientInfo: { name: "cortex", version: "0.5.26" },
+            clientInfo: { name: "cortex", version: "0.5.27" },
           },
           signal,
         );
@@ -945,7 +1010,7 @@ export class WorkBuddyRuntime {
             fs: { readTextFile: false, writeTextFile: false },
             terminal: false,
           },
-          clientInfo: { name: "cortex", version: "0.5.26" },
+          clientInfo: { name: "cortex", version: "0.5.27" },
         },
         signal,
       );
@@ -1088,12 +1153,20 @@ export class WorkBuddyRuntime {
               "workbuddy_native_tool_blocked",
             );
           if (message.id === id && !message.method) {
-            if (message.error)
+            if (message.error) {
+              if (message.error?.data?.code === 11158) {
+                throw new BackendError(
+                  "workbuddy_model_unavailable",
+                  "当前账号类型暂不支持该模型（可能需要 Pro 订阅）。",
+                  "workbuddy_model_unavailable",
+                );
+              }
               throw new BackendError(
                 "workbuddy_turn_failed",
                 "WorkBuddy 未完成请求，请检查官方客户端登录、模型和额度；未自动重发。",
                 "workbuddy_rpc_rejected",
               );
+            }
             return message.result;
           }
           if (message.method === "session/update") {
@@ -1257,9 +1330,14 @@ export function workBuddyCatalog(
     const known: any = official.get(m?.modelId);
     if (
       typeof m?.modelId !== "string" ||
-      ["auto", "fast-model", "balanced-model", "deep-model"].includes(
-        m.modelId,
-      ) ||
+      [
+        "auto",
+        "default-model",
+        "fast-model",
+        "balanced-model",
+        "primary-model",
+        "deep-model",
+      ].includes(m.modelId) ||
       m.modelId.startsWith("custom-") ||
       !/^[A-Za-z0-9][A-Za-z0-9._-]{0,179}$/.test(m.modelId)
     )
@@ -1429,4 +1507,21 @@ export const inspectWorkBuddy = async () => {
   const cli = await discoverCodeBuddyCli();
   if (!cli) await discoverWorkBuddyForExecution();
   return { models: await workBuddyClient.models() };
+};
+export const codeBuddyIntlClient = new WorkBuddyClient({
+  open: () => WorkBuddyRuntime.open(undefined, false, "intl"),
+  desktop: discoverWorkBuddyDesktop,
+  product: readWorkBuddyProduct,
+});
+export const codeBuddyIntlModels = () => codeBuddyIntlClient.models(true);
+export const inspectCodeBuddyIntl = async () => {
+  const cli = await discoverCodeBuddyCli();
+  if (!cli) {
+    throw new BackendError(
+      "workbuddy_unavailable",
+      "请先安装独立 CodeBuddy CLI（npm i -g @tencent-ai/codebuddy-code）。",
+      "workbuddy_runtime_unavailable",
+    );
+  }
+  return { models: await codeBuddyIntlClient.models() };
 };

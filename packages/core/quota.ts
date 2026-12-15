@@ -621,6 +621,7 @@ export class QuotaService {
       this.read("antigravity-client", "Antigravity", force),
       this.read("phanthy-client", "PhanthyWork", force),
       this.read("workbuddy-client", "CodeBuddy CLI", force),
+      this.read("codebuddy-intl-client", "CodeBuddy 国际版", force),
       this.read("trae-client", "Trae", force),
       this.read("qoder-client", "Qoder", force),
       this.read("minimax-client", "MiniMax Code", force),

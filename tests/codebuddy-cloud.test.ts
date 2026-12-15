@@ -309,4 +309,62 @@ describe("codebuddy-cloud", () => {
     assert.equal(models[0].limits?.limit?.context, 1000000);
     assert.equal(models[0].limits?.limit?.output, 65536);
   });
+
+  it("isolates cn and intl cloud auth files and filters intl auto presets", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "cortex-cb-region-test-"));
+    try {
+      await saveCodeBuddyCloudAuth(
+        {
+          version: 1,
+          accessToken: "cn-token",
+          expiresAt: Date.now() + 86400_000,
+          userId: "cn-u1",
+          nickname: "国内账号",
+          updatedAt: new Date().toISOString(),
+        },
+        dir,
+        "cn",
+      );
+      await saveCodeBuddyCloudAuth(
+        {
+          version: 1,
+          accessToken: "intl-token",
+          expiresAt: Date.now() + 86400_000,
+          userId: "intl-u2",
+          nickname: "IntlUser",
+          updatedAt: new Date().toISOString(),
+        },
+        dir,
+        "intl",
+      );
+      assert.equal((await loadCodeBuddyCloudAuth(dir, "cn"))?.accessToken, "cn-token");
+      assert.equal((await loadCodeBuddyCloudAuth(dir, "intl"))?.accessToken, "intl-token");
+      assert.equal(buildCodeBuddyHeaders(undefined, "intl")["X-Domain"], "www.workbuddy.ai");
+
+      const intlModels = workBuddyCatalog(
+        {
+          models: {
+            availableModels: [
+              { modelId: "default-model", name: "Auto", _meta: {} },
+              { modelId: "primary-model", name: "Primary", _meta: {} },
+              {
+                modelId: "deepseek-v4.1-flash",
+                name: "Deepseek-V4.1-Flash",
+                _meta: { maxInputTokens: 1000000, supportsImages: true, supportsReasoning: true },
+              },
+            ],
+          },
+        },
+        null,
+        "2.191.1",
+        "acp",
+      );
+      assert.deepEqual(
+        intlModels.map((m: any) => m.id),
+        ["deepseek-v4.1-flash"],
+      );
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

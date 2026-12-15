@@ -10,6 +10,7 @@ export type TokenUsage = {
     | "antigravity-client"
     | "phanthy-client"
     | "workbuddy-client"
+    | "codebuddy-intl-client"
     | "trae-client"
     | "qoder-client"
     | "minimax-client"

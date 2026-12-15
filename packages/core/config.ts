@@ -5,6 +5,7 @@ export const VALID_ADAPTERS = [
   "codex-client",
   "antigravity-client",
   "workbuddy-client",
+  "codebuddy-intl-client",
   "trae-client",
   "qoder-client",
   "minimax-client",

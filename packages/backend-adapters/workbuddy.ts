@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import {
   WorkBuddyRuntime,
+  codeBuddyIntlClient,
   workBuddyCatalog,
   workBuddyClient,
 } from "./workbuddy-client.ts";
@@ -19,7 +20,10 @@ import {
   isStrictPrefix,
   isPrefix,
 } from "../core/session-cache.ts";
-export function workBuddyUsage(raw: any) {
+export function workBuddyUsage(
+  raw: any,
+  source: "workbuddy-client" | "codebuddy-intl-client" = "workbuddy-client",
+) {
   return normalizeUsage(
     {
       inputTokens: raw?.prompt_tokens,
@@ -33,7 +37,7 @@ export function workBuddyUsage(raw: any) {
         raw?.completion_tokens_details?.reasoning_tokens ??
         raw?.completion_thinking_tokens,
     },
-    "workbuddy-client",
+    source,
   );
 }
 type CachedWorkBuddySession = {
@@ -49,10 +53,11 @@ const hashWorkBuddyText = (text: string) => hashValue(text);
 const hashWorkBuddyImage = (image: any) =>
   hashValue([image?.mimeType ?? "", image?.base64 ?? ""]);
 export class WorkBuddyAdapter {
-  readonly id = "workbuddy-client";
+  readonly id: "workbuddy-client" | "codebuddy-intl-client";
+  readonly region: "cn" | "intl";
   readonly supportsImages = true;
   readonly supportsReasoningSummary = true;
-  private open: typeof WorkBuddyRuntime.open;
+  private open: (signal?: AbortSignal) => Promise<WorkBuddyRuntime>;
   private reuseSessions: boolean;
   private maxSessions: number;
   private sharedRuntime?: WorkBuddyRuntime;
@@ -60,10 +65,20 @@ export class WorkBuddyAdapter {
   private cachedCatalog?: any[];
   private sessions: CachedWorkBuddySession[] = [];
   constructor(
-    open = WorkBuddyRuntime.open,
-    options: { reuseSessions?: boolean; maxSessions?: number } = {},
+    open?: (signal?: AbortSignal) => Promise<WorkBuddyRuntime>,
+    options: {
+      reuseSessions?: boolean;
+      maxSessions?: number;
+      region?: "cn" | "intl";
+    } = {},
   ) {
-    this.open = open;
+    this.region = options.region ?? "cn";
+    this.id =
+      this.region === "intl" ? "codebuddy-intl-client" : "workbuddy-client";
+    this.open =
+      open ??
+      ((signal?: AbortSignal) =>
+        WorkBuddyRuntime.open(signal, false, this.region));
     this.reuseSessions = options.reuseSessions ?? false;
     this.maxSessions = options.maxSessions ?? 64;
   }
@@ -71,7 +86,9 @@ export class WorkBuddyAdapter {
     return this.sessions.length;
   }
   modelLimits(model: string) {
-    return workBuddyClient.modelLimits(model);
+    return (
+      this.region === "intl" ? codeBuddyIntlClient : workBuddyClient
+    ).modelLimits(model);
   }
   private isPrefixMatch(
     entry: CachedWorkBuddySession,
@@ -376,7 +393,7 @@ export class WorkBuddyAdapter {
           }
           // `used` is context occupancy, NOT a billable input/output counter.
           if (update.sessionUpdate === "usage_update") {
-            const usage = workBuddyUsage(update._meta?.usage);
+            const usage = workBuddyUsage(update._meta?.usage, this.id);
             const messageId = update._meta?.["codebuddy.ai/messageId"];
             if (usage && typeof messageId === "string") {
               usageByMessage.set(messageId, usage);

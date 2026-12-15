@@ -15,6 +15,11 @@ export const executionPolicies = {
     isolation: "process",
     source: "official_sidecar_owned_runtime",
   },
+  "codebuddy-intl-client": {
+    concurrency: "global",
+    isolation: "process",
+    source: "official_cli_isolated_intl_runtime",
+  },
   "trae-client": {
     concurrency: "global",
     isolation: "thread",

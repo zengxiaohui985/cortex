@@ -405,7 +405,10 @@ export async function handleAdminApi(
     "doubao-client": ["CORTEX_DOUBAO_EXECUTION", "CORTEX_DOUBAO_IMAGE"],
   };
   const clientsPayload = async () => {
-    const cloudOAuth = await getCodeBuddyOAuthStatus();
+    const [cloudOAuthCn, cloudOAuthIntl] = await Promise.all([
+      getCodeBuddyOAuthStatus(undefined, "cn"),
+      getCodeBuddyOAuthStatus(undefined, "intl"),
+    ]);
     return {
       revision: configs.revision,
       platform: process.platform,
@@ -414,11 +417,11 @@ export async function handleAdminApi(
       }).map((c) => {
         if (c.id === "phanthy-client")
           return { ...c, codeoPath: codeoPaths()[0] ?? null };
-        if (c.id === "workbuddy-client") {
+        if (c.id === "workbuddy-client" || c.id === "codebuddy-intl-client") {
           return {
             ...c,
             standaloneCli: Boolean(c.path && isStandaloneCodeBuddyCliPath(c.path)),
-            cloudOAuth,
+            cloudOAuth: c.id === "codebuddy-intl-client" ? cloudOAuthIntl : cloudOAuthCn,
           };
         }
         const envVars = CLIENT_AUTH_ENV[c.id];
@@ -432,30 +435,30 @@ export async function handleAdminApi(
       }),
     };
   };
-  if (
-    path === "/admin/api/clients/workbuddy-client/oauth/status" &&
-    method === "GET"
-  ) {
-    return json(res, 200, await getCodeBuddyOAuthStatus());
-  }
-  if (
-    path === "/admin/api/clients/workbuddy-client/oauth/start" &&
-    method === "POST"
-  ) {
-    const started = await startCodeBuddyOAuth({
-      onAuthorized: () => {
-        readiness?.invalidate("workbuddy-client");
-      },
-    });
-    return json(res, 200, started);
-  }
-  if (
-    path === "/admin/api/clients/workbuddy-client/oauth/revoke" &&
-    method === "POST"
-  ) {
-    await revokeCodeBuddyOAuth();
-    readiness?.invalidate("workbuddy-client");
-    return json(res, 200, await clientsPayload());
+  const oauthMatch = path.match(
+    /^\/admin\/api\/clients\/(workbuddy-client|codebuddy-intl-client)\/oauth\/(status|start|revoke)$/,
+  );
+  if (oauthMatch) {
+    const clientId = oauthMatch[1];
+    const action = oauthMatch[2];
+    const region = clientId === "codebuddy-intl-client" ? "intl" : "cn";
+    if (action === "status" && method === "GET") {
+      return json(res, 200, await getCodeBuddyOAuthStatus(undefined, region));
+    }
+    if (action === "start" && method === "POST") {
+      const started = await startCodeBuddyOAuth({
+        region,
+        onAuthorized: () => {
+          readiness?.invalidate(clientId);
+        },
+      });
+      return json(res, 200, started);
+    }
+    if (action === "revoke" && method === "POST") {
+      await revokeCodeBuddyOAuth(undefined, region);
+      readiness?.invalidate(clientId);
+      return json(res, 200, await clientsPayload());
+    }
   }
   const clientAuthMatch = path.match(
     /^\/admin\/api\/clients\/([a-z-]+)\/authorize$/,
@@ -523,6 +526,7 @@ export async function handleAdminApi(
       readiness?.invalidate("doubao-client");
       readiness?.invalidate("antigravity-client");
       readiness?.invalidate("workbuddy-client");
+      readiness?.invalidate("codebuddy-intl-client");
     }
     return json(res, 200, await clientsPayload());
   }

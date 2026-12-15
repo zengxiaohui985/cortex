@@ -33,6 +33,7 @@ test("locateClients enables and discovers all 9 clients on Windows (win32)", () 
     "C:/Users/dev/AppData/Local/Programs/Qoder/Qoder.exe",
     "C:/Users/dev/.local/bin/agy.exe",
     "C:/Users/dev/AppData/Local/Programs/WorkBuddy/WorkBuddy.exe",
+    "C:/Users/dev/AppData/Roaming/npm/codebuddy.cmd",
     "C:/Users/dev/AppData/Local/Programs/Aether/Aether.exe",
     "C:/Users/dev/AppData/Local/Programs/LobsterAI/LobsterAI.exe",
     "C:/Users/dev/AppData/Roaming/npm/doubao.cmd",
@@ -45,7 +46,7 @@ test("locateClients enables and discovers all 9 clients on Windows (win32)", () 
       exists: (p) => installed.has(norm(p)),
     },
   );
-  assert.equal(results.length, 9);
+  assert.equal(results.length, 10);
   for (const item of results) {
     assert.ok(
       item.supportedPlatforms.includes("win32"),

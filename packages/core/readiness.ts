@@ -20,6 +20,7 @@ import {
   discoverCodeBuddyCli,
   discoverWorkBuddyDesktop,
   workBuddyDormantMessage,
+  inspectCodeBuddyIntl,
   inspectWorkBuddy,
 } from "../backend-adapters/workbuddy-client.ts";
 import {
@@ -182,6 +183,7 @@ export class ReadinessService {
       "codex-client": () =>
         inspectCodex(options.useSharedPool ? sharedCodexServer : undefined),
       "workbuddy-client": () => inspectWorkBuddy(),
+      "codebuddy-intl-client": () => inspectCodeBuddyIntl(),
       "trae-client": () => inspectTrae(options.useSharedPool === true),
       "qoder-client": () => inspectQoder(),
       "minimax-client": (refresh = false) => inspectMiniMax(refresh),

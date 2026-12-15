@@ -67,6 +67,18 @@ export async function readWorkBuddyCredits(
   }
 }
 
+export async function readCodeBuddyIntlCredits() {
+  if (!(await hasCodeBuddyCloudAuth(undefined, "intl"))) {
+    throw new BackendError(
+      "workbuddy_unavailable",
+      "请在渠道管理完成 CodeBuddy 国际版网页授权后再查看积分。",
+    );
+  }
+  return workBuddyCreditQuota(
+    await fetchCodeBuddyCloudCredits({ region: "intl" }),
+  );
+}
+
 /** Opt-in v2 desktop credits; legacy CLI quota remains available when credential access is disabled. */
 export async function readTraeQuota(host = sharedTraeServer) {
   if (process.env.CORTEX_TRAE_CREDITS === "1") {

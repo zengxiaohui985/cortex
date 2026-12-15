@@ -277,7 +277,7 @@ const CLIENT_SPECS: ClientSpec[] = [
   },
   {
     id: "workbuddy-client",
-    name: "CodeBuddy CLI",
+    name: "WorkBuddy",
     envVar: "CORTEX_WORKBUDDY_APP",
     supportedPlatforms: ["darwin", "win32", "linux"],
     hint: "优先使用独立 CodeBuddy CLI（npm i -g @tencent-ai/codebuddy-code 并登录后即可免开桌面端）；未安装时兼容 WorkBuddy 桌面端。签到与积分余额支持浏览器一键 OAuth 授权。",
@@ -334,7 +334,7 @@ const CLIENT_SPECS: ClientSpec[] = [
   },
   {
     id: "codebuddy-intl-client",
-    name: "CodeBuddy 国际版",
+    name: "WorkBuddy 国际版",
     envVar: "CORTEX_CODEBUDDY_INTL_CLI",
     supportedPlatforms: ["darwin", "win32", "linux"],
     hint: "与国内版共用本机 codebuddy CLI，自动隔离 ~/.codebuddy-intl 并连接 www.workbuddy.ai；签到与积分余额支持浏览器一键 OAuth 授权。",

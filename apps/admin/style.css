@@ -1528,7 +1528,7 @@ dialog .field input {
 dialog.route-dialog {
   width: min(740px, 94vw);
   max-width: 740px;
-  max-height: min(88vh, 780px);
+  max-height: min(92vh, 840px);
   padding: 0;
 }
 
@@ -1555,6 +1555,10 @@ dialog.provider-dialog {
   display: flex;
   flex-direction: column;
   gap: 14px;
+}
+
+.modal-body > * {
+  flex-shrink: 0;
 }
 
 .group-card {
@@ -1676,6 +1680,7 @@ dialog.route-dialog .panel-head {
   border: 1px solid var(--line);
   border-radius: 12px;
   background: var(--surface-subtle);
+  flex-shrink: 0;
   overflow: hidden;
 }
 

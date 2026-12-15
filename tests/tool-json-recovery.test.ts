@@ -288,3 +288,38 @@ test("prose followed by unframed bare calls JSON is rejected as unframed_tool_ca
     toolCalls: [],
   });
 });
+test("DeepSeek DSML and XML invoke tool tags are rejected instead of leaking as plain text", () => {
+  const protocol = toolProtocol(compileTools([tool]))!;
+  const dsmlFullwidth = [
+    "<｜DSML｜calls>",
+    '<｜DSML｜invoke name="save">',
+    '<｜DSML｜parameter name="content" string="true">hello</｜DSML｜parameter>',
+    "</｜DSML｜invoke>",
+    "</｜DSML｜calls>",
+  ].join("\n");
+  const dsmlAscii =
+    '<|DSML|calls><|DSML|invoke name="save"><|DSML|parameter name="content" string="true">hello</|DSML|parameter></|DSML|invoke></|DSML|calls>';
+  const xmlInvoke =
+    '<invoke name="save"><parameter name="content">hello</parameter></invoke>';
+  for (const leaked of [dsmlFullwidth, dsmlAscii, xmlInvoke]) {
+    assert.throws(
+      () => protocol.parse(leaked),
+      (e: any) =>
+        e instanceof BackendError &&
+        e.code === "invalid_tool_response" &&
+        e.reason === "frame_mismatch",
+    );
+    assert.throws(
+      () => protocol.parse(`${protocol.textOpen}${leaked}${protocol.textClose}`),
+      (e: any) =>
+        e instanceof BackendError &&
+        e.code === "invalid_tool_response" &&
+        e.reason === "text_frame_invalid",
+    );
+  }
+  const fencedDsml = "```xml\n" + dsmlFullwidth + "\n```";
+  assert.deepEqual(protocol.parse(fencedDsml), {
+    content: fencedDsml,
+    toolCalls: [],
+  });
+});

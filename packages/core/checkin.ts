@@ -589,6 +589,19 @@ export class CheckinService {
         }),
     );
   }
+  invalidate(backend?: string) {
+    if (backend) {
+      this.db
+        .prepare("DELETE FROM checkin_snapshots WHERE backend=?")
+        .run(backend);
+      this.readings.delete(backend);
+      this.lastAuto.delete(backend);
+    } else {
+      this.db.prepare("DELETE FROM checkin_snapshots").run();
+      this.readings.clear();
+      this.lastAuto.clear();
+    }
+  }
   start() {
     if (this.timer || this.stopped) return;
     this.timer = setInterval(() => void this.tick().catch(() => {}), 60000);

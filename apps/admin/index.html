@@ -6942,7 +6942,9 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
                   clientsState = res;
                   renderClientsPanel();
                   await refresh();
-                  notice(`已解绑 ${item.name} 云端签到/余额授权。`);
+                  void loadQuotas(true);
+                  void loadCheckins(true);
+                  notice(`已解绑 ${item.name} 云端授权。`);
                 });
               headRight.append(revokeBtn);
             } else {
@@ -6975,8 +6977,10 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
                       clientsState = await api("clients");
                       renderClientsPanel();
                       await refresh();
+                      void loadQuotas(true);
+                      void loadCheckins(true);
                       notice(
-                        `${item.name} 云端授权成功${st.nickname ? "（" + st.nickname + "）" : ""}，签到与积分余额已免桌面端生效。`,
+                        `${item.name} 云端授权成功${st.nickname ? "（" + st.nickname + "）" : ""}，积分余额与每日签到已同步生效。`,
                       );
                       return;
                     }
@@ -7005,6 +7009,8 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
                   clientsState = res;
                   renderClientsPanel();
                   await refresh();
+                  void loadQuotas(true);
+                  void loadCheckins(true);
                   notice(`已完成 ${item.name} 授权，已立即生效。`);
                 });
               headRight.append(authBtn);

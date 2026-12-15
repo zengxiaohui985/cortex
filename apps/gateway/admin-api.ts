@@ -400,9 +400,15 @@ export async function handleAdminApi(
   // --- Clients ---
   const CLIENT_AUTH_ENV: Record<string, string[]> = {
     "trae-client": ["CORTEX_TRAE_CHECKIN", "CORTEX_TRAE_CREDITS"],
+    "qoder-client": ["CORTEX_QODER_CHECKIN"],
     "workbuddy-client": ["CORTEX_WORKBUDDY_BOOTSTRAP_CONSENT"],
     "lobsterai-client": ["CORTEX_LOBSTERAI_CHECKIN"],
     "doubao-client": ["CORTEX_DOUBAO_EXECUTION", "CORTEX_DOUBAO_IMAGE"],
+  };
+  const invalidateClientState = (clientId: string) => {
+    readiness?.invalidate(clientId);
+    quotas?.invalidate?.(clientId);
+    checkins?.invalidate?.(clientId);
   };
   const clientsPayload = async () => {
     const [cloudOAuthCn, cloudOAuthIntl] = await Promise.all([
@@ -449,14 +455,14 @@ export async function handleAdminApi(
       const started = await startCodeBuddyOAuth({
         region,
         onAuthorized: () => {
-          readiness?.invalidate(clientId);
+          invalidateClientState(clientId);
         },
       });
       return json(res, 200, started);
     }
     if (action === "revoke" && method === "POST") {
       await revokeCodeBuddyOAuth(undefined, region);
-      readiness?.invalidate(clientId);
+      invalidateClientState(clientId);
       return json(res, 200, await clientsPayload());
     }
   }
@@ -487,7 +493,7 @@ export async function handleAdminApi(
     if (clientAuthMatch[1] === "doubao-client") {
       doubaoClient.invalidate();
     }
-    readiness?.invalidate(clientAuthMatch[1]);
+    invalidateClientState(clientAuthMatch[1]);
     return json(res, 200, await clientsPayload());
   }
   if (path === "/admin/api/clients" && method === "GET") {
@@ -521,12 +527,14 @@ export async function handleAdminApi(
       lobsterAIClient.invalidate();
       doubaoClient.invalidate();
       clearAntigravityCache();
-      readiness?.invalidate("minimax-client");
-      readiness?.invalidate("lobsterai-client");
-      readiness?.invalidate("doubao-client");
-      readiness?.invalidate("antigravity-client");
-      readiness?.invalidate("workbuddy-client");
-      readiness?.invalidate("codebuddy-intl-client");
+      invalidateClientState("minimax-client");
+      invalidateClientState("lobsterai-client");
+      invalidateClientState("doubao-client");
+      invalidateClientState("antigravity-client");
+      invalidateClientState("workbuddy-client");
+      invalidateClientState("codebuddy-intl-client");
+      invalidateClientState("trae-client");
+      invalidateClientState("qoder-client");
     }
     return json(res, 200, await clientsPayload());
   }

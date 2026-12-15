@@ -826,6 +826,7 @@ function spawnStandaloneCodeBuddyServe(
 export class WorkBuddyRuntime {
   readonly sessionId = "cortex-" + randomUUID();
   readonly password = randomBytes(32).toString("base64url");
+  region: "cn" | "intl" = "cn";
   endpoint!: WorkBuddyEndpoint;
   cwd = "";
   base = "";
@@ -844,6 +845,7 @@ export class WorkBuddyRuntime {
     region: "cn" | "intl" = "cn",
   ) {
     const runtime = new WorkBuddyRuntime();
+    runtime.region = region;
     try {
       signal?.throwIfAborted();
       const standaloneCli = !accountOnly
@@ -944,7 +946,7 @@ export class WorkBuddyRuntime {
               fs: { readTextFile: false, writeTextFile: false },
               terminal: false,
             },
-            clientInfo: { name: "cortex", version: "0.5.36" },
+            clientInfo: { name: "cortex", version: "0.5.37" },
           },
           signal,
         );
@@ -1025,7 +1027,7 @@ export class WorkBuddyRuntime {
             fs: { readTextFile: false, writeTextFile: false },
             terminal: false,
           },
-          clientInfo: { name: "cortex", version: "0.5.36" },
+          clientInfo: { name: "cortex", version: "0.5.37" },
         },
         signal,
       );
@@ -1088,6 +1090,7 @@ export class WorkBuddyRuntime {
     params: any,
     signal?: AbortSignal,
     onUpdate?: (update: any) => void,
+    timeoutMs?: number,
   ): Promise<any> {
     if (this.closed) throw unavailable();
     const id = ++this.next;
@@ -1104,7 +1107,7 @@ export class WorkBuddyRuntime {
             "workbuddy_rpc_timeout",
           ),
         ),
-      method === "session/prompt" ? 600000 : 30000,
+      timeoutMs ?? (method === "session/prompt" ? 600000 : 30000),
     );
     let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
     try {
@@ -1509,10 +1512,37 @@ export class WorkBuddyClient {
         return models;
       }
       try {
-        const session = await runtime.request("session/new", {
-          cwd: runtime.cwd,
-          mcpServers: [],
-        });
+        const isIntl = runtime.region === "intl";
+        let session: any;
+        try {
+          session = await runtime.request(
+            "session/new",
+            {
+              cwd: runtime.cwd,
+              mcpServers: [],
+            },
+            undefined,
+            undefined,
+            isIntl ? 8000 : undefined,
+          );
+        } catch (err) {
+          if (
+            !isIntl ||
+            !(err instanceof BackendError) ||
+            err.reason !== "workbuddy_rpc_timeout"
+          ) {
+            throw err;
+          }
+          // Cold-start intl CLI may drop the first session/new while switching
+          // ProductEnvService to external; restarting immediately hits the 30s
+          // auth-refresh cooldown and succeeds cleanly.
+          await runtime.stop().catch(() => {});
+          runtime = await this.dependencies.open();
+          session = await runtime.request("session/new", {
+            cwd: runtime.cwd,
+            mcpServers: [],
+          });
+        }
         const product = runtime.endpoint.product
           ? JSON.parse(await readFile(runtime.endpoint.product, "utf8"))
           : null;

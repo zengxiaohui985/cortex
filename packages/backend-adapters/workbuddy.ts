@@ -271,11 +271,41 @@ export class WorkBuddyAdapter {
           );
         activeAcpSessionId = matched.acpSessionId;
       } else {
-        const session = await runtime.request(
-          "session/new",
-          { cwd: runtime.cwd, mcpServers: [] },
-          linked,
-        );
+        const isIntl = this.region === "intl" || runtime.region === "intl";
+        let session: any;
+        try {
+          session = await runtime.request(
+            "session/new",
+            { cwd: runtime.cwd, mcpServers: [] },
+            linked,
+            undefined,
+            isIntl ? 8000 : undefined,
+          );
+        } catch (err) {
+          if (
+            !isIntl ||
+            linked.aborted ||
+            !(err instanceof BackendError) ||
+            err.reason !== "workbuddy_rpc_timeout"
+          ) {
+            throw err;
+          }
+          // Cold-start intl CLI may drop the first session/new while switching
+          // ProductEnvService to external; restarting once before any prompt
+          // hits the 30s auth-refresh cooldown without risking duplicate turns.
+          if (this.reuseSessions) {
+            await this.resetSharedRuntime(runtime);
+            runtime = await this.ensureSharedRuntime(linked);
+          } else {
+            await runtime.stop().catch(() => {});
+            runtime = await this.open(linked);
+          }
+          session = await runtime.request(
+            "session/new",
+            { cwd: runtime.cwd, mcpServers: [] },
+            linked,
+          );
+        }
         const catalog =
           this.reuseSessions && this.cachedCatalog
             ? this.cachedCatalog

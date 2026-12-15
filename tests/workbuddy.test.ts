@@ -682,3 +682,54 @@ test("failed WorkBuddy manual refresh invalidates earlier ACP model limits and n
   });
   assert.equal(opens, 2);
 });
+
+test("WorkBuddy intl cold-start session/new timeout restarts once and recovers catalog", async () => {
+  let opens = 0;
+  const stops: number[] = [];
+  const timeouts: Array<number | undefined> = [];
+  const client = new WorkBuddyClient({
+    open: async () => {
+      const idx = ++opens;
+      return {
+        region: "intl",
+        cwd: "/tmp/intl-test",
+        endpoint: { version: "2.191.1", product: "" },
+        request: async (
+          _method: string,
+          _params: any,
+          _signal?: AbortSignal,
+          _onUpdate?: any,
+          timeoutMs?: number,
+        ) => {
+          timeouts.push(timeoutMs);
+          if (idx === 1) {
+            throw new BackendError(
+              "upstream_timeout",
+              "WorkBuddy 协议请求超时，未自动重发。",
+              "workbuddy_rpc_timeout",
+            );
+          }
+          return {
+            sessionId: "s-2",
+            models: {
+              availableModels: [
+                { modelId: "deepseek-v4.1-flash", name: "DeepSeek V4.1 Flash" },
+              ],
+            },
+          };
+        },
+        stop: async () => {
+          stops.push(idx);
+        },
+      } as any;
+    },
+    desktop: async () => ({ version: "2.191.1" }) as any,
+    product: async () => ({}) as any,
+  });
+  const models = await client.models(true);
+  assert.equal(opens, 2);
+  assert.deepEqual(timeouts, [8000, undefined]);
+  assert.deepEqual(stops, [1, 2]);
+  assert.equal(models.length, 1);
+  assert.equal(models[0].id, "deepseek-v4.1-flash");
+});

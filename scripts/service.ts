@@ -1,6 +1,13 @@
 #!/usr/bin/env node
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir, platform } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,7 +15,14 @@ import { fileURLToPath } from "node:url";
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const DATA_DIR = join(ROOT, "data");
 const LOG_PATH = join(DATA_DIR, "service.log");
-const NODE_BIN = process.execPath;
+function resolveStableNodeBin(): string {
+  try {
+    return realpathSync(process.execPath);
+  } catch {
+    return process.execPath;
+  }
+}
+const NODE_BIN = resolveStableNodeBin();
 const ENTRY = join(ROOT, "apps", "gateway", "main.ts");
 const DARWIN_LABEL = "com.cortex.gateway";
 const DARWIN_PLIST = join(homedir(), "Library", "LaunchAgents", `${DARWIN_LABEL}.plist`);
@@ -36,6 +50,7 @@ function buildPathEnv(): string {
     add("/usr/local/bin");
   }
   for (const p of (process.env.PATH || "").split(platform() === "win32" ? ";" : ":")) {
+    if (/[/\\]fnm_multishells[/\\]/i.test(p)) continue;
     add(p);
   }
   if (platform() !== "win32") {

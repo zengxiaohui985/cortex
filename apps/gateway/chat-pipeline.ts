@@ -618,6 +618,7 @@ export async function handleChatCompletions(
       const supportsReasoningEffort = (adapter: string) =>
         [
           "codex-client",
+          "phanthy-client",
           "trae-client",
           "minimax-client",
           "lobsterai-client",

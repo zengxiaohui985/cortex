@@ -272,7 +272,8 @@ export class ReadinessService {
                   error.code === "workbuddy_runtime_dormant"
                 ? "workbuddy_runtime_dormant"
                 : error instanceof BackendError &&
-                    error.code === "workbuddy_initialization_failed"
+                    (error.code === "workbuddy_initialization_failed" ||
+                      error.code === "phanthy_unavailable")
                   ? error.reason || error.code
                   : error instanceof BackendError &&
                       [

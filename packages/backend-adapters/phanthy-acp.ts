@@ -198,9 +198,13 @@ export class PhanthyAcpRuntime {
         },
         windowsHide: true,
         windowsVerbatimArguments: spec.raw,
-        stdio: ["pipe", "pipe", "ignore"],
+        stdio: ["pipe", "pipe", "pipe"],
       });
       runtime.child = child;
+      let stderrTail = "";
+      child.stderr?.on("data", (chunk: Buffer) => {
+        stderrTail = (stderrTail + chunk.toString("utf8")).slice(-2048);
+      });
       const lines = createInterface({ input: child.stdout! });
       runtime.lines = lines;
 
@@ -213,17 +217,29 @@ export class PhanthyAcpRuntime {
         runtime.activePrompts.clear();
       };
 
-      child.on("error", () => {
+      child.on("error", (err: any) => {
         runtime.closed = true;
-        failAll(unavailable("PhanthyWork CLI 启动失败。", "phanthy_connection_failed"));
+        const code = typeof err?.code === "string" ? err.code.toLowerCase() : "unknown";
+        console.error(`[phanthy-acp] spawn error code=${code}`);
+        failAll(unavailable("PhanthyWork CLI 启动失败。", `phanthy_spawn_${code}`));
       });
-      child.once("exit", () => {
+      child.once("exit", (code, sig) => {
         runtime.closed = true;
-        failAll(unavailable("PhanthyWork CLI 进程已退出。", "phanthy_connection_failed"));
+        const tag = sig ? `sig_${sig}` : `exit_${code ?? "null"}`;
+        if (runtime.pending.size > 0) {
+          const summary = stderrTail
+            .replace(/[\r\n]+/g, " | ")
+            .replace(/Bearer\s+\S+/gi, "Bearer [REDACTED]")
+            .slice(-300);
+          console.error(
+            `[phanthy-acp] unexpected exit (${tag})${summary ? `: ${summary}` : ""}`,
+          );
+        }
+        failAll(unavailable("PhanthyWork CLI 进程已退出。", `phanthy_${tag}`));
       });
       child.stdin?.on("error", () => {
         runtime.closed = true;
-        failAll(unavailable("PhanthyWork CLI 通信管道中断。", "phanthy_connection_failed"));
+        failAll(unavailable("PhanthyWork CLI 通信管道中断。", "phanthy_stdin_error"));
       });
 
       lines.on("line", (line) => {
@@ -366,7 +382,7 @@ export class PhanthyAcpRuntime {
         {
           protocolVersion: 1,
           clientCapabilities: {},
-          clientInfo: { name: "cortex", version: "0.5.42" },
+          clientInfo: { name: "cortex", version: "0.5.43" },
         },
         signal,
       );

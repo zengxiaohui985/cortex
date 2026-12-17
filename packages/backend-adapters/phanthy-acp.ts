@@ -133,25 +133,80 @@ type PendingRpc = {
   sessionId?: string;
 };
 
-function phanthyRpcReason(method: string, error: any): string {
-  const slug = method.replace(/[^a-z0-9]+/gi, "_").replace(/^_+|_+$/g, "").toLowerCase() || "rpc";
-  const code =
+function extractRpcDetail(error: any): string {
+  const parts: string[] = [];
+  if (typeof error?.message === "string" && error.message.trim()) {
+    parts.push(error.message.trim());
+  }
+  if (error?.data != null) {
+    if (typeof error.data === "string" && error.data.trim()) {
+      parts.push(error.data.trim());
+    } else if (typeof error.data === "object") {
+      try {
+        parts.push(JSON.stringify(error.data));
+      } catch {}
+    }
+  }
+  return parts
+    .join(" | ")
+    .replace(/Bearer\s+\S+/gi, "Bearer [REDACTED]")
+    .replace(/sk-[a-zA-Z0-9_-]{12,}/g, "sk-[REDACTED]")
+    .slice(0, 400);
+}
+
+function classifyPhanthyRpcError(
+  method: string,
+  error: any,
+): { code: string; message: string; reason: string; detail: string } {
+  const detail = extractRpcDetail(error);
+  const slug =
+    method
+      .replace(/[^a-z0-9]+/gi, "_")
+      .replace(/^_+|_+$/g, "")
+      .toLowerCase() || "rpc";
+  const errCode =
     typeof error?.code === "number" || typeof error?.code === "string"
       ? String(error.code).replace(/[^a-z0-9_-]/gi, "")
       : "";
-  const rawMsg = typeof error?.message === "string" ? error.message : "";
-  const tag = /invalid|param|model|config|not.?found|unsupported/i.test(rawMsg)
-    ? "invalid_params"
-    : /rate.?limit|429|too many/i.test(rawMsg)
-      ? "rate_limited"
-      : /quota|credit|balance|insufficient/i.test(rawMsg)
-        ? "quota_exceeded"
-        : /context|length|too.?long|token/i.test(rawMsg)
-          ? "context_exceeded"
-          : /auth|login|unauthoriz|token|credential/i.test(rawMsg)
-            ? "auth_rejected"
-            : "";
-  return ["phanthy_rpc", slug, code, tag].filter(Boolean).join("_");
+  const httpMatch = detail.match(/\b(401|403|408|413|429|500|502|503|504)\b/);
+  const httpTag = httpMatch ? `http_${httpMatch[1]}` : "";
+
+  let code = "phanthy_rejected";
+  let tag = "";
+  let message = `PhanthyWork ACP (${method}) 返回错误：${detail.slice(0, 200) || `code ${errCode || "unknown"}`}`;
+
+  if (/\b(401|403)\b|unauthoriz|invalid.?token|login|credential/i.test(detail)) {
+    code = "phanthy_auth_rejected";
+    tag = httpTag || "auth_rejected";
+    message = "PhanthyWork CLI 登录态无效或无权访问该模型，请检查登录状态。";
+  } else if (/\b429\b|rate.?limit|too many/i.test(detail)) {
+    code = "phanthy_rate_limited";
+    tag = httpTag || "rate_limited";
+    message = "PhanthyWork 上游限流（429），请稍后重试。";
+  } else if (/quota|credit|balance|insufficient|limit.?exceeded/i.test(detail)) {
+    code = "phanthy_quota_exceeded";
+    tag = "quota_exceeded";
+    message = "PhanthyWork 可用积分或额度不足。";
+  } else if (/context.?length|max.?context|too.?long|too.?many.?tokens|\b413\b/i.test(detail)) {
+    code = "phanthy_context_exceeded";
+    tag = httpTag || "context_exceeded";
+    message = "请求上下文超过 PhanthyWork 模型上限，请精简对话。";
+  } else if (
+    /\b(408|500|502|503|504)\b|timeout|timed.?out|econnreset|etimedout|econnrefused|fetch failed|overloaded|upstream|socket|network|bad gateway|service unavailable/i.test(
+      detail,
+    )
+  ) {
+    code = "phanthy_service_error";
+    tag = httpTag || "upstream_error";
+    message = `PhanthyWork 上游服务异常（${httpTag || "连接/超时"}），请稍后重试。`;
+  } else if (/invalid|param|model|config|not.?found|unsupported/i.test(detail)) {
+    tag = "invalid_params";
+  }
+
+  const reason = ["phanthy_rpc", slug, errCode, tag || httpTag]
+    .filter(Boolean)
+    .join("_");
+  return { code, message, reason, detail };
 }
 
 export class PhanthyAcpRuntime {
@@ -261,23 +316,11 @@ export class PhanthyAcpRuntime {
           }
           clearTimeout(entry.timer);
           if (msg.error) {
-            const rawMsg =
-              typeof msg.error?.message === "string"
-                ? msg.error.message
-                : `code ${msg.error?.code ?? "unknown"}`;
-            const isAuth = /auth|login|unauthoriz|token|credential/i.test(rawMsg);
-            const reason = isAuth
-              ? "phanthy_auth_rejected"
-              : phanthyRpcReason(entry.method, msg.error);
-            entry.reject(
-              new BackendError(
-                isAuth ? "phanthy_auth_rejected" : "phanthy_rejected",
-                isAuth
-                  ? "PhanthyWork CLI 登录态无效，请先运行 phanthy-codeo login。"
-                  : `PhanthyWork ACP (${entry.method}) 返回错误：${rawMsg.slice(0, 200)}`,
-                reason,
-              ),
+            const info = classifyPhanthyRpcError(entry.method, msg.error);
+            console.error(
+              `[phanthy-acp] rpc error method=${entry.method} code=${msg.error?.code ?? "?"} reason=${info.reason} detail=${info.detail}`,
             );
+            entry.reject(new BackendError(info.code, info.message, info.reason));
           } else {
             entry.resolve(msg.result);
           }
@@ -382,7 +425,7 @@ export class PhanthyAcpRuntime {
         {
           protocolVersion: 1,
           clientCapabilities: {},
-          clientInfo: { name: "cortex", version: "0.5.43" },
+          clientInfo: { name: "cortex", version: "0.5.44" },
         },
         signal,
       );

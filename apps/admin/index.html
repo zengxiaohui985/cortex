@@ -6354,8 +6354,9 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
       let activeRequestLogText = "";
       function formatRequestFailureLog(q) {
         const lines = [];
-        const created = q.created_at
-          ? new Date(q.created_at).toLocaleString("zh-CN", { hour12: false })
+        const rawTs = q.timestamp ?? q.created_at;
+        const created = rawTs
+          ? new Date(rawTs).toLocaleString("zh-CN", { hour12: false })
           : "—";
         lines.push("=== Cortex 调用诊断日志 ===");
         if (q.id) lines.push("请求 ID: " + q.id);

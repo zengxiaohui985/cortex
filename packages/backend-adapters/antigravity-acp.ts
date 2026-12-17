@@ -670,7 +670,7 @@ export class AgyAcpSession {
               fs: { readTextFile: false, writeTextFile: false },
               terminal: false,
             },
-            clientInfo: { name: "cortex-gateway", version: "0.5.41" },
+            clientInfo: { name: "cortex-gateway", version: "0.5.42" },
           },
           initTimeout,
         );

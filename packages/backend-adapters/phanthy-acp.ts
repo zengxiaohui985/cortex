@@ -125,12 +125,34 @@ export function phanthyAcpCatalog(session: any, version = "unknown") {
 
 type PendingRpc = {
   id: number;
+  method: string;
   resolve: (value: any) => void;
   reject: (err: Error) => void;
   timer: NodeJS.Timeout;
   onUpdate?: (update: any) => void;
   sessionId?: string;
 };
+
+function phanthyRpcReason(method: string, error: any): string {
+  const slug = method.replace(/[^a-z0-9]+/gi, "_").replace(/^_+|_+$/g, "").toLowerCase() || "rpc";
+  const code =
+    typeof error?.code === "number" || typeof error?.code === "string"
+      ? String(error.code).replace(/[^a-z0-9_-]/gi, "")
+      : "";
+  const rawMsg = typeof error?.message === "string" ? error.message : "";
+  const tag = /invalid|param|model|config|not.?found|unsupported/i.test(rawMsg)
+    ? "invalid_params"
+    : /rate.?limit|429|too many/i.test(rawMsg)
+      ? "rate_limited"
+      : /quota|credit|balance|insufficient/i.test(rawMsg)
+        ? "quota_exceeded"
+        : /context|length|too.?long|token/i.test(rawMsg)
+          ? "context_exceeded"
+          : /auth|login|unauthoriz|token|credential/i.test(rawMsg)
+            ? "auth_rejected"
+            : "";
+  return ["phanthy_rpc", slug, code, tag].filter(Boolean).join("_");
+}
 
 export class PhanthyAcpRuntime {
   cwd = "";
@@ -139,7 +161,7 @@ export class PhanthyAcpRuntime {
   private lines?: Interface;
   private nextId = 0;
   private pending = new Map<number, PendingRpc>();
-  private activePrompt?: PendingRpc;
+  private activePrompts = new Map<string, PendingRpc>();
   private closed = false;
   private stopWork?: Promise<void>;
 
@@ -188,7 +210,7 @@ export class PhanthyAcpRuntime {
           entry.reject(err);
         }
         runtime.pending.clear();
-        runtime.activePrompt = undefined;
+        runtime.activePrompts.clear();
       };
 
       child.on("error", () => {
@@ -218,8 +240,8 @@ export class PhanthyAcpRuntime {
           const entry = runtime.pending.get(msg.id);
           if (!entry) return;
           runtime.pending.delete(msg.id);
-          if (runtime.activePrompt?.id === msg.id) {
-            runtime.activePrompt = undefined;
+          if (entry.sessionId && runtime.activePrompts.get(entry.sessionId)?.id === msg.id) {
+            runtime.activePrompts.delete(entry.sessionId);
           }
           clearTimeout(entry.timer);
           if (msg.error) {
@@ -228,13 +250,16 @@ export class PhanthyAcpRuntime {
                 ? msg.error.message
                 : `code ${msg.error?.code ?? "unknown"}`;
             const isAuth = /auth|login|unauthoriz|token|credential/i.test(rawMsg);
+            const reason = isAuth
+              ? "phanthy_auth_rejected"
+              : phanthyRpcReason(entry.method, msg.error);
             entry.reject(
               new BackendError(
                 isAuth ? "phanthy_auth_rejected" : "phanthy_rejected",
                 isAuth
                   ? "PhanthyWork CLI 登录态无效，请先运行 phanthy-codeo login。"
-                  : `PhanthyWork ACP 返回错误：${rawMsg.slice(0, 200)}`,
-                isAuth ? "phanthy_auth_rejected" : "phanthy_rejected",
+                  : `PhanthyWork ACP (${entry.method}) 返回错误：${rawMsg.slice(0, 200)}`,
+                reason,
               ),
             );
           } else {
@@ -251,10 +276,16 @@ export class PhanthyAcpRuntime {
               id: msg.id,
               result: { outcome: { outcome: "cancelled" } },
             });
-            const active = runtime.activePrompt;
+            const reqSid =
+              typeof msg.params?.sessionId === "string"
+                ? msg.params.sessionId
+                : undefined;
+            const active = reqSid
+              ? runtime.activePrompts.get(reqSid)
+              : runtime.activePrompts.values().next().value;
             if (active) {
               runtime.pending.delete(active.id);
-              runtime.activePrompt = undefined;
+              if (active.sessionId) runtime.activePrompts.delete(active.sessionId);
               clearTimeout(active.timer);
               if (active.sessionId) {
                 runtime.sendRaw({
@@ -285,17 +316,20 @@ export class PhanthyAcpRuntime {
         if (msg.method === "session/update") {
           const update = msg.params?.update;
           if (!update) return;
-          const active = runtime.activePrompt;
-          if (
-            active &&
-            (!active.sessionId || msg.params?.sessionId === active.sessionId)
-          ) {
+          const updSid =
+            typeof msg.params?.sessionId === "string"
+              ? msg.params.sessionId
+              : undefined;
+          const active = updSid
+            ? runtime.activePrompts.get(updSid)
+            : runtime.activePrompts.values().next().value;
+          if (active) {
             if (
               update.sessionUpdate === "tool_call" ||
               update.sessionUpdate === "tool_call_update"
             ) {
               runtime.pending.delete(active.id);
-              runtime.activePrompt = undefined;
+              if (active.sessionId) runtime.activePrompts.delete(active.sessionId);
               clearTimeout(active.timer);
               if (active.sessionId) {
                 runtime.sendRaw({
@@ -317,7 +351,7 @@ export class PhanthyAcpRuntime {
               active.onUpdate?.(update);
             } catch (err) {
               runtime.pending.delete(active.id);
-              runtime.activePrompt = undefined;
+              if (active.sessionId) runtime.activePrompts.delete(active.sessionId);
               clearTimeout(active.timer);
               active.reject(
                 err instanceof Error ? err : new Error(String(err)),
@@ -332,7 +366,7 @@ export class PhanthyAcpRuntime {
         {
           protocolVersion: 1,
           clientCapabilities: {},
-          clientInfo: { name: "cortex", version: "0.5.41" },
+          clientInfo: { name: "cortex", version: "0.5.42" },
         },
         signal,
       );
@@ -378,7 +412,9 @@ export class PhanthyAcpRuntime {
       const timer = setTimeout(() => {
         if (!this.pending.has(id)) return;
         this.pending.delete(id);
-        if (this.activePrompt?.id === id) this.activePrompt = undefined;
+        if (typeof params?.sessionId === "string" && this.activePrompts.get(params.sessionId)?.id === id) {
+          this.activePrompts.delete(params.sessionId);
+        }
         cleanupAbort();
         if (method === "session/prompt" && params?.sessionId) {
           this.sendRaw({
@@ -400,7 +436,9 @@ export class PhanthyAcpRuntime {
       const onAbort = () => {
         if (!this.pending.has(id)) return;
         this.pending.delete(id);
-        if (this.activePrompt?.id === id) this.activePrompt = undefined;
+        if (typeof params?.sessionId === "string" && this.activePrompts.get(params.sessionId)?.id === id) {
+          this.activePrompts.delete(params.sessionId);
+        }
         clearTimeout(timer);
         cleanupAbort();
         if (method === "session/prompt" && params?.sessionId) {
@@ -416,6 +454,7 @@ export class PhanthyAcpRuntime {
 
       const entry: PendingRpc = {
         id,
+        method,
         resolve: (val) => {
           cleanupAbort();
           resolve(val);
@@ -430,8 +469,8 @@ export class PhanthyAcpRuntime {
           typeof params?.sessionId === "string" ? params.sessionId : undefined,
       };
       this.pending.set(id, entry);
-      if (method === "session/prompt") {
-        this.activePrompt = entry;
+      if (method === "session/prompt" && entry.sessionId) {
+        this.activePrompts.set(entry.sessionId, entry);
       }
       this.sendRaw({ jsonrpc: "2.0", id, method, params });
     });
@@ -451,7 +490,7 @@ export class PhanthyAcpRuntime {
       entry.reject(unavailable("PhanthyWork ACP 会话已关闭。"));
     }
     this.pending.clear();
-    this.activePrompt = undefined;
+    this.activePrompts.clear();
     try {
       this.lines?.close();
     } catch {}
@@ -787,54 +826,74 @@ export class PhanthyAcpAdapter {
       if (matched) {
         activeAcpSessionId = matched.acpSessionId;
       } else {
-        const session = await runtime.request(
-          "session/new",
-          { cwd: runtime.cwd, mcpServers: [] },
-          linked,
-        );
-        const catalog =
-          this.reuseSessions && this.cachedCatalog
-            ? this.cachedCatalog
-            : phanthyAcpCatalog(session, runtime.version);
-        if (this.reuseSessions && catalog.length) this.cachedCatalog = catalog;
-        const selected = catalog.find((m: any) => m.id === model);
-        if (catalog.length && !selected) {
-          throw new BackendError(
-            "model_unavailable",
-            "所选模型不在当前 PhanthyWork CLI 账号目录中。",
-            "phanthy_model_unavailable",
+        const initSession = async (rt: PhanthyAcpRuntime) => {
+          const session = await rt.request(
+            "session/new",
+            { cwd: rt.cwd, mcpServers: [] },
+            linked,
           );
-        }
-        const configured = await runtime.request(
-          "session/set_config_option",
-          { sessionId: session.sessionId, configId: "model", value: model },
-          linked,
-        );
-        const currentModel = configured?.configOptions?.find(
-          (c: any) => c.id === "model",
-        )?.currentValue;
-        if (currentModel && currentModel !== model) {
-          throw new BackendError(
-            "model_mismatch",
-            "PhanthyWork 未确认请求的模型，已停止调用。",
-          );
-        }
-        if (effort) {
-          const effortOpt = (
-            configured?.configOptions ?? session?.configOptions ?? []
-          ).find((c: any) => c.id === "effort");
-          const allowedEfforts = Array.isArray(effortOpt?.options)
-            ? effortOpt.options.map((o: any) => o?.value)
-            : [];
-          if (allowedEfforts.includes(effort)) {
-            await runtime.request(
-              "session/set_config_option",
-              { sessionId: session.sessionId, configId: "effort", value: effort },
-              linked,
+          const catalog =
+            this.reuseSessions && this.cachedCatalog
+              ? this.cachedCatalog
+              : phanthyAcpCatalog(session, rt.version);
+          if (this.reuseSessions && catalog.length) this.cachedCatalog = catalog;
+          const selected = catalog.find((m: any) => m.id === model);
+          if (catalog.length && !selected) {
+            throw new BackendError(
+              "model_unavailable",
+              "所选模型不在当前 PhanthyWork CLI 账号目录中。",
+              "phanthy_model_unavailable",
             );
           }
+          const configured = await rt.request(
+            "session/set_config_option",
+            { sessionId: session.sessionId, configId: "model", value: model },
+            linked,
+          );
+          const currentModel = configured?.configOptions?.find(
+            (c: any) => c.id === "model",
+          )?.currentValue;
+          if (currentModel && currentModel !== model) {
+            throw new BackendError(
+              "model_mismatch",
+              "PhanthyWork 未确认请求的模型，已停止调用。",
+            );
+          }
+          if (effort) {
+            const effortOpt = (
+              configured?.configOptions ?? session?.configOptions ?? []
+            ).find((c: any) => c.id === "effort");
+            const allowedEfforts = Array.isArray(effortOpt?.options)
+              ? effortOpt.options.map((o: any) => o?.value)
+              : [];
+            if (allowedEfforts.includes(effort)) {
+              await rt.request(
+                "session/set_config_option",
+                { sessionId: session.sessionId, configId: "effort", value: effort },
+                linked,
+              );
+            }
+          }
+          return session.sessionId as string;
+        };
+        try {
+          activeAcpSessionId = await initSession(runtime);
+        } catch (err) {
+          if (
+            !this.reuseSessions ||
+            linked.aborted ||
+            !(err instanceof BackendError) ||
+            err.code === "model_unavailable" ||
+            err.code === "model_mismatch" ||
+            err.code === "phanthy_auth_rejected"
+          ) {
+            throw err;
+          }
+          // Shared runtime may have become stale; rebuild once before any prompt is sent.
+          await this.resetSharedRuntime(runtime);
+          runtime = await this.ensureSharedRuntime(linked);
+          activeAcpSessionId = await initSession(runtime);
         }
-        activeAcpSessionId = session.sessionId;
       }
       options.onStage?.("model_ready_ms");
 

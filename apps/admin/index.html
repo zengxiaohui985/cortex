@@ -1518,6 +1518,36 @@
       </div>
     </dialog>
     <dialog
+      id="requestLogDialog"
+      class="request-log-dialog"
+      aria-labelledby="requestLogTitle"
+    >
+      <div class="dialog-head">
+        <h2 id="requestLogTitle">调用失败日志</h2>
+        <button
+          type="button"
+          class="dialog-close"
+          data-dialog-close
+          aria-label="关闭"
+        >
+          ×
+        </button>
+      </div>
+      <div class="modal-body">
+        <div id="requestLogSummary" class="group-card stack" style="gap: 6px"></div>
+        <pre id="requestLogText" class="request-log-pre"></pre>
+      </div>
+      <div class="dialog-actions modal-foot">
+        <span class="modal-foot-hint">仅包含诊断元数据，不含对话正文或密钥</span>
+        <div class="row" style="gap: 8px">
+          <button id="closeRequestLog" type="button">关闭</button>
+          <button id="copyRequestLog" type="button" class="primary">
+            复制日志
+          </button>
+        </div>
+      </div>
+    </dialog>
+    <dialog
       id="providerDialog"
       class="provider-dialog"
       aria-labelledby="providerDialogTitle"
@@ -2986,10 +3016,24 @@
           try {
             ignored = JSON.parse(q.ignored_parameters || "[]");
           } catch {}
+          const hasFailureLog =
+            q.status !== "succeeded" ||
+            Boolean(q.error_code || q.error_reason || q.recovery?.message);
           const tipParts = [];
           if (issue) tipParts.push(issue);
           if (ignored.length) tipParts.push("未生效的参数：" + ignored.join(", "));
+          if (hasFailureLog) tipParts.push("点击查看或复制诊断日志");
           if (tipParts.length) sBadge.title = tipParts.join(" · ");
+          if (hasFailureLog) {
+            sBadge.classList.add("is-clickable");
+            row.classList.add("request-row-clickable");
+            row.title = "点击查看 / 复制失败日志";
+            row.onclick = () => {
+              const sel = window.getSelection?.();
+              if (sel && String(sel).trim()) return;
+              openRequestLogDialog(q);
+            };
+          }
           statusTd.append(sBadge);
 
           const ttftMs = q.first_content_ms ?? q.first_reasoning_ms ?? null;
@@ -6307,12 +6351,163 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
         $("buildVersion").textContent =
           "v" + health.version + " · " + c.listenAddress;
       }
+      let activeRequestLogText = "";
+      function formatRequestFailureLog(q) {
+        const lines = [];
+        const created = q.created_at
+          ? new Date(q.created_at).toLocaleString("zh-CN", { hour12: false })
+          : "—";
+        lines.push("=== Cortex 调用诊断日志 ===");
+        if (q.id) lines.push("请求 ID: " + q.id);
+        lines.push("时间: " + created);
+        lines.push("调用名称: " + (q.alias || "—"));
+        lines.push("渠道: " + (backendLabel(q.backend) || q.backend || "—"));
+        if (q.model) lines.push("底层模型: " + q.model);
+        lines.push("状态: " + (q.status || "—"));
+        if (q.duration_ms != null) lines.push("总耗时: " + q.duration_ms + " ms");
+        if (q.first_reasoning_ms != null)
+          lines.push("思考首字耗时: " + q.first_reasoning_ms + " ms");
+        if (q.first_content_ms != null)
+          lines.push("正文首字耗时: " + q.first_content_ms + " ms");
+        if (q.key_name) lines.push("密钥: " + q.key_name);
+        const issue = requestIssue(q);
+        if (issue) lines.push("摘要: " + issue);
+        if (q.error_code) lines.push("错误码: " + q.error_code);
+        if (q.error_reason) lines.push("详细原因: " + q.error_reason);
+        if (q.recovery?.message) lines.push("恢复建议: " + q.recovery.message);
+        let shape = null;
+        try {
+          shape = JSON.parse(q.request_shape || "null");
+        } catch {}
+        let timings = null;
+        try {
+          timings = JSON.parse(q.backend_timings || "null");
+        } catch {}
+        if (shape && typeof shape === "object") {
+          const endpoint = [
+            "/v1/chat/completions",
+            "/v1/messages",
+            "/v1/responses",
+          ][shape.wire_protocol];
+          if (endpoint) lines.push("请求接口: " + endpoint);
+          const stageNames = {
+            1: "parse_request (解析请求)",
+            2: "route_select (路由与能力检查)",
+            3: "tool_ledger (工具台账校验)",
+            4: "preflight (渠道预检)",
+            5: "queue (调度排队)",
+            6: "backend_connect (后端连接)",
+            7: "backend_stream (上游流式读取)",
+            8: "tool_parse (工具响应解析)",
+            9: "downstream_write (下游流式写入)",
+          };
+          if (stageNames[shape.failure_stage])
+            lines.push("失败阶段: " + stageNames[shape.failure_stage]);
+          if (Number.isInteger(shape.http_status))
+            lines.push("网关 HTTP 状态: " + shape.http_status);
+          if (Number.isInteger(shape.upstream_status))
+            lines.push("上游 HTTP 状态: " + shape.upstream_status);
+          if (Number.isInteger(shape.upstream_sse_frames))
+            lines.push("上游 SSE 帧数: " + shape.upstream_sse_frames);
+          if (Number.isInteger(shape.upstream_response_bytes))
+            lines.push("上游响应字节: " + shape.upstream_response_bytes);
+          if (Number.isInteger(shape.sse_writes))
+            lines.push(
+              "下游 SSE 写入: " +
+                shape.sse_writes +
+                " 帧 (" +
+                (shape.sse_bytes || 0) +
+                " B)",
+            );
+          const closeCauses = {
+            1: "signal_abort",
+            2: "target_close",
+            3: "target_error",
+            4: "write_cb_error",
+            5: "drain_timeout",
+            6: "queue_limit",
+            7: "sync_throw",
+          };
+          if (closeCauses[shape.sse_close_cause])
+            lines.push("下游关闭原因: " + closeCauses[shape.sse_close_cause]);
+          lines.push("");
+          lines.push("request_shape:");
+          lines.push(JSON.stringify(shape, null, 2));
+        }
+        if (timings && typeof timings === "object" && Object.keys(timings).length) {
+          lines.push("");
+          lines.push("backend_timings:");
+          lines.push(JSON.stringify(timings, null, 2));
+        }
+        return lines.join("\n");
+      }
+      function openRequestLogDialog(q) {
+        const dialog = $("requestLogDialog");
+        if (!dialog) return;
+        $("requestLogTitle").textContent =
+          q.status === "cancelled" ? "调用取消日志" : "调用失败日志";
+        const summary = $("requestLogSummary");
+        summary.replaceChildren();
+        const head = text("div", "", "row");
+        head.style.gap = "8px";
+        head.style.flexWrap = "wrap";
+        head.append(
+          badge(q.status === "cancelled" ? "已取消" : "失败", q.status === "cancelled" ? "warn" : "bad"),
+          text("strong", q.alias || "—", "mono"),
+          text("span", backendLabel(q.backend) || q.backend || "—", "muted"),
+        );
+        if (q.error_code) head.append(badge(q.error_code, ""));
+        summary.append(head);
+        const issue = requestIssue(q);
+        if (issue) {
+          const p = text("p", issue);
+          p.style.margin = "0";
+          p.style.fontSize = "13px";
+          summary.append(p);
+        }
+        if (q.error_reason) {
+          summary.append(text("small", "详细原因：" + q.error_reason, "muted mono"));
+        }
+        if (q.recovery?.message) {
+          summary.append(text("small", q.recovery.message, "muted"));
+        }
+        activeRequestLogText = formatRequestFailureLog(q);
+        $("requestLogText").textContent = activeRequestLogText;
+        dialog.showModal();
+      }
+      if ($("closeRequestLog")) {
+        $("closeRequestLog").onclick = () => $("requestLogDialog")?.close();
+      }
+      if ($("copyRequestLog")) {
+        $("copyRequestLog").onclick = async () => {
+          try {
+            await copy(activeRequestLogText);
+            notice("已复制诊断日志");
+          } catch (err) {
+            notice(err.message || "复制失败", true);
+          }
+        };
+      }
       async function copy(value) {
         try {
-          await navigator.clipboard.writeText(value);
-        } catch {
-          throw new Error("浏览器不允许自动复制，请手动选中内容复制。");
-        }
+          if (navigator.clipboard?.writeText) {
+            await navigator.clipboard.writeText(value);
+            return;
+          }
+        } catch {}
+        try {
+          const ta = document.createElement("textarea");
+          ta.value = value;
+          ta.setAttribute("readonly", "");
+          ta.style.position = "fixed";
+          ta.style.opacity = "0";
+          document.body.appendChild(ta);
+          ta.select();
+          const ok = document.execCommand("copy");
+          document.body.removeChild(ta);
+          if (ok) return;
+        } catch {}
+        throw new Error("浏览器不允许自动复制，请手动选中内容复制。");
       }
       $("routeForm").onsubmit = (e) => {
         e.preventDefault();

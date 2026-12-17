@@ -4242,3 +4242,39 @@ footer {
     grid-template-columns: 1fr;
   }
 }
+
+.request-row-clickable {
+  cursor: pointer;
+  transition: background 0.14s ease;
+}
+
+.request-row-clickable:hover {
+  background: var(--danger-soft-bg, rgba(220, 38, 38, 0.05));
+}
+
+.badge.is-clickable {
+  cursor: pointer;
+  text-decoration: underline dotted;
+  text-underline-offset: 2px;
+}
+
+dialog.request-log-dialog {
+  width: min(680px, calc(100vw - 32px));
+  max-height: min(88vh, 780px);
+}
+
+.request-log-pre {
+  margin: 0;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--code-bg, var(--surface-subtle));
+  font-family: "SF Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 360px;
+  overflow: auto;
+  user-select: text;
+}

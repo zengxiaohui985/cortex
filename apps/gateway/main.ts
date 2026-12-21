@@ -68,7 +68,7 @@ import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
 import { randomBytes, randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { SwrCache } from "../../packages/core/swr-cache.ts";
+import { ModelCatalog } from "../../packages/core/model-catalog.ts";
 import {
   AntigravityAdapter,
   antigravityModels,
@@ -129,74 +129,39 @@ export function createGateway(
   const selectedEngine = () => configs.value.clients?.["phanthy-client"]?.engine ?? "codex";
   let phanthy = createPhanthyBackend(selectedEngine());
   if (!options.adapters) adapters["phanthy-client"] = phanthy.adapter;
-  const newCatalogCache = () => new SwrCache<Record<string, any>>({
-    freshTtlMs: 60_000,
-    staleTtlMs: 5 * 60_000,
-  });
-  let catalogSwr = newCatalogCache();
+  const catalogSwr = new ModelCatalog();
   const syncPhanthy = () => {
     const engine = selectedEngine();
     if (engine === phanthy.engine) {
       phanthy.client.invalidate();
-      catalogSwr.invalidate();
+      catalogSwr.invalidate("phanthy-client");
       return;
     }
     phanthy.adapter.retire();
     phanthy = createPhanthyBackend(engine);
     adapters["phanthy-client"] = phanthy.adapter;
-    catalogSwr = newCatalogCache();
+    catalogSwr.invalidate("phanthy-client");
   };
-  const loadCatalogSnapshot = (force = false) =>
-    catalogSwr.get(
-      async () => {
-        const providerEntries = Object.entries(
-          (configs.value.providers ?? {}) as Record<string, ProviderConfig>,
-        );
-        const results = await Promise.allSettled([
-          codexModels(),
-          antigravityModels(undefined, force),
-          phanthy.client.models(force),
-          workBuddyClient.adminModels(force),
-          codeBuddyIntlClient.adminModels(force),
-          traeModels(force),
-          qoderModels(force),
-          miniMaxModels(force),
-          lobsterAIModels(force),
-          doubaoModels(),
-          ...providerEntries.map(([pid, p]) => {
-            const adapter = adapters[`openai:${pid}`];
-            if (!p.enabled || !adapter?.listModels) return Promise.resolve([]);
-            return adapter.listModels();
-          }),
-        ]);
-        const keys = [
-          "codex-client",
-          "antigravity-client",
-          "phanthy-client",
-          "workbuddy-client",
-          "codebuddy-intl-client",
-          "trae-client",
-          "qoder-client",
-          "minimax-client",
-          "lobsterai-client",
-          "doubao-client",
-          ...providerEntries.map(([pid]) => `openai:${pid}`),
-        ];
-        return Object.fromEntries(
-          keys.map((name, i) => [
-            name,
-            results[i].status === "fulfilled"
-              ? { models: (results[i] as any).value }
-              : {
-                  models: [],
-                  error:
-                    (results[i] as any).reason?.code ?? "backend_unavailable",
-                },
-          ]),
-        );
-      },
-      { force },
-    );
+  const loadCatalogSnapshot = (force = false, only?: string) => {
+    const loaders: Record<string, () => Promise<any[]>> = {
+      "codex-client": () => codexModels(),
+      "antigravity-client": () => antigravityModels(undefined, force),
+      "phanthy-client": () => phanthy.client.models(force),
+      "workbuddy-client": () => workBuddyClient.adminModels(force),
+      "codebuddy-intl-client": () => codeBuddyIntlClient.adminModels(force),
+      "trae-client": () => traeModels(force),
+      "qoder-client": () => qoderModels(force),
+      "minimax-client": () => miniMaxModels(force),
+      "lobsterai-client": () => lobsterAIModels(force),
+      "doubao-client": () => doubaoModels(),
+    };
+    for (const [pid, p] of Object.entries((configs.value.providers ?? {}) as Record<string, ProviderConfig>)) {
+      const id = "openai:" + pid;
+      const adapter = adapters[id];
+      loaders[id] = () => p.enabled && adapter?.listModels ? adapter.listModels() : Promise.resolve([]);
+    }
+    return catalogSwr.load(loaders, force, only);
+  };
   const syncProviderAdapters = () => {
     catalogSwr.invalidate();
     const providers: Record<string, ProviderConfig> =
@@ -394,7 +359,7 @@ export function createGateway(
       if (url.pathname.startsWith("/v1/"))
         res.setHeader("x-cortex-request-id", id);
       if (req.method === "GET" && url.pathname === "/healthz")
-        return json(res, 200, { status: "ok", version: "0.5.44" });
+        return json(res, 200, { status: "ok", version: "0.5.45" });
       if (
         url.pathname === "/admin" ||
         url.pathname === "/admin/" ||
@@ -629,7 +594,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   });
   server.listen(config.port, config.host || "127.0.0.1", () =>
     console.log(
-      `Cortex v0.5.44 — 多端归一，智路由你 (:${config.port}; http://127.0.0.1:${config.port}/admin)`,
+      `Cortex v0.5.45 — 多端归一，智路由你 (:${config.port}; http://127.0.0.1:${config.port}/admin)`,
     ),
   );
   for (const signal of ["SIGINT", "SIGTERM"] as const)

@@ -3430,6 +3430,10 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
         }[preview?.runtimeReason];
         $("catalogState").textContent = preview
           ? "桌面目录有 " + items.length + " 个模型，初始化失败，暂时无法调用（" + (step || preview.runtimeReason) + "）"
+          : info?.error === "catalog_timeout"
+          ? "该渠道读取模型超过 15 秒，请检查客户端后重试。"
+          : info?.error === "phanthy_pcl_missing"
+          ? "未找到 PCL 或所选引擎，请在渠道管理检查 CLI 路径。"
           : info?.error === "minimax_login_required"
           ? "请先登录 MiniMax Code CLI，再刷新模型列表。"
           : info?.error
@@ -3449,7 +3453,7 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
                   : "")
             : info
               ? "客户端没有返回可选模型。"
-              : catalogPromise ? "读取中…" : "";
+              : channelLoads.has(backend) || catalogPromise ? "读取中…" : "";
         updateModelControls();
       }
       function updateModelControls(preferredEffort) {
@@ -3782,6 +3786,9 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
             }
             if (idx === 0) syncPrimaryFromStage0();
             renderRouteStages();
+            if (st.adapter && !catalog[st.adapter]?.models?.length) {
+              void loadChannel(st.adapter).catch(() => {});
+            }
           };
           const modelEl = row.querySelector("[data-rp-model]");
           if (modelEl.tagName === "INPUT") {
@@ -3882,30 +3889,79 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
           model: nextModels[0] || last?.model || $("model").value,
         });
         renderRouteStages();
+        if (nextAdapter && !catalog[nextAdapter]?.models?.length) {
+          void loadChannel(nextAdapter).catch(() => {});
+        }
       };
       let catalogLoaded = false;
+      const channelLoads = new Map();
+      const channelRevision = new Map();
+      function displayCatalog() {
+        fillModels();
+        if ($("routeEditorDialog").open) renderRouteStages();
+        renderRoutes();
+        renderGuide();
+      }
+      function catalogRequest(path) {
+        return api(path, {signal: globalThis.AbortSignal?.timeout?.(20000)});
+      }
+      async function loadChannel(backend, force = false) {
+        if (!backend) return loadCatalog(force);
+        if (!force && channelLoads.has(backend)) return channelLoads.get(backend);
+        if (!force && catalog[backend]?.models?.length) return catalog[backend];
+        const rev = (channelRevision.get(backend) || 0) + 1;
+        channelRevision.set(backend, rev);
+        if ($("backend").value === backend) {
+          $("catalogState").textContent = "正在读取所选渠道的模型…";
+          $("catalogRefresh").disabled = true;
+        }
+        const pending = catalogRequest("catalog?backend=" + encodeURIComponent(backend) + (force ? "&refresh=1" : ""))
+          .then(data => data[backend] || {models:[],error:"backend_unavailable"})
+          .catch(error => ({models:[],error:error.name === "TimeoutError" ? "catalog_timeout" : "catalog_request_failed"}))
+          .then(info => {
+            if (channelRevision.get(backend) !== rev) return info;
+            channelLoads.delete(backend);
+            catalog[backend] = info;
+            if ($("backend").value === backend) {
+              $("catalogRefresh").disabled = false;
+              displayCatalog();
+            } else if ($("routeEditorDialog").open) {
+              renderRouteStages();
+            }
+            return info;
+          })
+          .finally(() => {
+            if (channelRevision.get(backend) !== rev) return;
+            channelLoads.delete(backend);
+            if ($("backend").value === backend) $("catalogRefresh").disabled = false;
+          });
+        channelLoads.set(backend, pending);
+        return pending;
+      }
       async function loadCatalog(force = false) {
         if (catalogLoaded && !force) return catalog;
         if (catalogPromise) return catalogPromise;
+        const revisions = new Map(channelRevision);
         $("catalogState").textContent = "正在读取客户端模型列表…";
-        $("catalogRefresh").disabled = true;
-        catalogPromise = api(force ? "catalog?refresh=1" : "catalog")
+        catalogPromise = catalogRequest(force ? "catalog?refresh=1" : "catalog")
           .then((data) => {
-            catalog = data;
+            for (const [id,info] of Object.entries(data)) {
+              if (channelRevision.get(id) === revisions.get(id) && !channelLoads.has(id))
+                catalog[id] = info;
+            }
             catalogLoaded = true;
-            fillModels();
-            if ($("routeEditorDialog").open) renderRouteStages();
-            renderRoutes();
-            renderGuide();
-            return data;
+            displayCatalog();
+            return catalog;
           })
           .catch((error) => {
-            $("catalogState").textContent = "模型列表刷新失败，请稍后重试。";
+            const id = $("backend")?.value;
+            if (!catalog[id] && !channelLoads.has(id))
+              $("catalogState").textContent = "模型列表刷新失败，请稍后重试。";
             throw error;
           })
           .finally(() => {
             catalogPromise = null;
-            $("catalogRefresh").disabled = false;
+            $("catalogRefresh").disabled = channelLoads.has($("backend")?.value);
           });
         return catalogPromise;
       }
@@ -3956,7 +4012,15 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
             : $("model")
           ).focus();
         }
-        loadCatalog().catch((e) => notice(e.message, true));
+        const stageAdapters = [
+          ...new Set([
+            r.adapter,
+            ...(Array.isArray(r.stages) ? r.stages.map((s) => s.adapter) : []),
+          ].filter(Boolean)),
+        ];
+        for (const ad of stageAdapters) {
+          loadChannel(ad).catch((e) => notice(e.message, true));
+        }
       }
       function resetEditor() {
         syncBackendOptions();
@@ -6620,7 +6684,7 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
         if (!$("routeEditorDialog").open) $("routeEditorDialog").showModal();
         $("alias").focus();
         if (!clientsState) void loadClientsAndProviders();
-        loadCatalog().catch((e) => notice(e.message, true));
+        loadChannel($("backend").value).catch((e) => notice(e.message, true));
       };
       $("resetForm").onclick = () => {
         resetEditor();
@@ -6870,14 +6934,17 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
         }),
       );
       $("backend").onchange = () => {
+        $("catalogRefresh").disabled = channelLoads.has($("backend").value);
         fillModels("");
+        loadChannel($("backend").value).catch(e => notice(e.message, true));
         updateModelControls("");
       };
       $("model").onchange = () => updateModelControls("");
       $("catalogRefresh").onclick = () =>
         busy($("catalogRefresh"), async () => {
-          await loadCatalog(true);
-          notice("模型列表已更新。");
+          const backend = $("backend").value;
+          const result = await loadChannel(backend, true);
+          if (backend === $("backend").value && !result?.error) notice("模型列表已更新。");
         });
       if ($("readinessRefresh"))
         $("readinessRefresh").onclick = () =>
@@ -7296,9 +7363,10 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
               });
               clientsState = res;
               if (engine) {
-                if (catalogPromise) await catalogPromise.catch(() => {});
-                catalogLoaded = false;
-                void loadCatalog(true).catch(e => notice(e.message, true));
+                const id = "phanthy-client";
+                channelLoads.delete(id);
+                delete catalog[id];
+                void loadChannel(id, true).catch(e => notice(e.message, true));
               }
               renderClientsPanel();
               await refresh();

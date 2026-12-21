@@ -53,7 +53,7 @@ export type AdminApiDeps = {
   syncProviderAdapters: () => void;
   syncPhanthy?: () => void;
   upsertEnvVar: (varName: string, value: string) => Promise<void>;
-  loadCatalogSnapshot: (force: boolean) => Promise<Record<string, any>>;
+  loadCatalogSnapshot: (force: boolean, only?: string) => Promise<Record<string, any>>;
   loopback: (req: IncomingMessage) => boolean;
   sameKey: (a: string, b: string) => boolean;
   json: (res: ServerResponse, status: number, value: unknown) => void;
@@ -394,7 +394,7 @@ export async function handleAdminApi(
     return json(
       res,
       200,
-      await loadCatalogSnapshot(url.searchParams.get("refresh") === "1"),
+      await loadCatalogSnapshot(url.searchParams.get("refresh") === "1", url.searchParams.get("backend") || undefined),
     );
   }
 

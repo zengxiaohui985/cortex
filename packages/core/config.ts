@@ -270,6 +270,7 @@ export type ProviderConfig = {
   models?: string[];
 };
 export type ClientOverrideEntry = {
+  engine?: "codex" | "opencode";
   path?: string;
 };
 export type RouteStage = {
@@ -345,6 +346,9 @@ export function validateConfig(config: any) {
         Array.isArray(entry)
       )
         fail("invalid_config", "Invalid client override entry");
+      if (entry.engine !== undefined &&
+          (cid !== "phanthy-client" || !["codex", "opencode"].includes(entry.engine)))
+        fail("invalid_config", "Invalid PhanthyWork engine");
       if (
         entry.path !== undefined &&
         (typeof entry.path !== "string" || entry.path.length > 512)

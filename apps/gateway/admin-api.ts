@@ -1,4 +1,4 @@
-import { codeoPaths } from "../../packages/core/phanthy-codeo.ts";
+import { pclPaths } from "../../packages/core/phanthy-codeo.ts";
 import type { IncomingMessage, ServerResponse, Server } from "node:http";
 import { networkInterfaces } from "node:os";
 import {
@@ -22,7 +22,6 @@ import {
 import { miniMaxClient } from "../../packages/backend-adapters/minimax-client.ts";
 import { lobsterAIClient } from "../../packages/backend-adapters/lobsterai-client.ts";
 import { doubaoClient } from "../../packages/backend-adapters/doubao-client.ts";
-import { phanthyClient } from "../../packages/backend-adapters/phanthy-acp.ts";
 import { clearAntigravityCache } from "../../packages/backend-adapters/antigravity.ts";
 import { isStandaloneCodeBuddyCliPath } from "../../packages/backend-adapters/workbuddy-client.ts";
 import {
@@ -52,6 +51,7 @@ export type AdminApiDeps = {
   configSnapshot: () => any;
   serializeProviders: () => any[];
   syncProviderAdapters: () => void;
+  syncPhanthy?: () => void;
   upsertEnvVar: (varName: string, value: string) => Promise<void>;
   loadCatalogSnapshot: (force: boolean) => Promise<Record<string, any>>;
   loopback: (req: IncomingMessage) => boolean;
@@ -423,7 +423,10 @@ export async function handleAdminApi(
         rootDir: projectRoot,
       }).map((c) => {
         if (c.id === "phanthy-client")
-          return { ...c, codeoPath: codeoPaths()[0] ?? null };
+          return {
+            ...c, ...pclPaths(),
+            engine: configs.value.clients?.["phanthy-client"]?.engine ?? "codex",
+          };
         if (c.id === "workbuddy-client" || c.id === "codebuddy-intl-client") {
           return {
             ...c,
@@ -513,13 +516,18 @@ export async function handleAdminApi(
     const expectedRevision = Number.isInteger(payload.revision)
       ? payload.revision
       : configs.revision;
-    const cleaned: Record<string, { path?: string }> = {};
+    const cleaned: Record<string, { path?: string; engine?: "opencode" | "codex" }> = {};
     for (const [cid, entry] of Object.entries(payload.clients) as [
       string,
       any,
     ][]) {
       const p = typeof entry?.path === "string" ? entry.path.trim() : "";
       if (p) cleaned[cid] = { path: p };
+      if (entry?.engine !== undefined) {
+        if (cid !== "phanthy-client" || !["codex", "opencode"].includes(entry.engine))
+          fail("invalid_request", "无效的 PhanthyWork 引擎");
+        (cleaned[cid] ??= {}).engine = entry.engine;
+      }
     }
     await configs.updateClients(cleaned, expectedRevision);
     if (!options.adapters) {
@@ -527,7 +535,7 @@ export async function handleAdminApi(
       miniMaxClient.invalidate();
       lobsterAIClient.invalidate();
       doubaoClient.invalidate();
-      phanthyClient.invalidate();
+      deps.syncPhanthy?.();
       clearAntigravityCache();
       invalidateClientState("minimax-client");
       invalidateClientState("lobsterai-client");

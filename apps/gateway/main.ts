@@ -90,9 +90,8 @@ import { InferenceKeys } from "../../packages/core/keys.ts";
 import { applyClientOverrides } from "../../packages/core/locator.ts";
 import { OpenAICompatibleAdapter } from "../../packages/backend-adapters/openai-compatible.ts";
 import {
-  PhanthyAcpAdapter,
-  phanthyModels,
-} from "../../packages/backend-adapters/phanthy-acp.ts";
+  createPhanthyBackend,
+} from "../../packages/backend-adapters/phanthy.ts";
 const defaultAdapters: Record<string, any> = {
   "minimax-client": new MiniMaxAdapter(),
   "codex-client": new CodexAdapter(undefined, {
@@ -100,7 +99,6 @@ const defaultAdapters: Record<string, any> = {
     reuseThreads: true,
   }),
   "antigravity-client": new AntigravityAdapter({}, { reuseSessions: true }),
-  "phanthy-client": new PhanthyAcpAdapter(undefined, { reuseSessions: true }),
   "workbuddy-client": new WorkBuddyAdapter(undefined, { reuseSessions: true }),
   "codebuddy-intl-client": new WorkBuddyAdapter(undefined, {
     reuseSessions: true,
@@ -128,10 +126,26 @@ export function createGateway(
   const adapters: Record<string, any> = {
     ...(options.adapters ?? defaultAdapters),
   };
-  const catalogSwr = new SwrCache<Record<string, any>>({
+  const selectedEngine = () => configs.value.clients?.["phanthy-client"]?.engine ?? "codex";
+  let phanthy = createPhanthyBackend(selectedEngine());
+  if (!options.adapters) adapters["phanthy-client"] = phanthy.adapter;
+  const newCatalogCache = () => new SwrCache<Record<string, any>>({
     freshTtlMs: 60_000,
     staleTtlMs: 5 * 60_000,
   });
+  let catalogSwr = newCatalogCache();
+  const syncPhanthy = () => {
+    const engine = selectedEngine();
+    if (engine === phanthy.engine) {
+      phanthy.client.invalidate();
+      catalogSwr.invalidate();
+      return;
+    }
+    phanthy.adapter.retire();
+    phanthy = createPhanthyBackend(engine);
+    adapters["phanthy-client"] = phanthy.adapter;
+    catalogSwr = newCatalogCache();
+  };
   const loadCatalogSnapshot = (force = false) =>
     catalogSwr.get(
       async () => {
@@ -141,7 +155,7 @@ export function createGateway(
         const results = await Promise.allSettled([
           codexModels(),
           antigravityModels(undefined, force),
-          phanthyModels(force),
+          phanthy.client.models(force),
           workBuddyClient.adminModels(force),
           codeBuddyIntlClient.adminModels(force),
           traeModels(force),
@@ -239,7 +253,26 @@ export function createGateway(
   };
   const readiness =
     options.readiness ??
-    (!options.adapters ? new ReadinessService({ useSharedPool: true }) : null);
+    (!options.adapters ? new ReadinessService({
+      useSharedPool: true,
+      phanthyProbe: async (refresh = false) => ({ models: await phanthy.client.models(refresh) }),
+    }) : null);
+  // Read-only inspection: startup never performs model inference or changes login.
+  if (options.reportStartup && readiness) void (readiness as ReadinessService)
+    .report(configs.value.aliases)
+    .then((report) =>
+      console.log(
+        "Startup checks: " +
+          (report.ready ? "ready" : "needs attention") +
+          "; no inference performed" +
+          [...new Set(report.mappings.filter(m => !m.ready).map(m =>
+            " [" + m.backend + ": " + m.code + "]"
+          ))].join(""),
+      ),
+    )
+    .catch(() =>
+      console.log("Startup checks unavailable; see local management page"),
+    );
   const quotas =
     options.quotas ??
     new QuotaService(
@@ -462,6 +495,7 @@ export function createGateway(
           configSnapshot,
           serializeProviders,
           syncProviderAdapters,
+          syncPhanthy,
           upsertEnvVar,
           loadCatalogSnapshot,
           loopback,
@@ -573,6 +607,7 @@ export function createGateway(
     checkins.start();
   });
   server.on("close", () => {
+    phanthy.adapter.retire();
     checkins.stop();
     if (!options.store) store.close();
   });
@@ -585,30 +620,13 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const store = new RequestStore(
     process.env.GATEWAY_DB || "data/gateway.sqlite",
   );
-  const startupReadiness = new ReadinessService({ useSharedPool: true });
   const server = createGateway(config, process.env.GATEWAY_API_KEY || "", {
     store,
     adminKey: process.env.GATEWAY_ADMIN_KEY,
     configPath: path,
     keyEnvPath: ".env",
-    readiness: startupReadiness,
+    reportStartup: true,
   });
-  // Read-only inspection: startup never performs model inference or changes login.
-  void startupReadiness
-    .report(config.aliases)
-    .then((report) =>
-      console.log(
-        "Startup checks: " +
-          (report.ready ? "ready" : "needs attention") +
-          "; no inference performed" +
-          [...new Set(report.mappings.filter(m => !m.ready).map(m =>
-            " [" + m.backend + ": " + m.code + "]"
-          ))].join(""),
-      ),
-    )
-    .catch(() =>
-      console.log("Startup checks unavailable; see local management page"),
-    );
   server.listen(config.port, config.host || "127.0.0.1", () =>
     console.log(
       `Cortex v0.5.44 — 多端归一，智路由你 (:${config.port}; http://127.0.0.1:${config.port}/admin)`,

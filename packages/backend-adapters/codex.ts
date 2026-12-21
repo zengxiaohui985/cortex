@@ -105,7 +105,17 @@ const args = [
   "-c",
   'web_search="disabled"',
 ];
+export type CodexLaunch = {
+  command: string;
+  args: string[];
+  env: NodeJS.ProcessEnv;
+  raw?: boolean;
+  terminateTree?: (pid: number, signal: NodeJS.Signals) => void;
+  mapError?: (error: unknown) => BackendError | undefined;
+};
+
 export class CodexRpc {
+  private launch?: CodexLaunch;
   child: ChildProcessWithoutNullStreams;
   pending = new Map<
     number,
@@ -140,21 +150,27 @@ export class CodexRpc {
   constructor(
     spawnProcess: typeof spawn = spawn,
     shutdownTimeouts = { terminateGraceMs: 2000, killWaitMs: 2000 },
+    launch?: CodexLaunch,
   ) {
     this.shutdownTimeouts = shutdownTimeouts;
     const env = { ...process.env };
     delete env.GATEWAY_API_KEY;
     delete env.GATEWAY_ADMIN_KEY;
     delete env.ANTIGRAVITY_SERVER_CSRF_TOKEN;
-    const configured = process.env.CODEX_BIN?.trim();
+    this.launch = launch;
+    const configured = launch?.command ?? process.env.CODEX_BIN?.trim();
     const detected = configured
       ? configured
       : (locateClients().find((c) => c.id === "codex-client" && c.found)?.path ??
         "codex");
-    const target = resolveCliSpawn(detected, args, { env });
+    const target = launch ?? resolveCliSpawn(detected, args, { env });
     this.child = spawnProcess(target.command, target.args, {
       stdio: ["pipe", "pipe", "pipe"],
-      env,
+      env: launch?.env ?? env,
+      ...(launch ? {
+        windowsVerbatimArguments: !!launch.raw,
+        detached: !!launch.terminateTree && process.platform !== "win32",
+      } : {}),
       windowsHide: true,
     });
     this.child.stderr.resume();
@@ -249,7 +265,7 @@ export class CodexRpc {
               this.pending.delete(message.id);
               if (message.error)
                 request.reject(
-                  new BackendError(
+                  launch?.mapError?.(message.error) ?? new BackendError(
                     "codex_request_rejected",
                     `Codex rejected request (${message.error.code})`,
                   ),
@@ -309,7 +325,8 @@ export class CodexRpc {
   }
   private terminate(signal: NodeJS.Signals) {
     try {
-      this.child.kill(signal);
+      if (this.launch?.terminateTree && this.child.pid) this.launch.terminateTree(this.child.pid, signal);
+      else this.child.kill(signal);
     } catch {
       // Sending a signal is not exit confirmation. shutdown() still waits and
       // reports a bounded failure if this owned process cannot be reaped.
@@ -771,18 +788,24 @@ export class CodexAdapter {
   private pool?: CodexProcessPool;
   private server?: CodexSharedServer;
   private reuseThreads: boolean;
+  private provider?: string;
+  private mapError?: CodexLaunch["mapError"];
   constructor(
     clientFactory: () => CodexRpc = () => new CodexRpc(),
     options: {
       pool?: CodexProcessPool;
       server?: CodexSharedServer;
       reuseThreads?: boolean;
+      provider?: string;
+      mapError?: CodexLaunch["mapError"];
     } = {},
   ) {
     this.clientFactory = clientFactory;
     this.pool = options.pool;
     this.server = options.server;
     this.reuseThreads = options.reuseThreads ?? false;
+    this.provider = options.provider;
+    this.mapError = options.mapError;
   }
   readonly id = "codex-client";
   readonly supportsReasoningSummary = true;
@@ -823,7 +846,7 @@ export class CodexAdapter {
         : undefined;
     const canReuseThread =
       (!!this.server || !!this.pool) &&
-      this.reuseThreads &&
+      this.reuseThreads && (!this.provider || !!sessionKey) &&
       !options.responseProtocol?.repair;
     const coreMessages =
       options.responseProtocol && messages.length >= 2
@@ -886,6 +909,7 @@ export class CodexAdapter {
     if (!this.server) client.onTransportStats = options.onInputStats;
     let succeededCleanly = false;
     let activeThreadId = matchedThread?.threadId;
+    let activeTurnId: string | undefined;
     const reusedThread = !!matchedThread;
     let rejectActiveTurn: (e: Error) => void = () => {};
     const abort = () => {
@@ -897,7 +921,7 @@ export class CodexAdapter {
         rejectActiveTurn(reason);
         if (activeThreadId && !client.closed) {
           void client
-            .request("turn/interrupt", { threadId: activeThreadId }, 3000)
+            .request("turn/interrupt", { threadId: activeThreadId, ...(activeTurnId ? {turnId: activeTurnId} : {}) }, 3000)
             .catch(() => {});
         }
       } else {
@@ -914,7 +938,7 @@ export class CodexAdapter {
           model,
           cwd,
           config: {
-            ...codexContextConfig(model),
+            ...(this.provider ? {} : codexContextConfig(model)),
             model_reasoning_summary: includeReasoning ? "auto" : "none",
             ...(options.effort
               ? { model_reasoning_effort: options.effort }
@@ -922,7 +946,7 @@ export class CodexAdapter {
           },
           ephemeral: true,
           sandbox: "read-only",
-          approvalPolicy: "on-request",
+          approvalPolicy: this.provider ? "never" : "on-request",
           allowProviderModelFallback: false,
           experimentalRawEvents: false,
           dynamicTools: [],
@@ -930,6 +954,9 @@ export class CodexAdapter {
           baseInstructions:
             "Answer the conversation and attached images only. Client functions are a text protocol; never invoke local Codex tools, inspect local files or execute commands.",
         });
+        if (this.provider && ((start.modelProvider ?? start.thread?.modelProvider) !== this.provider ||
+            start.model !== model || !start.thread?.id))
+          throw new BackendError("model_mismatch", "PCL 未确认指定的 Provider 和模型，已停止调用。");
         if (start.model && start.model !== model)
           throw new BackendError(
             "model_mismatch",
@@ -940,6 +967,7 @@ export class CodexAdapter {
             "effort_mismatch",
             "Codex did not confirm the requested reasoning effort",
           );
+        signal?.throwIfAborted();
         activeThreadId = start.thread.id;
       }
       const threadId = activeThreadId!;
@@ -1024,13 +1052,23 @@ export class CodexAdapter {
             ),
           );
         if (params.threadId && params.threadId !== threadId) return;
+        if (message.method === "turn/started") activeTurnId = params.turn?.id;
+        if (this.provider && message.method === "model/rerouted")
+          return rejectTurn(new BackendError("model_mismatch", "PCL 已切换模型，停止本次调用。"));
+        if (message.method === "error" && this.mapError) {
+          const mapped = this.mapError(params.error);
+          if (mapped) {
+            void client.request("turn/interrupt", { threadId, turnId: params.turnId ?? activeTurnId }, 3000).catch(() => {});
+            return rejectTurn(mapped);
+          }
+        }
         native.accept(message);
         if (message.method === "thread/tokenUsage/updated") {
           const context = params.tokenUsage?.modelContextWindow;
           if (Number.isSafeInteger(context) && context > 0)
             options.onInputStats?.({ model_context_window: context });
         }
-        const measured = codexTokenUsage(message, threadId, reusedThread);
+        const measured = codexTokenUsage(message, threadId, reusedThread || !!this.provider);
         if (measured) {
           usage = measured;
           options.onUsage?.(measured);
@@ -1104,7 +1142,7 @@ export class CodexAdapter {
         });
         if (message.method === "turn/completed") {
           if (params.turn?.status !== "completed")
-            rejectTurn(codexTurnFailure(params.turn));
+            rejectTurn(this.mapError?.(params.turn?.error) ?? codexTurnFailure(params.turn));
           else {
             try {
               if (
@@ -1130,7 +1168,7 @@ export class CodexAdapter {
       if (this.server) this.server.registerTurn(threadId, handleEvent);
       else client.onEvent = handleEvent;
       try {
-        await client.request("turn/start", {
+        const started = await client.request("turn/start", {
           threadId,
           input: [
             { type: "text", text: turnPrompt, text_elements: [] },
@@ -1143,6 +1181,8 @@ export class CodexAdapter {
           summary: includeReasoning ? "auto" : "none",
           ...(options.effort ? { effort: options.effort } : {}),
         });
+        activeTurnId = started?.turn?.id ?? activeTurnId;
+        if (signal?.aborted && activeTurnId) abort();
         options.onStage?.("turn_ack_ms");
         const result = await completed;
         succeededCleanly = true;
@@ -1233,7 +1273,7 @@ export class CodexAdapter {
   }
 }
 
-export async function readCodexModels(client: CodexRpc) {
+export async function readCodexModels(client: CodexRpc, includeHidden = true) {
   const out: any[] = [];
   let cursor = null;
   const seenCursors = new Set<string>();
@@ -1247,7 +1287,7 @@ export async function readCodexModels(client: CodexRpc) {
       );
     const page = await client.request("model/list", {
       limit: 100,
-      includeHidden: true,
+      includeHidden,
       cursor,
     });
     if (!Array.isArray(page.data))

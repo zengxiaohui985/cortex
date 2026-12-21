@@ -1,10 +1,12 @@
+import { existsSync } from "node:fs";
 import { spawn, execFile, type ChildProcess } from "node:child_process";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { delimiter, dirname, join, win32, posix } from "node:path";
 import { createInterface, type Interface } from "node:readline";
 import { promisify } from "node:util";
-import { codeoPaths } from "../core/phanthy-codeo.ts";
+import { buildIsolatedHelperEnv } from "../core/platform.ts";
+import { pclPaths, type PhanthyEngine } from "../core/phanthy-codeo.ts";
 import { resourceLimits } from "../core/resource-limits.ts";
 import {
   hashValue,
@@ -20,50 +22,98 @@ import { BackendError } from "./error.ts";
 const execFileAsync = promisify(execFile);
 
 const unavailable = (
-  message = "未能连接本机 PhanthyWork CLI（phanthy-codeo），请检查安装与登录状态。",
+  message = "未能连接本机 PhanthyWork PCL，请检查安装与登录状态。",
   reason = "phanthy_unavailable",
 ) => new BackendError("phanthy_unavailable", message, reason);
 
-function phanthySpawnSpec(
+export function phanthySpawnSpec(
   binPath: string,
+  engine: PhanthyEngine,
+  platform: NodeJS.Platform = process.platform,
+  exists: (file: string) => boolean = existsSync,
 ): { exe: string; args: string[]; raw: boolean } {
-  if (!isAbsolute(binPath) || !/[\\/]phanthy-codeo(?:\.exe|\.cmd)?$/i.test(binPath)) {
-    throw unavailable("无效的 phanthy-codeo 可执行文件路径。");
+  const name = /[\\/]pcl(?:\.exe|\.cmd)?$/i;
+  const args =
+    engine === "opencode"
+      ? ["opencode", "acp", "--pure"]
+      : [
+          "codex",
+          "app-server",
+          "--stdio",
+          ...[
+            "features.shell_tool=false",
+            "features.multi_agent=false",
+            "features.apps=false",
+            "features.browser_use=false",
+            "features.image_generation=false",
+            "mcp_servers={}",
+            "plugins={}",
+          ].flatMap((setting) => ["-c", setting]),
+        ];
+  const path = platform === "win32" ? win32 : posix;
+  if (!path.isAbsolute(binPath) || !name.test(binPath)) {
+    throw unavailable("无效的 PhanthyWork CLI 可执行文件路径。");
   }
-  if (process.platform === "win32" && /\.cmd$/i.test(binPath)) {
+  if (platform === "win32" && /\.cmd$/i.test(binPath)) {
+    // Standard npm layout. Start the launcher with Cortex's Node, without a shell.
+    {
+      const entry = win32.join(
+        win32.dirname(binPath),
+        "node_modules",
+        "phanthy-code-launcher",
+        "dist",
+        "cli.js",
+      );
+      if (exists(entry))
+        return { exe: process.execPath, args: [entry, ...args], raw: false };
+    }
     if (/[%"!^&|<>\r\n]/.test(binPath)) {
-      throw unavailable("phanthy-codeo 路径包含不支持的特殊字符。");
+      throw unavailable("PhanthyWork CLI 路径包含不支持的特殊字符。");
     }
     return {
-      exe: join(process.env.SystemRoot || "C:\\Windows", "System32", "cmd.exe"),
-      args: ["/d", "/s", "/c", `""${binPath}" acp --pure"`],
+      exe: win32.join(
+        process.env.SystemRoot || "C:\\Windows",
+        "System32",
+        "cmd.exe",
+      ),
+      args: ["/d", "/s", "/c", `""${binPath}" ${args.join(" ")}"`],
       raw: true,
     };
   }
-  return { exe: binPath, args: ["acp", "--pure"], raw: false };
+  return { exe: binPath, args, raw: false };
 }
 
 export function phanthyAcpUsage(raw: any): TokenUsage | undefined {
   if (!raw || typeof raw !== "object") return undefined;
   const uncachedInput =
-    typeof raw.inputTokens === "number" && Number.isSafeInteger(raw.inputTokens) && raw.inputTokens >= 0
+    typeof raw.inputTokens === "number" &&
+    Number.isSafeInteger(raw.inputTokens) &&
+    raw.inputTokens >= 0
       ? raw.inputTokens
       : null;
   const visibleOutput =
-    typeof raw.outputTokens === "number" && Number.isSafeInteger(raw.outputTokens) && raw.outputTokens >= 0
+    typeof raw.outputTokens === "number" &&
+    Number.isSafeInteger(raw.outputTokens) &&
+    raw.outputTokens >= 0
       ? raw.outputTokens
       : null;
   if (uncachedInput === null || visibleOutput === null) return undefined;
   const cachedRead =
-    typeof raw.cachedReadTokens === "number" && Number.isSafeInteger(raw.cachedReadTokens) && raw.cachedReadTokens >= 0
+    typeof raw.cachedReadTokens === "number" &&
+    Number.isSafeInteger(raw.cachedReadTokens) &&
+    raw.cachedReadTokens >= 0
       ? raw.cachedReadTokens
       : 0;
   const cachedWrite =
-    typeof raw.cachedWriteTokens === "number" && Number.isSafeInteger(raw.cachedWriteTokens) && raw.cachedWriteTokens >= 0
+    typeof raw.cachedWriteTokens === "number" &&
+    Number.isSafeInteger(raw.cachedWriteTokens) &&
+    raw.cachedWriteTokens >= 0
       ? raw.cachedWriteTokens
       : 0;
   const thought =
-    typeof raw.thoughtTokens === "number" && Number.isSafeInteger(raw.thoughtTokens) && raw.thoughtTokens >= 0
+    typeof raw.thoughtTokens === "number" &&
+    Number.isSafeInteger(raw.thoughtTokens) &&
+    raw.thoughtTokens >= 0
       ? raw.thoughtTokens
       : 0;
   const inputTokens = uncachedInput + cachedRead + cachedWrite;
@@ -74,9 +124,15 @@ export function phanthyAcpUsage(raw: any): TokenUsage | undefined {
         inputTokens,
         outputTokens,
         totalTokens: inputTokens + outputTokens,
-        ...(raw.cachedReadTokens != null ? { cachedInputTokens: cachedRead } : {}),
-        ...(raw.cachedWriteTokens != null ? { cacheWriteInputTokens: cachedWrite } : {}),
-        ...(raw.thoughtTokens != null ? { reasoningOutputTokens: thought } : {}),
+        ...(raw.cachedReadTokens != null
+          ? { cachedInputTokens: cachedRead }
+          : {}),
+        ...(raw.cachedWriteTokens != null
+          ? { cacheWriteInputTokens: cachedWrite }
+          : {}),
+        ...(raw.thoughtTokens != null
+          ? { reasoningOutputTokens: thought }
+          : {}),
       },
       "phanthy-client",
     ) ?? undefined
@@ -90,7 +146,9 @@ export function phanthyAcpCatalog(session: any, version = "unknown") {
   const modelOpt = options.find((o: any) => o?.id === "model");
   const effortOpt = options.find((o: any) => o?.id === "effort");
   const rawModels = Array.isArray(modelOpt?.options)
-    ? modelOpt.options.flatMap((o: any) => (Array.isArray(o?.options) ? o.options : [o]))
+    ? modelOpt.options.flatMap((o: any) =>
+        Array.isArray(o?.options) ? o.options : [o],
+      )
     : [];
   const rawEfforts = Array.isArray(effortOpt?.options)
     ? effortOpt.options
@@ -101,7 +159,18 @@ export function phanthyAcpCatalog(session: any, version = "unknown") {
   const seen = new Set<string>();
   const models: any[] = [];
   for (const item of rawModels) {
-    const id = typeof item?.value === "string" ? item.value.trim() : "";
+    const value = typeof item?.value === "string" ? item.value : "";
+    const match =
+      /^phanthy_launcher_(?:compatible|anthropic|openai)\/([A-Za-z0-9_.-]+)$/.exec(
+        value,
+      );
+    if (!match) continue;
+    const id = "phanthy/" + match[1];
+    if (seen.has(id) && models.find((m) => m.id === id)?.wireId !== value)
+      throw unavailable(
+        "PCL 返回重名模型，无法确定调用渠道。",
+        "phanthy_ambiguous_model",
+      );
     if (!id || seen.has(id)) continue;
     seen.add(id);
     const label =
@@ -110,6 +179,7 @@ export function phanthyAcpCatalog(session: any, version = "unknown") {
         : id;
     models.push({
       id,
+      wireId: value,
       name: label,
       inputModalities: ["text", "image"],
       supportsReasoningSummary: true,
@@ -154,7 +224,7 @@ function extractRpcDetail(error: any): string {
     .slice(0, 400);
 }
 
-function classifyPhanthyRpcError(
+export function classifyPhanthyRpcError(
   method: string,
   error: any,
 ): { code: string; message: string; reason: string; detail: string } {
@@ -175,7 +245,18 @@ function classifyPhanthyRpcError(
   let tag = "";
   let message = `PhanthyWork ACP (${method}) 返回错误：${detail.slice(0, 200) || `code ${errCode || "unknown"}`}`;
 
-  if (/\b(401|403)\b|unauthoriz|invalid.?token|login|credential/i.test(detail)) {
+  if (/免费用户不支持使用\s*CLI|请升级到付费套餐/i.test(detail)) {
+    code = "phanthy_plan_required";
+    tag = "plan_required";
+    message =
+      "PhanthyWork 拒绝本次 CLI 请求，请检查当前账号与所选模型的套餐权限。";
+  } else if (errCode === "402" || /\b402\b/.test(detail)) {
+    code = "phanthy_payment_required";
+    tag = "http_402";
+    message = "PhanthyWork 返回 402，请检查当前账号的套餐和可用额度。";
+  } else if (
+    /\b(401|403)\b|unauthoriz|invalid.?token|login|credential/i.test(detail)
+  ) {
     code = "phanthy_auth_rejected";
     tag = httpTag || "auth_rejected";
     message = "PhanthyWork CLI 登录态无效或无权访问该模型，请检查登录状态。";
@@ -183,11 +264,17 @@ function classifyPhanthyRpcError(
     code = "phanthy_rate_limited";
     tag = httpTag || "rate_limited";
     message = "PhanthyWork 上游限流（429），请稍后重试。";
-  } else if (/quota|credit|balance|insufficient|limit.?exceeded/i.test(detail)) {
+  } else if (
+    /quota|credit|balance|insufficient|limit.?exceeded/i.test(detail)
+  ) {
     code = "phanthy_quota_exceeded";
     tag = "quota_exceeded";
     message = "PhanthyWork 可用积分或额度不足。";
-  } else if (/context.?length|max.?context|too.?long|too.?many.?tokens|\b413\b/i.test(detail)) {
+  } else if (
+    /context.?length|max.?context|too.?long|too.?many.?tokens|\b413\b/i.test(
+      detail,
+    )
+  ) {
     code = "phanthy_context_exceeded";
     tag = httpTag || "context_exceeded";
     message = "请求上下文超过 PhanthyWork 模型上限，请精简对话。";
@@ -199,7 +286,9 @@ function classifyPhanthyRpcError(
     code = "phanthy_service_error";
     tag = httpTag || "upstream_error";
     message = `PhanthyWork 上游服务异常（${httpTag || "连接/超时"}），请稍后重试。`;
-  } else if (/invalid|param|model|config|not.?found|unsupported/i.test(detail)) {
+  } else if (
+    /invalid|param|model|config|not.?found|unsupported/i.test(detail)
+  ) {
     tag = "invalid_params";
   }
 
@@ -220,46 +309,57 @@ export class PhanthyAcpRuntime {
   private closed = false;
   private stopWork?: Promise<void>;
 
-  static async open(signal?: AbortSignal, customPath?: string): Promise<PhanthyAcpRuntime> {
+  static async open(signal?: AbortSignal): Promise<PhanthyAcpRuntime> {
     const runtime = new PhanthyAcpRuntime();
     try {
       signal?.throwIfAborted();
-      const binPath = customPath || codeoPaths()[0];
-      if (!binPath) {
+      const tools = pclPaths();
+      const binPath = tools.pclPath;
+      if (!binPath || !tools.openCodePath)
         throw unavailable(
-          "未找到 phanthy-codeo CLI，请先安装或配置 CORTEX_PHANTHY_CODEO。",
-          "phanthy_cli_missing",
+          "请先安装 pcl 和 opencode，并确认 Cortex 能发现两个命令。",
+          "phanthy_pcl_missing",
         );
-      }
-      const spec = phanthySpawnSpec(binPath);
+      const spec = phanthySpawnSpec(binPath, "opencode");
       runtime.cwd = await realpath(
         await mkdtemp(join(tmpdir(), "cortex-phanthy-acp-")),
       );
       const xdgDir = join(runtime.cwd, ".cortex-xdg");
-      const cfgDir = join(xdgDir, "phanthy-codeo");
+      const cfgDir = join(xdgDir, "opencode");
       await mkdir(cfgDir, { recursive: true });
       const denyConfig = JSON.stringify({ permission: "deny" });
-      await Promise.all([
-        writeFile(join(cfgDir, "opencode.json"), denyConfig, "utf8"),
-        writeFile(join(cfgDir, "phanthy-codeo.json"), denyConfig, "utf8"),
-      ]);
+      await writeFile(join(cfgDir, "opencode.json"), denyConfig, "utf8");
       signal?.throwIfAborted();
 
+      const env = buildIsolatedHelperEnv({
+        NO_PROXY: process.env.NO_PROXY,
+        no_proxy: process.env.no_proxy,
+        HOME: process.env.HOME,
+        LANG: process.env.LANG,
+        TMPDIR: process.env.TMPDIR,
+        PATH: [
+          dirname(process.execPath),
+          dirname(tools.openCodePath!),
+          dirname(binPath),
+          process.env.PATH ?? process.env.Path,
+        ].join(delimiter),
+        XDG_DATA_HOME: join(runtime.cwd, ".data"),
+        XDG_STATE_HOME: join(runtime.cwd, ".state"),
+      });
+      delete env.Path;
       const child = spawn(spec.exe, spec.args, {
         cwd: runtime.cwd,
         env: {
-          ...process.env,
+          ...env,
           XDG_CONFIG_HOME: xdgDir,
         },
         windowsHide: true,
+        detached: process.platform !== "win32",
         windowsVerbatimArguments: spec.raw,
         stdio: ["pipe", "pipe", "pipe"],
       });
       runtime.child = child;
-      let stderrTail = "";
-      child.stderr?.on("data", (chunk: Buffer) => {
-        stderrTail = (stderrTail + chunk.toString("utf8")).slice(-2048);
-      });
+      child.stderr.resume();
       const lines = createInterface({ input: child.stdout! });
       runtime.lines = lines;
 
@@ -274,27 +374,26 @@ export class PhanthyAcpRuntime {
 
       child.on("error", (err: any) => {
         runtime.closed = true;
-        const code = typeof err?.code === "string" ? err.code.toLowerCase() : "unknown";
+        const code =
+          typeof err?.code === "string" ? err.code.toLowerCase() : "unknown";
         console.error(`[phanthy-acp] spawn error code=${code}`);
-        failAll(unavailable("PhanthyWork CLI 启动失败。", `phanthy_spawn_${code}`));
+        failAll(
+          unavailable("PhanthyWork CLI 启动失败。", `phanthy_spawn_${code}`),
+        );
       });
       child.once("exit", (code, sig) => {
         runtime.closed = true;
         const tag = sig ? `sig_${sig}` : `exit_${code ?? "null"}`;
         if (runtime.pending.size > 0) {
-          const summary = stderrTail
-            .replace(/[\r\n]+/g, " | ")
-            .replace(/Bearer\s+\S+/gi, "Bearer [REDACTED]")
-            .slice(-300);
-          console.error(
-            `[phanthy-acp] unexpected exit (${tag})${summary ? `: ${summary}` : ""}`,
-          );
+          console.error("[phanthy-acp] unexpected exit", tag);
         }
         failAll(unavailable("PhanthyWork CLI 进程已退出。", `phanthy_${tag}`));
       });
       child.stdin?.on("error", () => {
         runtime.closed = true;
-        failAll(unavailable("PhanthyWork CLI 通信管道中断。", "phanthy_stdin_error"));
+        failAll(
+          unavailable("PhanthyWork CLI 通信管道中断。", "phanthy_stdin_error"),
+        );
       });
 
       lines.on("line", (line) => {
@@ -311,16 +410,21 @@ export class PhanthyAcpRuntime {
           const entry = runtime.pending.get(msg.id);
           if (!entry) return;
           runtime.pending.delete(msg.id);
-          if (entry.sessionId && runtime.activePrompts.get(entry.sessionId)?.id === msg.id) {
+          if (
+            entry.sessionId &&
+            runtime.activePrompts.get(entry.sessionId)?.id === msg.id
+          ) {
             runtime.activePrompts.delete(entry.sessionId);
           }
           clearTimeout(entry.timer);
           if (msg.error) {
             const info = classifyPhanthyRpcError(entry.method, msg.error);
             console.error(
-              `[phanthy-acp] rpc error method=${entry.method} code=${msg.error?.code ?? "?"} reason=${info.reason} detail=${info.detail}`,
+              `[phanthy-acp] rpc error method=${entry.method} code=${msg.error?.code ?? "?"} reason=${info.reason}`,
             );
-            entry.reject(new BackendError(info.code, info.message, info.reason));
+            entry.reject(
+              new BackendError(info.code, info.message, info.reason),
+            );
           } else {
             entry.resolve(msg.result);
           }
@@ -344,7 +448,8 @@ export class PhanthyAcpRuntime {
               : runtime.activePrompts.values().next().value;
             if (active) {
               runtime.pending.delete(active.id);
-              if (active.sessionId) runtime.activePrompts.delete(active.sessionId);
+              if (active.sessionId)
+                runtime.activePrompts.delete(active.sessionId);
               clearTimeout(active.timer);
               if (active.sessionId) {
                 runtime.sendRaw({
@@ -388,7 +493,8 @@ export class PhanthyAcpRuntime {
               update.sessionUpdate === "tool_call_update"
             ) {
               runtime.pending.delete(active.id);
-              if (active.sessionId) runtime.activePrompts.delete(active.sessionId);
+              if (active.sessionId)
+                runtime.activePrompts.delete(active.sessionId);
               clearTimeout(active.timer);
               if (active.sessionId) {
                 runtime.sendRaw({
@@ -410,7 +516,8 @@ export class PhanthyAcpRuntime {
               active.onUpdate?.(update);
             } catch (err) {
               runtime.pending.delete(active.id);
-              if (active.sessionId) runtime.activePrompts.delete(active.sessionId);
+              if (active.sessionId)
+                runtime.activePrompts.delete(active.sessionId);
               clearTimeout(active.timer);
               active.reject(
                 err instanceof Error ? err : new Error(String(err)),
@@ -471,7 +578,10 @@ export class PhanthyAcpRuntime {
       const timer = setTimeout(() => {
         if (!this.pending.has(id)) return;
         this.pending.delete(id);
-        if (typeof params?.sessionId === "string" && this.activePrompts.get(params.sessionId)?.id === id) {
+        if (
+          typeof params?.sessionId === "string" &&
+          this.activePrompts.get(params.sessionId)?.id === id
+        ) {
           this.activePrompts.delete(params.sessionId);
         }
         cleanupAbort();
@@ -495,7 +605,10 @@ export class PhanthyAcpRuntime {
       const onAbort = () => {
         if (!this.pending.has(id)) return;
         this.pending.delete(id);
-        if (typeof params?.sessionId === "string" && this.activePrompts.get(params.sessionId)?.id === id) {
+        if (
+          typeof params?.sessionId === "string" &&
+          this.activePrompts.get(params.sessionId)?.id === id
+        ) {
           this.activePrompts.delete(params.sessionId);
         }
         clearTimeout(timer);
@@ -555,17 +668,28 @@ export class PhanthyAcpRuntime {
     } catch {}
     const child = this.child;
     if (child) {
-      try {
-        child.stdin?.end();
-      } catch {}
+      // Keep the Windows launcher alive until taskkill has enumerated its descendants.
+      if (process.platform !== "win32") {
+        try {
+          child.stdin?.end();
+        } catch {}
+      }
       const pid = child.pid;
-      if (pid && child.exitCode === null) {
+      if (pid && child.exitCode === null && child.signalCode === null) {
         if (process.platform === "win32") {
           try {
-            await execFileAsync("taskkill", ["/PID", String(pid), "/T", "/F"], {
-              timeout: 4000,
-              windowsHide: true,
-            });
+            await execFileAsync(
+              win32.join(
+                process.env.SystemRoot || "C:\\Windows",
+                "System32",
+                "taskkill.exe",
+              ),
+              ["/PID", String(pid), "/T", "/F"],
+              {
+                timeout: 4000,
+                windowsHide: true,
+              },
+            );
           } catch {
             try {
               child.kill("SIGKILL");
@@ -573,13 +697,13 @@ export class PhanthyAcpRuntime {
           }
         } else {
           try {
-            child.kill("SIGTERM");
+            process.kill(-pid, "SIGTERM");
           } catch {}
           await new Promise<void>((resolve) => {
             if (child.exitCode !== null) return resolve();
             const t = setTimeout(() => {
               try {
-                child.kill("SIGKILL");
+                process.kill(-pid, "SIGKILL");
               } catch {}
               resolve();
             }, 1500);
@@ -630,10 +754,12 @@ export class PhanthyAcpClient {
           cwd: runtime.cwd,
           mcpServers: [],
         });
-        const models = phanthyAcpCatalog(session, runtime.version);
+        const models = phanthyAcpCatalog(session, runtime.version).map(
+          ({ wireId, ...model }) => model,
+        );
         if (!models.length) {
           throw unavailable(
-            "PhanthyWork CLI 未返回可用模型，请先运行 phanthy-codeo login。",
+            "PCL 未返回专属模型，请检查 OpenCode 的启动状态。",
             "phanthy_catalog_unavailable",
           );
         }
@@ -660,18 +786,6 @@ export class PhanthyAcpClient {
   }
 }
 
-export const phanthyClient = new PhanthyAcpClient();
-export const phanthyModels = (refresh = false) => phanthyClient.models(refresh);
-export const inspectPhanthy = async (refresh = false) => {
-  if (!codeoPaths().length) {
-    throw unavailable(
-      "未找到 phanthy-codeo CLI，请先安装或配置 CORTEX_PHANTHY_CODEO。",
-      "phanthy_cli_missing",
-    );
-  }
-  return { models: await phanthyClient.models(refresh) };
-};
-
 type CachedPhanthySession = {
   sessionKey?: string;
   acpSessionId: string;
@@ -694,20 +808,20 @@ export class PhanthyAcpAdapter {
   private maxSessions: number;
   private sharedRuntime?: PhanthyAcpRuntime;
   private sharedOpenPromise?: Promise<PhanthyAcpRuntime>;
-  private cachedCatalog?: any[];
   private sessions: CachedPhanthySession[] = [];
 
   constructor(
     open?: (signal?: AbortSignal) => Promise<PhanthyAcpRuntime>,
     options: { reuseSessions?: boolean; maxSessions?: number } = {},
   ) {
-    this.open = open ?? ((signal?: AbortSignal) => PhanthyAcpRuntime.open(signal));
+    this.open =
+      open ?? ((signal?: AbortSignal) => PhanthyAcpRuntime.open(signal));
     this.reuseSessions = options.reuseSessions ?? false;
     this.maxSessions = options.maxSessions ?? 32;
   }
 
   modelLimits(model: string) {
-    return phanthyClient.modelLimits(model);
+    return null;
   }
 
   private isPrefixMatch(
@@ -743,7 +857,14 @@ export class PhanthyAcpAdapter {
         const [entry] = this.sessions.splice(idx, 1);
         if (
           canReuse &&
-          this.isPrefixMatch(entry, model, effort, prefixHash, coreHashes, imageHashes)
+          this.isPrefixMatch(
+            entry,
+            model,
+            effort,
+            prefixHash,
+            coreHashes,
+            imageHashes,
+          )
         ) {
           return entry;
         }
@@ -755,12 +876,19 @@ export class PhanthyAcpAdapter {
     let bestLen = 0;
     for (let i = 0; i < this.sessions.length; i++) {
       const entry = this.sessions[i];
-      if (entry.sessionKey && sessionKey && entry.sessionKey !== sessionKey) {
+      if (entry.sessionKey !== sessionKey) {
         continue;
       }
       if (
         entry.coreHashes.length > bestLen &&
-        this.isPrefixMatch(entry, model, effort, prefixHash, coreHashes, imageHashes)
+        this.isPrefixMatch(
+          entry,
+          model,
+          effort,
+          prefixHash,
+          coreHashes,
+          imageHashes,
+        )
       ) {
         bestIdx = i;
         bestLen = entry.coreHashes.length;
@@ -773,7 +901,9 @@ export class PhanthyAcpAdapter {
 
   private parkSession(entry: CachedPhanthySession) {
     if (entry.sessionKey) {
-      const idx = this.sessions.findIndex((s) => s.sessionKey === entry.sessionKey);
+      const idx = this.sessions.findIndex(
+        (s) => s.sessionKey === entry.sessionKey,
+      );
       if (idx !== -1) this.sessions.splice(idx, 1);
     }
     while (this.sessions.length >= this.maxSessions) {
@@ -802,7 +932,6 @@ export class PhanthyAcpAdapter {
     if (broken && this.sharedRuntime && this.sharedRuntime !== broken) return;
     const rt = this.sharedRuntime;
     this.sharedRuntime = undefined;
-    this.cachedCatalog = undefined;
     this.sessions.splice(0);
     if (rt) await rt.stop().catch(() => {});
   }
@@ -811,7 +940,31 @@ export class PhanthyAcpAdapter {
     await this.resetSharedRuntime();
   }
 
+  private active = 0;
+  private retired = false;
+
+  retire() {
+    this.retired = true;
+    if (!this.active) void this.dispose();
+  }
+
   async complete(
+    model: string,
+    messages: any[],
+    signal?: AbortSignal,
+    options: any = {},
+  ) {
+    if (this.retired)
+      throw unavailable("PhanthyWork 引擎已切换，请重新发起请求。");
+    this.active++;
+    try {
+      return await this.run(model, messages, signal, options);
+    } finally {
+      if (--this.active === 0 && this.retired) await this.dispose();
+    }
+  }
+
+  private async run(
     model: string,
     messages: any[],
     signal?: AbortSignal,
@@ -891,28 +1044,25 @@ export class PhanthyAcpAdapter {
             { cwd: rt.cwd, mcpServers: [] },
             linked,
           );
-          const catalog =
-            this.reuseSessions && this.cachedCatalog
-              ? this.cachedCatalog
-              : phanthyAcpCatalog(session, rt.version);
-          if (this.reuseSessions && catalog.length) this.cachedCatalog = catalog;
+          const catalog = phanthyAcpCatalog(session, rt.version);
           const selected = catalog.find((m: any) => m.id === model);
-          if (catalog.length && !selected) {
+          if (!selected) {
             throw new BackendError(
               "model_unavailable",
               "所选模型不在当前 PhanthyWork CLI 账号目录中。",
               "phanthy_model_unavailable",
             );
           }
+          const wireId = selected.wireId;
           const configured = await rt.request(
             "session/set_config_option",
-            { sessionId: session.sessionId, configId: "model", value: model },
+            { sessionId: session.sessionId, configId: "model", value: wireId },
             linked,
           );
           const currentModel = configured?.configOptions?.find(
             (c: any) => c.id === "model",
           )?.currentValue;
-          if (currentModel && currentModel !== model) {
+          if (currentModel !== wireId) {
             throw new BackendError(
               "model_mismatch",
               "PhanthyWork 未确认请求的模型，已停止调用。",
@@ -920,7 +1070,9 @@ export class PhanthyAcpAdapter {
           }
           if (effort) {
             const effortOpt = (
-              configured?.configOptions ?? session?.configOptions ?? []
+              configured?.configOptions ??
+              session?.configOptions ??
+              []
             ).find((c: any) => c.id === "effort");
             const allowedEfforts = Array.isArray(effortOpt?.options)
               ? effortOpt.options.map((o: any) => o?.value)
@@ -928,7 +1080,11 @@ export class PhanthyAcpAdapter {
             if (allowedEfforts.includes(effort)) {
               await rt.request(
                 "session/set_config_option",
-                { sessionId: session.sessionId, configId: "effort", value: effort },
+                {
+                  sessionId: session.sessionId,
+                  configId: "effort",
+                  value: effort,
+                },
                 linked,
               );
             }
@@ -944,6 +1100,8 @@ export class PhanthyAcpAdapter {
             !(err instanceof BackendError) ||
             err.code === "model_unavailable" ||
             err.code === "model_mismatch" ||
+            err.code === "phanthy_plan_required" ||
+            err.code === "phanthy_payment_required" ||
             err.code === "phanthy_auth_rejected"
           ) {
             throw err;
@@ -965,11 +1123,7 @@ export class PhanthyAcpAdapter {
       const prompt = [
         {
           type: "text",
-          text: formatModelPrompt(
-            promptMessages,
-            "",
-            options.responseProtocol,
-          ),
+          text: formatModelPrompt(promptMessages, "", options.responseProtocol),
         },
         ...turnImages.map((image: any) => ({
           type: "image",
@@ -998,7 +1152,8 @@ export class PhanthyAcpAdapter {
             update.sessionUpdate === "agent_thought_chunk"
           ) {
             const block = update.content;
-            if (block?.type !== "text" || typeof block.text !== "string") return;
+            if (block?.type !== "text" || typeof block.text !== "string")
+              return;
             if (update.sessionUpdate === "agent_message_chunk") {
               contentBytes += Buffer.byteLength(block.text);
               if (contentBytes > resourceLimits.outputBytes) {

@@ -49,8 +49,8 @@ test("phanthyAcpCatalog parses model and effort configOptions", () => {
         {
           id: "model",
           options: [
-            { value: "phanthy/deepseek-v4.1-flash-1214", name: "DeepSeek V4.1" },
-            { value: "phanthy/glm-5.4", name: "GLM 5.4" },
+            { value: "phanthy_launcher_compatible/deepseek-v4.1-flash-1214", name: "DeepSeek V4.1" },
+            { value: "phanthy_launcher_compatible/glm-5.4", name: "GLM 5.4" },
           ],
         },
         {
@@ -96,7 +96,7 @@ test("PhanthyAcpClient caches catalog and stops runtime cleanly", async () => {
         configOptions: [
           {
             id: "model",
-            options: [{ value: "phanthy/glm-5.4", name: "GLM 5.4" }],
+            options: [{ value: "phanthy_launcher_compatible/glm-5.4", name: "GLM 5.4" }],
           },
         ],
       }),
@@ -128,7 +128,7 @@ test("PhanthyAcpAdapter streams deltas, reasoning, and usage", async () => {
             {
               id: "model",
               currentValue: "phanthy/glm-5.4",
-              options: [{ value: "phanthy/glm-5.4", name: "GLM 5.4" }],
+              options: [{ value: "phanthy_launcher_compatible/glm-5.4", name: "GLM 5.4" }],
             },
             {
               id: "effort",

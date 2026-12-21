@@ -1530,7 +1530,7 @@ export async function handleChatCompletions(
             : "internal_error";
       if (code === "privacy_blocked") privacyBlockedFlag = true;
       const status =
-        code === "privacy_blocked" ? 422 : code === "quota_exceeded" ? 402 : code === "request_too_large"
+        code === "privacy_blocked" ? 422 : ["quota_exceeded", "phanthy_plan_required", "phanthy_payment_required"].includes(code) ? 402 : code === "request_too_large"
           ? 400
           : [
                 "invalid_tool_response",

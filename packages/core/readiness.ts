@@ -23,7 +23,7 @@ import {
   inspectCodeBuddyIntl,
   inspectWorkBuddy,
 } from "../backend-adapters/workbuddy-client.ts";
-import { inspectPhanthy } from "../backend-adapters/phanthy-acp.ts";
+import { inspectPhanthy } from "../backend-adapters/phanthy.ts";
 import {
   findInstalledDesktop,
   readDesktopVersion,
@@ -178,6 +178,7 @@ export class ReadinessService {
       freshTtlMs?: number;
       maxStaleMs?: number;
       useSharedPool?: boolean;
+      phanthyProbe?: (refresh?: boolean) => Promise<BackendInspection>;
     } = {},
   ) {
     this.probes = options.probes ?? {
@@ -185,7 +186,7 @@ export class ReadinessService {
         inspectCodex(options.useSharedPool ? sharedCodexServer : undefined),
       "workbuddy-client": () => inspectWorkBuddy(),
       "codebuddy-intl-client": () => inspectCodeBuddyIntl(),
-      "phanthy-client": (refresh = false) => inspectPhanthy(refresh),
+      "phanthy-client": options.phanthyProbe ?? inspectPhanthy,
       "trae-client": () => inspectTrae(options.useSharedPool === true),
       "qoder-client": () => inspectQoder(),
       "minimax-client": (refresh = false) => inspectMiniMax(refresh),
@@ -202,6 +203,7 @@ export class ReadinessService {
   }
   invalidate(backend: string) {
     this.cache.delete(backend);
+    this.pending.delete(backend);
   }
   private async inspect(backend: string, refresh = false): Promise<Check> {
     const now = this.now();
@@ -222,7 +224,7 @@ export class ReadinessService {
     backend: string,
     refresh: boolean,
   ): Promise<Check> {
-    const work = (async () => {
+    const work = Promise.resolve().then(async () => {
       let value: Check;
       try {
         const probe = this.probes[backend];
@@ -296,18 +298,20 @@ export class ReadinessService {
         };
       }
       const checkedAt = this.now();
+      // A client change can invalidate an in-flight catalog probe.
+      if (this.pending.get(backend) !== work) return value;
       this.cache.set(backend, {
         value,
         freshUntil: checkedAt + (value.ready ? this.freshTtlMs : 2000),
         staleUntil: checkedAt + (value.ready ? this.maxStaleMs : 2000),
       });
       return value;
-    })();
+    });
     this.pending.set(backend, work);
     try {
       return await work;
     } finally {
-      this.pending.delete(backend);
+      if (this.pending.get(backend) === work) this.pending.delete(backend);
     }
   }
   async assertRoute(

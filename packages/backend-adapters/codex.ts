@@ -354,7 +354,7 @@ export class CodexRpc {
   }
   async initialize() {
     await this.request("initialize", {
-      clientInfo: { name: "cortex", version: "0.5.45" },
+      clientInfo: { name: "cortex", version: "0.5.46" },
       capabilities: { experimentalApi: true },
     });
     this.child.stdin.write(JSON.stringify({ method: "initialized" }) + "\n");
@@ -939,6 +939,7 @@ export class CodexAdapter {
           cwd,
           config: {
             ...(this.provider ? {} : codexContextConfig(model)),
+            ...(this.provider ? { web_search: "disabled" } : {}),
             model_reasoning_summary: includeReasoning ? "auto" : "none",
             ...(options.effort
               ? { model_reasoning_effort: options.effort }
@@ -1134,6 +1135,7 @@ export class CodexAdapter {
             new BackendError(
               "unsupported_tools",
               "Unexpected local tool event; route requires further tool isolation",
+              `codex_unexpected_${params.item.type}`,
             ),
           );
         options.onInputStats?.({

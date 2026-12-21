@@ -41,11 +41,17 @@ export function phanthySpawnSpec(
           "app-server",
           "--stdio",
           ...[
-            "features.shell_tool=false",
+            "features.code_mode_host=false",
+            "features.shell_snapshot=false",
             "features.multi_agent=false",
+            "features.skill_search=false",
+            "features.skip_host_skill_discovery=true",
+            "features.shell_tool=false",
             "features.apps=false",
             "features.browser_use=false",
+            "features.view_image=false",
             "features.image_generation=false",
+            "web_search='disabled'",
             "mcp_servers={}",
             "plugins={}",
           ].flatMap((setting) => ["-c", setting]),
@@ -532,7 +538,7 @@ export class PhanthyAcpRuntime {
         {
           protocolVersion: 1,
           clientCapabilities: {},
-          clientInfo: { name: "cortex", version: "0.5.45" },
+          clientInfo: { name: "cortex", version: "0.5.46" },
         },
         signal,
       );

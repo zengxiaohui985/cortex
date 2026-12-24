@@ -354,7 +354,7 @@ export class CodexRpc {
   }
   async initialize() {
     await this.request("initialize", {
-      clientInfo: { name: "cortex", version: "0.5.48" },
+      clientInfo: { name: "cortex", version: "0.5.49" },
       capabilities: { experimentalApi: true },
     });
     this.child.stdin.write(JSON.stringify({ method: "initialized" }) + "\n");

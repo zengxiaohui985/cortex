@@ -504,3 +504,96 @@ test("nonce-authenticated tool envelope normalizes valid equivalent JSON structu
       e.diagnostics.tool_calls_count === 65,
   );
 });
+
+test("invalid_arguments triggers automatic format repair with schema-only hint and recovers", async () => {
+  const store = new RequestStore();
+  let calls = 0;
+  let seenRepairControl = "";
+  const server = createGateway(
+    {
+      port: 18870,
+      experimentalToolProtocol: true,
+      streamToolReasoning: false,
+      aliases: {
+        public: {
+          enabled: true,
+          adapter: "workbuddy-client",
+          model: "fixture",
+          capabilities: { tools: true, reasoning: true },
+        },
+      },
+    },
+    key,
+    {
+      store,
+      adapters: {
+        "workbuddy-client": {
+          async complete(_model: any, messages: any[], _signal: any, options: any) {
+            calls++;
+            const control = messages.at(-1).content;
+            if (calls === 1) {
+              return {
+                content: envelope(
+                  control,
+                  JSON.stringify({
+                    text: "",
+                    calls: [{ name: "save", arguments: {} }],
+                  }),
+                ),
+                usage: { inputTokens: 50, outputTokens: 10, totalTokens: 60 },
+              };
+            }
+            seenRepairControl = control;
+            assert.equal(options.responseProtocol.repair, true);
+            return {
+              content: envelope(
+                control,
+                JSON.stringify({
+                  text: "",
+                  calls: [{ name: "save", arguments: { content: "fixed" } }],
+                }),
+              ),
+              usage: { inputTokens: 60, outputTokens: 12, totalTokens: 72 },
+            };
+          },
+        },
+      },
+    },
+  );
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  try {
+    const response = await fetch(
+      `http://127.0.0.1:${(server.address() as any).port}/v1/chat/completions`,
+      {
+        method: "POST",
+        headers: {
+          authorization: "Bearer " + key,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          model: "public",
+          messages: [{ role: "user", content: "save something" }],
+          tools: [tool],
+          stream: false,
+        }),
+      },
+    );
+    assert.equal(response.status, 200);
+    const body = await response.json();
+    assert.equal(calls, 2);
+    assert.match(seenRepairControl, /missing required property "content"/);
+    assert.equal(
+      JSON.parse(body.choices[0].message.tool_calls[0].function.arguments).content,
+      "fixed",
+    );
+    const row = store.recent()[0] as any;
+    const shape = JSON.parse(row.request_shape);
+    assert.equal(row.status, "succeeded");
+    assert.equal(shape.format_repairs, 1);
+    assert.equal(shape.model_attempts, 2);
+  } finally {
+    await new Promise<void>((r) => server.close(() => r()));
+    store.close();
+  }
+});

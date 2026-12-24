@@ -1110,6 +1110,8 @@ export async function handleChatCompletions(
                       "text_frame_invalid",
                       "invalid_json",
                       "invalid_structure",
+                      "invalid_arguments",
+                      "unknown_tool",
                     ].includes(error.reason ?? "");
                   const terminalTransient =
                     error instanceof BackendError &&
@@ -1134,7 +1136,8 @@ export async function handleChatCompletions(
                     throw error;
                   correctionHint =
                     formatFailure && error instanceof BackendError
-                      ? toolJsonCorrectionHint(error.diagnostics) ||
+                      ? error.repairHint ||
+                        toolJsonCorrectionHint(error.diagnostics) ||
                         (error.reason === "frame_mismatch" ||
                         error.reason === "text_frame_invalid" ||
                         error.reason === "unframed_tool_call"

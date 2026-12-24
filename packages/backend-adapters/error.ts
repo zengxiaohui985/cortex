@@ -29,6 +29,8 @@ export class BackendError extends Error {
   retryable: boolean;
   retryAfterMs?: number;
   diagnostics: Record<string, number>;
+  // Internal in-memory repair guidance (schema-only, never persisted or exposed).
+  repairHint?: string;
   // Internal lifecycle signal, never a timeout-based confirmation or wire field.
   cleanupPending?: Promise<void>;
   constructor(
@@ -40,6 +42,7 @@ export class BackendError extends Error {
       retryable?: boolean;
       retryAfterMs?: number;
       diagnostics?: Record<string, number>;
+      repairHint?: string;
     } = {},
   ) {
     super(message);
@@ -58,5 +61,8 @@ export class BackendError extends Error {
       );
     }
     this.diagnostics = options.diagnostics ?? {};
+    if (typeof options.repairHint === "string" && options.repairHint) {
+      this.repairHint = options.repairHint;
+    }
   }
 }

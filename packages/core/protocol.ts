@@ -1049,12 +1049,55 @@ export function toolProtocol(
           Array.isArray(args) ||
           Object.keys(rawCall).some((k) => !allowedCallKeys.has(k)) ||
           !tool.validate(args)
-        )
-          fail(
+        ) {
+          if (!tool) {
+            throw new BackendError(
+              "invalid_tool_response",
+              "Unknown tool name or arguments failed JSON Schema validation",
+              "unknown_tool",
+              {
+                repairHint:
+                  "Your previous tool call used an unknown function name. Choose ONLY an exact function name from the Definitions above.",
+              },
+            );
+          }
+          const ajvErr = Array.isArray(tool.validate.errors)
+            ? tool.validate.errors[0]
+            : undefined;
+          let detail = "arguments must match the tool's JSON Schema";
+          if (ajvErr) {
+            const path =
+              typeof ajvErr.instancePath === "string" && ajvErr.instancePath
+                ? ` at "${ajvErr.instancePath}"`
+                : "";
+            if (
+              ajvErr.keyword === "required" &&
+              typeof ajvErr.params?.missingProperty === "string"
+            ) {
+              detail = `missing required property "${ajvErr.params.missingProperty}"${path}`;
+            } else if (
+              ajvErr.keyword === "additionalProperties" &&
+              typeof ajvErr.params?.additionalProperty === "string"
+            ) {
+              detail = `unexpected property "${ajvErr.params.additionalProperty}"${path}`;
+            } else if (
+              ajvErr.keyword === "type" &&
+              typeof ajvErr.params?.type === "string"
+            ) {
+              detail = `expected type "${ajvErr.params.type}"${path}`;
+            } else if (typeof ajvErr.keyword === "string") {
+              detail = `failed "${ajvErr.keyword}" check${path}`;
+            }
+          }
+          throw new BackendError(
             "invalid_tool_response",
             "Unknown tool name or arguments failed JSON Schema validation",
-            !tool ? "unknown_tool" : "invalid_arguments",
+            "invalid_arguments",
+            {
+              repairHint: `Tool "${name as string}" arguments failed JSON Schema validation (${detail}). Check the Definitions above and return valid arguments inside the exact envelope.`,
+            },
           );
+        }
         if (typeof choice === "object" && name !== choice.function.name)
           fail(
             "invalid_tool_response",

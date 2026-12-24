@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 export const checkinPlatforms = {
   "workbuddy-client": "WorkBuddy",
@@ -133,6 +133,7 @@ export class CheckinService {
     ).run(
       JSON.stringify({
         time: "10:00",
+        randomWindowMinutes: 0,
         timezone: "Asia/Shanghai",
         enabled: Object.fromEntries(
           Object.keys(checkinPlatforms).map((id) => [id, false]),
@@ -159,6 +160,7 @@ export class CheckinService {
   settings() {
     const stored = this.rawSettings();
     // Migrate new platforms while preserving the user's schedule, consent salt and switches.
+    let migrated = false;
     if (
       Object.keys(checkinPlatforms).some(
         (id) => typeof stored.enabled[id] !== "boolean",
@@ -170,6 +172,13 @@ export class CheckinService {
           stored.enabled[id] === true,
         ]),
       );
+      migrated = true;
+    }
+    if (typeof stored.randomWindowMinutes !== "number") {
+      stored.randomWindowMinutes = 0;
+      migrated = true;
+    }
+    if (migrated) {
       stored.revision += 1;
       this.db
         .prepare("UPDATE checkin_settings SET value=? WHERE id=1")
@@ -182,9 +191,17 @@ export class CheckinService {
     const old = this.rawSettings();
     if (value?.revision !== old.revision)
       throw Error("checkin_settings_conflict");
+    const nextRandomWindow =
+      value.randomWindowMinutes === undefined
+        ? (typeof old.randomWindowMinutes === "number" ? old.randomWindowMinutes : 0)
+        : value.randomWindowMinutes;
     if (
       typeof value.time !== "string" ||
       !/^([01]\d|2[0-3]):[0-5]\d$/.test(value.time) ||
+      typeof nextRandomWindow !== "number" ||
+      !Number.isInteger(nextRandomWindow) ||
+      nextRandomWindow < 0 ||
+      nextRandomWindow > 720 ||
       !value.enabled ||
       typeof value.enabled !== "object" ||
       Object.keys(value.enabled).some(
@@ -198,6 +215,7 @@ export class CheckinService {
     const next = {
       ...old,
       time: value.time,
+      randomWindowMinutes: nextRandomWindow,
       enabled: value.enabled,
       revision: old.revision + 1,
     };
@@ -551,33 +569,108 @@ export class CheckinService {
         "SELECT backend,SUM(earned_points) AS points FROM checkin_tasks WHERE day=? AND status='claimed' GROUP BY backend",
       )
       .all(day);
+    const enabledIds = Object.keys(checkinPlatforms).filter(
+      (id) => settings.enabled[id],
+    );
+    const todayScheduledTime = this.earliestScheduledTime(
+      day,
+      settings.time,
+      settings.randomWindowMinutes ?? 0,
+      enabledIds,
+    );
     return {
       settings,
       platforms: entries,
       records,
       pagination: { page, pageSize, total, totalPages },
       todayPoints: todayRecords,
-      nextRunAt: this.nextRun(settings.time),
+      todayScheduledTime,
+      nextRunAt: this.nextRun(
+        settings.time,
+        settings.randomWindowMinutes ?? 0,
+        enabledIds,
+      ),
       timezone: "Asia/Shanghai",
     };
   }
-  private nextRun(time: string) {
+  scheduledTimeForDay(
+    day: string,
+    baseTime: string,
+    randomWindowMinutes = 0,
+    backend?: string,
+  ): string {
+    if (!randomWindowMinutes || randomWindowMinutes <= 0) return baseTime;
+    const [hh, mm] = baseTime.split(":").map(Number);
+    const baseMinutes = hh * 60 + mm;
+    const digest = createHash("sha256")
+      .update(
+        `${this.salt}:${day}:${baseTime}:${randomWindowMinutes}:${backend ?? ""}`,
+      )
+      .digest();
+    const offset = digest.readUInt32BE(0) % (randomWindowMinutes + 1);
+    const total = Math.min(23 * 60 + 59, baseMinutes + offset);
+    const outH = String(Math.floor(total / 60)).padStart(2, "0");
+    const outM = String(total % 60).padStart(2, "0");
+    return `${outH}:${outM}`;
+  }
+  private earliestScheduledTime(
+    day: string,
+    baseTime: string,
+    randomWindowMinutes: number,
+    enabledIds: string[],
+  ): string {
+    if (!randomWindowMinutes || randomWindowMinutes <= 0) return baseTime;
+    const targets = enabledIds.length
+      ? enabledIds.map((id) =>
+          this.scheduledTimeForDay(day, baseTime, randomWindowMinutes, id),
+        )
+      : [this.scheduledTimeForDay(day, baseTime, randomWindowMinutes)];
+    return targets.sort()[0];
+  }
+  private nextRun(
+    time: string,
+    randomWindowMinutes = 0,
+    enabledIds: string[] = [],
+  ) {
     const day = checkinDay(this.now());
-    let next = Date.parse(day + "T" + time + ":00+08:00");
-    if (next <= this.now()) next += 86400000;
-    return new Date(next).toISOString();
+    const todayTime = this.earliestScheduledTime(
+      day,
+      time,
+      randomWindowMinutes,
+      enabledIds,
+    );
+    const todayAt = Date.parse(day + "T" + todayTime + ":00+08:00");
+    if (todayAt > this.now()) return new Date(todayAt).toISOString();
+    const tomorrowDay = checkinDay(this.now() + 86400000);
+    const tomorrowTime = this.earliestScheduledTime(
+      tomorrowDay,
+      time,
+      randomWindowMinutes,
+      enabledIds,
+    );
+    return new Date(
+      Date.parse(tomorrowDay + "T" + tomorrowTime + ":00+08:00"),
+    ).toISOString();
   }
   async tick() {
     if (this.stopped) return;
     const settings = this.settings();
+    const day = checkinDay(this.now());
     const local = new Date(this.now() + 8 * 3600000)
       .toISOString()
       .slice(11, 16);
-    if (local < settings.time) return;
+    const randomWindow = settings.randomWindowMinutes ?? 0;
     await Promise.all(
       Object.keys(checkinPlatforms)
         .filter((id) => settings.enabled[id])
         .map(async (id) => {
+          const targetTime = this.scheduledTimeForDay(
+            day,
+            settings.time,
+            randomWindow,
+            id,
+          );
+          if (local < targetTime) return;
           if (
             this.pending.has(id) ||
             (this.lastAuto.has(id) &&

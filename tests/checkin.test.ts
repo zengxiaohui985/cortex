@@ -658,3 +658,70 @@ test("admin record pagination validates input and never refreshes platform statu
     f.db.close();
   }
 });
+
+test("randomWindowMinutes produces stable per-day randomized schedules and delays tick until target time", async () => {
+  const f = fixture();
+  try {
+    const s = f.service.settings();
+    assert.equal(s.randomWindowMinutes, 0);
+    // Invalid random window rejected
+    assert.throws(() =>
+      f.service.updateSettings({ ...s, randomWindowMinutes: -1 }),
+    );
+    assert.throws(() =>
+      f.service.updateSettings({ ...s, randomWindowMinutes: 999 }),
+    );
+
+    const updated = f.service.updateSettings({
+      ...s,
+      time: "09:00",
+      randomWindowMinutes: 120,
+      enabled: { ...s.enabled, "minimax-client": true },
+    });
+    assert.equal(updated.randomWindowMinutes, 120);
+
+    const tDay1 = f.service.scheduledTimeForDay(
+      "2026-12-05",
+      "09:00",
+      120,
+      "minimax-client",
+    );
+    const tDay1Again = f.service.scheduledTimeForDay(
+      "2026-12-05",
+      "09:00",
+      120,
+      "minimax-client",
+    );
+    assert.equal(tDay1, tDay1Again);
+    assert.ok(tDay1 >= "09:00" && tDay1 <= "11:00", `unexpected ${tDay1}`);
+
+    // Across 14 consecutive days, randomized times should not all be identical
+    const distinct = new Set(
+      Array.from({ length: 14 }, (_, i) =>
+        f.service.scheduledTimeForDay(
+          `2026-12-${String(i + 1).padStart(2, "0")}`,
+          "09:00",
+          120,
+          "minimax-client",
+        ),
+      ),
+    );
+    assert.ok(distinct.size > 1);
+
+    // Tick 1 minute before randomized target does not claim; tick at target claims
+    const targetMs = Date.parse(`2026-12-05T${tDay1}:00+08:00`);
+    f.setNow(targetMs - 60000);
+    await f.service.tick();
+    assert.equal(f.claims, 0);
+
+    const rBefore = await f.service.report();
+    assert.equal(rBefore.todayScheduledTime, tDay1);
+
+    f.setNow(targetMs);
+    await f.service.tick();
+    assert.equal(f.claims, 1);
+  } finally {
+    f.service.stop();
+    f.db.close();
+  }
+});

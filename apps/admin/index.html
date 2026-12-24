@@ -493,8 +493,17 @@
                   value="10:00"
                   required
               /></label>
+              <label for="checkinRandomWindow"
+                >随机延迟<select id="checkinRandomWindow">
+                  <option value="0">关闭（固定时间）</option>
+                  <option value="30">+30 分钟内随机</option>
+                  <option value="60">+60 分钟内随机</option>
+                  <option value="120">+120 分钟内随机</option>
+                  <option value="180">+180 分钟内随机</option>
+                </select></label
+              >
               <button type="submit" id="checkinSave" class="small">
-                保存时间
+                保存设置
               </button>
             </div>
             <p class="muted checkin-settings-note">北京时间 · 开关即时生效</p>
@@ -1844,13 +1853,18 @@
         if (status === "failed") return "danger";
         return "";
       }
-      async function saveCheckinSettings(nextEnabled, nextTime, toastText) {
+      async function saveCheckinSettings(nextEnabled, nextTime, toastText, nextRandomWindow) {
         if (!checkinReport) return;
+        const winVal =
+          nextRandomWindow !== undefined
+            ? Number(nextRandomWindow)
+            : Number($("checkinRandomWindow")?.value ?? checkinReport.settings.randomWindowMinutes ?? 0);
         await api("checkins/settings", {
           method: "PUT",
           body: JSON.stringify({
             revision: checkinReport.settings.revision,
             time: nextTime ?? $("checkinTime").value,
+            randomWindowMinutes: Number.isFinite(winVal) ? winVal : 0,
             enabled: nextEnabled,
           }),
         });
@@ -1873,8 +1887,13 @@
         const data = checkinReport,
           cards = $("checkinCards");
         const editedTime = $("checkinTime").value;
+        const editedWindow = $("checkinRandomWindow") ? $("checkinRandomWindow").value : "0";
         cards.replaceChildren();
         $("checkinTime").value = checkinDirty ? editedTime : data.settings.time;
+        if ($("checkinRandomWindow")) {
+          const rw = String(data.settings.randomWindowMinutes ?? 0);
+          $("checkinRandomWindow").value = checkinDirty ? editedWindow : rw;
+        }
         const visiblePlatforms = (data.platforms || []).filter((p) =>
           isClientDiscovered(p.backend),
         );
@@ -1895,8 +1914,13 @@
               ? "今日已全部签到"
               : "暂无可签到项";
         }
+        const rwMins = Number(data.settings.randomWindowMinutes ?? 0);
+        const scheduleLabel =
+          rwMins > 0
+            ? `每天 ${data.settings.time} 后 ${rwMins} 分钟内随机${data.todayScheduledTime ? `（今日约 ${data.todayScheduledTime} 起，多平台错峰）` : ""}`
+            : `每天 ${data.settings.time}（北京时间）自动检查`;
         $("checkinSummary").textContent =
-          `今日已签到 ${completed} / ${visiblePlatforms.length} 个平台 · 每天 ${data.settings.time}（北京时间）自动检查`;
+          `今日已签到 ${completed} / ${visiblePlatforms.length} 个平台 · ${scheduleLabel}`;
         if (!visiblePlatforms.length) {
           cards.classList.remove("is-paged");
           if ($("checkinCarouselHead")) $("checkinCarouselHead").hidden = true;
@@ -2060,6 +2084,7 @@
               enabled,
               data.settings.time,
               `已${nextVal ? "开启" : "关闭"} ${p.name} 自动签到。`,
+              data.settings.randomWindowMinutes ?? 0,
             )
               .catch((err) => {
                 toggle.checked = !nextVal;
@@ -7883,10 +7908,16 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
           await saveCheckinSettings(
             enabled,
             $("checkinTime").value,
-            "每日自动签到时间已保存。",
+            "每日自动签到时间设置已保存。",
+            Number($("checkinRandomWindow")?.value ?? 0),
           );
         });
       };
+      if ($("checkinRandomWindow")) {
+        $("checkinRandomWindow").onchange = () => {
+          checkinDirty = true;
+        };
+      }
       window.addEventListener("hashchange", setView);
       document.addEventListener("visibilitychange", () => {
         if (document.hidden || !snapshot) return;

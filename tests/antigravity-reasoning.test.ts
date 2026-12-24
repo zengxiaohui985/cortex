@@ -166,3 +166,59 @@ test("Cancelling an in-flight Antigravity ACP turn aborts the prompt and closes 
   assert.equal(closed, true);
   assert.equal(aborted, true);
 });
+
+test("Antigravity ACP forwards reasoning chunks and final reasoning unless disabled", async () => {
+  const reasoningChunks: string[] = [];
+  const adapter = new AntigravityAdapter(
+    {
+      models: async () => models,
+      openSession: async () =>
+        ({
+          sessionId: "owned",
+          availableModels: models,
+          pid: 1,
+          isAlive: true,
+          async prompt(_blocks: any[], opts: any) {
+            opts?.hooks?.onReasoning?.("Step 1. ");
+            opts?.hooks?.onReasoning?.("Step 2.");
+            opts?.hooks?.onDelta?.("Final answer");
+            return {
+              content: "Final answer",
+              reasoning: "Step 1. Step 2.",
+              stopReason: "end_turn",
+              usage: null,
+            };
+          },
+          async close() {},
+        }) as any,
+    },
+    { reuseSessions: false },
+  );
+
+  assert.equal(adapter.supportsReasoningSummary, true);
+  const out = await adapter.complete(
+    "fixture",
+    [{ role: "user", content: "fixture" }],
+    undefined,
+    {
+      reasoningSummary: "auto",
+      onReasoning: (s: string) => reasoningChunks.push(s),
+    },
+  );
+  assert.equal(out.content, "Final answer");
+  assert.equal(out.reasoning, "Step 1. Step 2.");
+  assert.equal(reasoningChunks.join(""), "Step 1. Step 2.");
+
+  const suppressedChunks: string[] = [];
+  const suppressed = await adapter.complete(
+    "fixture",
+    [{ role: "user", content: "fixture" }],
+    undefined,
+    {
+      reasoningSummary: "none",
+      onReasoning: (s: string) => suppressedChunks.push(s),
+    },
+  );
+  assert.equal(suppressed.reasoning, "");
+  assert.equal(suppressedChunks.length, 0);
+});

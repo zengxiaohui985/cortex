@@ -1139,7 +1139,11 @@ export async function handleChatCompletions(
                         error.reason === "text_frame_invalid" ||
                         error.reason === "unframed_tool_call"
                           ? "Your previous output did not use the exact required envelope (or mixed in <tool_call>, </arg_value>, or Markdown fences). Return ONLY the exact <gateway_result_...>JSON</gateway_result_...> envelope with valid JSON and no extra XML tags or prose outside it."
-                          : "Return ONLY the exact required envelope with valid JSON structure.")
+                          : error.reason === "invalid_structure"
+                            ? error.diagnostics.tool_structure_error === 4
+                              ? "Your previous response exceeded the maximum parallel tool calls limit (64). Split into fewer tool calls inside {\"text\":\"\",\"calls\":[...]}."
+                              : "Your previous JSON object had an invalid top-level structure. Return ONLY <gateway_result_...>{\"text\":\"\",\"calls\":[{\"name\":\"...\",\"arguments\":{}}]}</gateway_result_...> with ONLY the keys \"text\" (string) and \"calls\" (array)."
+                            : "Return ONLY the exact required envelope with valid JSON structure.")
                       : "";
                   if (formatFailure) {
                     requestShape.format_repair_started_ms = elapsedMs;

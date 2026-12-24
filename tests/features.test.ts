@@ -1013,7 +1013,7 @@ import {
 } from "../packages/backend-adapters/antigravity.ts";
 test("Antigravity ACP enforces request-local denial of native tools", async () => {
   assert.equal(new AntigravityAdapter().supportsImages, true);
-  assert.equal(new AntigravityAdapter().supportsReasoningSummary, false);
+  assert.equal(new AntigravityAdapter().supportsReasoningSummary, true);
   for (const action of [
     "command",
     "read_file",

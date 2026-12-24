@@ -370,3 +370,137 @@ test("generic tool-name-aware XML/pseudo-tag detector catches novel model format
     toolCalls: [],
   });
 });
+
+test("nonce-authenticated tool envelope normalizes valid equivalent JSON structures and diagnoses real structure errors", () => {
+  const protocol = toolProtocol(compileTools([tool]), "auto", true)!;
+
+  // 1. text: null
+  const rNullText = protocol.parse(
+    envelope(
+      protocol.instruction,
+      JSON.stringify({
+        text: null,
+        calls: [{ name: "save", arguments: { content: "a" } }],
+      }),
+    ),
+  );
+  assert.equal(rNullText.content, "");
+  assert.equal(rNullText.toolCalls.length, 1);
+
+  // 2. Plain text reply omitting calls in auto mode
+  const rTextOnly = protocol.parse(
+    envelope(protocol.instruction, JSON.stringify({ text: "done" })),
+  );
+  assert.equal(rTextOnly.content, "done");
+  assert.equal(rTextOnly.toolCalls.length, 0);
+
+  // 3. OpenAI tool_calls style with stringified arguments
+  const rToolCalls = protocol.parse(
+    envelope(
+      protocol.instruction,
+      JSON.stringify({
+        text: "",
+        tool_calls: [
+          {
+            id: "call_abc",
+            type: "function",
+            function: {
+              name: "save",
+              arguments: JSON.stringify({ content: "from_tool_calls" }),
+            },
+          },
+        ],
+      }),
+    ),
+  );
+  assert.equal(rToolCalls.toolCalls.length, 1);
+  assert.equal(
+    JSON.parse(rToolCalls.toolCalls[0].function.arguments).content,
+    "from_tool_calls",
+  );
+
+  // 4. Single call object at top level
+  const rSingle = protocol.parse(
+    envelope(
+      protocol.instruction,
+      JSON.stringify({ name: "save", arguments: { content: "single" } }),
+    ),
+  );
+  assert.equal(rSingle.toolCalls.length, 1);
+  assert.equal(
+    JSON.parse(rSingle.toolCalls[0].function.arguments).content,
+    "single",
+  );
+
+  // 5. Top-level array of calls
+  const rArray = protocol.parse(
+    envelope(
+      protocol.instruction,
+      JSON.stringify([{ name: "save", arguments: { content: "arr" } }]),
+    ),
+  );
+  assert.equal(rArray.toolCalls.length, 1);
+
+  // 6. Ignorable reasoning/thought metadata key alongside valid text + calls
+  const rWithThought = protocol.parse(
+    envelope(
+      protocol.instruction,
+      JSON.stringify({
+        thought: "need to save file",
+        text: "",
+        calls: [{ name: "save", arguments: { content: "ok" } }],
+      }),
+    ),
+  );
+  assert.equal(rWithThought.toolCalls.length, 1);
+
+  // 7. More than 16 parallel calls (e.g. 20) now succeed up to 64
+  const twentyCalls = Array.from({ length: 20 }, (_, i) => ({
+    name: "save",
+    arguments: { content: `item-${i}` },
+  }));
+  const rMany = protocol.parse(
+    envelope(
+      protocol.instruction,
+      JSON.stringify({ text: "", calls: twentyCalls }),
+    ),
+  );
+  assert.equal(rMany.toolCalls.length, 20);
+
+  // 8. Unknown non-meta top-level key still fails with numeric diagnostic code 5
+  assert.throws(
+    () =>
+      protocol.parse(
+        envelope(
+          protocol.instruction,
+          JSON.stringify({ text: "", calls: [], unexpected: 123 }),
+        ),
+      ),
+    (e: any) =>
+      e instanceof BackendError &&
+      e.code === "invalid_tool_response" &&
+      e.reason === "invalid_structure" &&
+      e.diagnostics.tool_structure_error === 5,
+  );
+
+  // 9. Exceeding 64 calls fails with numeric diagnostic code 4 and calls count
+  const tooManyCalls = Array.from({ length: 65 }, (_, i) => ({
+    name: "save",
+    arguments: { content: `item-${i}` },
+  }));
+  assert.throws(
+    () =>
+      protocol.parse(
+        envelope(
+          protocol.instruction,
+          JSON.stringify({ text: "", calls: tooManyCalls }),
+        ),
+      ),
+    (e: any) =>
+      e instanceof BackendError &&
+      e.code === "invalid_tool_response" &&
+      e.reason === "invalid_structure" &&
+      e.diagnostics.tool_structure_error === 4 &&
+      e.diagnostics.tool_calls_count === 65,
+  );
+});

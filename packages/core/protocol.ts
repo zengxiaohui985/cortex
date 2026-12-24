@@ -910,28 +910,93 @@ export function toolProtocol(
               : "frame_mismatch",
         );
       }
-      const obj = parseToolJson(payloadStr!);
-      if (
-        obj &&
-        obj.text === undefined &&
-        Array.isArray(obj.calls) &&
-        obj.calls.length
-      )
-        obj.text = "";
-      if (obj && typeof obj.text === "string" && !obj.text.trim() && leadingText)
-        obj.text = leadingText;
-      if (
-        !obj ||
-        typeof obj.text !== "string" ||
-        !Array.isArray(obj.calls) ||
-        obj.calls.length > 16 ||
-        Object.keys(obj).some((k) => !["text", "calls"].includes(k))
-      )
-        fail(
+      const rawParsed = parseToolJson(payloadStr!);
+      const MAX_PROTOCOL_CALLS = 64;
+      const IGNORABLE_META_KEYS = new Set([
+        "thought",
+        "thinking",
+        "reasoning",
+        "reasoning_content",
+        "commentary",
+        "analysis",
+        "plan",
+      ]);
+      const failStructure = (
+        structureCode: number,
+        callsCount?: number,
+      ): never => {
+        const diagnostics: Record<string, number> = {
+          tool_structure_error: structureCode,
+        };
+        if (typeof callsCount === "number" && Number.isSafeInteger(callsCount) && callsCount >= 0) {
+          diagnostics.tool_calls_count = callsCount;
+        }
+        throw new BackendError(
           "invalid_tool_response",
           "Invalid tool protocol structure",
           "invalid_structure",
+          { diagnostics },
         );
+      };
+
+      // Normalize valid equivalent structures inside the nonce-authenticated envelope
+      // without weakening tool name or JSON Schema validation.
+      let obj: Record<string, any>;
+      if (Array.isArray(rawParsed)) {
+        obj = { text: "", calls: rawParsed };
+      } else if (rawParsed && typeof rawParsed === "object") {
+        obj = { ...rawParsed };
+      } else {
+        failStructure(1);
+        throw new Error("unreachable");
+      }
+
+      if (obj.calls === undefined && Array.isArray(obj.tool_calls)) {
+        obj.calls = obj.tool_calls;
+        delete obj.tool_calls;
+      } else if (
+        obj.calls === undefined &&
+        typeof obj.name === "string" &&
+        obj.arguments !== undefined
+      ) {
+        obj.calls = [{ name: obj.name, arguments: obj.arguments }];
+        delete obj.name;
+        delete obj.arguments;
+      } else if (
+        (obj.calls === undefined || obj.calls === null) &&
+        typeof obj.text === "string" &&
+        choice === "auto"
+      ) {
+        obj.calls = [];
+      }
+
+      if (
+        (obj.text === undefined || obj.text === null) &&
+        ((Array.isArray(obj.calls) && obj.calls.length > 0) || leadingText)
+      ) {
+        obj.text = "";
+      }
+      if (typeof obj.text === "string" && !obj.text.trim() && leadingText) {
+        obj.text = leadingText;
+      }
+
+      for (const k of Object.keys(obj)) {
+        if (
+          k !== "text" &&
+          k !== "calls" &&
+          IGNORABLE_META_KEYS.has(k) &&
+          (typeof obj[k] === "string" || obj[k] === null)
+        ) {
+          delete obj[k];
+        }
+      }
+
+      if (typeof obj.text !== "string") failStructure(2);
+      if (!Array.isArray(obj.calls)) failStructure(3);
+      if (obj.calls.length > MAX_PROTOCOL_CALLS)
+        failStructure(4, obj.calls.length);
+      if (Object.keys(obj).some((k) => !["text", "calls"].includes(k)))
+        failStructure(5, obj.calls.length);
       if (!parallel && obj.calls.length > 1)
         fail(
           "invalid_tool_response",
@@ -944,22 +1009,53 @@ export function toolProtocol(
           "A tool call was required",
           "call_required",
         );
-      const calls = obj.calls.map((c: any) => {
-        const tool = tools.get(c?.name);
+      const calls = obj.calls.map((rawCall: any) => {
+        let name: unknown = rawCall?.name;
+        let args: unknown = rawCall?.arguments;
+        let allowedCallKeys = new Set(["name", "arguments", "id", "index", "type"]);
         if (
+          rawCall &&
+          typeof rawCall === "object" &&
+          !Array.isArray(rawCall) &&
+          rawCall.function &&
+          typeof rawCall.function === "object" &&
+          !Array.isArray(rawCall.function) &&
+          name === undefined
+        ) {
+          name = rawCall.function.name;
+          args = rawCall.function.arguments;
+          allowedCallKeys = new Set(["id", "index", "type", "function"]);
+        }
+        if (typeof args === "string") {
+          try {
+            args = JSON.parse(args);
+          } catch {
+            fail(
+              "invalid_tool_response",
+              "Unknown tool name or arguments failed JSON Schema validation",
+              "invalid_arguments",
+            );
+          }
+        }
+        if (args === undefined) args = {};
+        const tool = typeof name === "string" ? tools.get(name) : undefined;
+        if (
+          !rawCall ||
+          typeof rawCall !== "object" ||
+          Array.isArray(rawCall) ||
           !tool ||
-          !c.arguments ||
-          typeof c.arguments !== "object" ||
-          Array.isArray(c.arguments) ||
-          Object.keys(c).some((k) => !["name", "arguments"].includes(k)) ||
-          !tool.validate(c.arguments)
+          !args ||
+          typeof args !== "object" ||
+          Array.isArray(args) ||
+          Object.keys(rawCall).some((k) => !allowedCallKeys.has(k)) ||
+          !tool.validate(args)
         )
           fail(
             "invalid_tool_response",
             "Unknown tool name or arguments failed JSON Schema validation",
             !tool ? "unknown_tool" : "invalid_arguments",
           );
-        if (typeof choice === "object" && c.name !== choice.function.name)
+        if (typeof choice === "object" && name !== choice.function.name)
           fail(
             "invalid_tool_response",
             "Model selected a different tool",
@@ -968,7 +1064,7 @@ export function toolProtocol(
         return {
           id: "call_" + randomUUID().replaceAll("-", ""),
           type: "function",
-          function: { name: c.name, arguments: stable(c.arguments) },
+          function: { name: name as string, arguments: stable(args) },
         };
       });
       return { content: obj.text, toolCalls: calls };

@@ -9,6 +9,8 @@ export const toolJsonDiagnosticKeys = [
   "tool_json_error_offset",
   "tool_json_error_line",
   "tool_json_error_column",
+  "tool_structure_error",
+  "tool_calls_count",
 ] as const;
 export function parseToolJson(payload: string): any {
   try {

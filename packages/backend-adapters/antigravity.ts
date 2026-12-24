@@ -146,7 +146,7 @@ function parseMaxProcesses(): number {
 
 export class AntigravityAdapter {
   readonly id = "antigravity-client";
-  readonly supportsReasoningSummary = false;
+  readonly supportsReasoningSummary = true;
   readonly supportsImages = true;
   private io: {
     models: (refresh?: boolean) => Promise<AgyModelEntry[]>;
@@ -528,7 +528,9 @@ export class AntigravityAdapter {
           },
           onReasoning: (chunk) => {
             deadline.progress("summary", chunk.length);
-            options.onReasoning?.(chunk);
+            if (options.reasoningSummary !== "none") {
+              options.onReasoning?.(chunk);
+            }
           },
           onUsage: (usage) => {
             options.onUsage?.(usage);
@@ -548,7 +550,8 @@ export class AntigravityAdapter {
       succeededCleanly = true;
       return {
         content: result.content,
-        reasoning: "",
+        reasoning:
+          options.reasoningSummary === "none" ? "" : result.reasoning,
         usage: result.usage,
         pid: session.pid,
       };

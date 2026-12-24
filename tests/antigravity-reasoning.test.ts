@@ -222,3 +222,60 @@ test("Antigravity ACP forwards reasoning chunks and final reasoning unless disab
   assert.equal(suppressed.reasoning, "");
   assert.equal(suppressedChunks.length, 0);
 });
+
+test("Antigravity ACP splits oversized prompts into bounded prefill turns without leaking prefill OKs", async () => {
+  const seenPrompts: string[] = [];
+  const emittedDeltas: string[] = [];
+  const adapter = new AntigravityAdapter(
+    {
+      models: async () => models,
+      openSession: async () =>
+        ({
+          sessionId: "owned-big",
+          availableModels: models,
+          pid: 1,
+          isAlive: true,
+          async prompt(blocks: any[], opts: any) {
+            const text = blocks[0]?.text ?? "";
+            seenPrompts.push(text);
+            if (seenPrompts.length < 3) {
+              opts?.hooks?.onDelta?.("OK");
+              return { content: "OK", reasoning: "", stopReason: "end_turn", usage: null };
+            }
+            opts?.hooks?.onDelta?.("FINAL_ANSWER");
+            return {
+              content: "FINAL_ANSWER",
+              reasoning: "THINKING",
+              stopReason: "end_turn",
+              usage: null,
+            };
+          },
+          async close() {},
+        }) as any,
+    },
+    { reuseSessions: false },
+  );
+
+  const bigLine = "X".repeat(1000) + "\n";
+  const out = await adapter.complete(
+    "fixture",
+    [
+      { role: "user", content: "HEAD_MARKER\n" + bigLine.repeat(160) },
+      { role: "assistant", content: "ACK" },
+      { role: "user", content: bigLine.repeat(160) + "TAIL_MARKER" },
+    ],
+    undefined,
+    {
+      reasoningSummary: "auto",
+      onDelta: (s: string) => emittedDeltas.push(s),
+    },
+  );
+  assert.equal(seenPrompts.length, 3);
+  for (const p of seenPrompts) {
+    assert.ok(Buffer.byteLength(p) <= 155_000, `chunk exceeded safe limit: ${Buffer.byteLength(p)}`);
+  }
+  assert.ok(seenPrompts[0].includes("HEAD_MARKER"));
+  assert.ok(seenPrompts[2].includes("TAIL_MARKER"));
+  assert.equal(out.content, "FINAL_ANSWER");
+  assert.equal(emittedDeltas.join(""), "FINAL_ANSWER");
+});

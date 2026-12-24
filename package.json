@@ -1,7 +1,7 @@
 {
   "name": "cortex",
   "private": true,
-  "version": "0.5.50",
+  "version": "0.5.51",
   "type": "module",
   "engines": {
     "node": ">=22.18"

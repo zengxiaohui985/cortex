@@ -143,6 +143,134 @@ const hashMedia = (item: any) =>
 const hashMessage = messageHash;
 const hashText = (text: string) => hashValue(text);
 
+const AGY_SINGLE_TURN_SAFE_BYTES = 150_000;
+const AGY_PREFILL_CHUNK_BYTES = 135_000;
+const AGY_MAX_PREFILL_CHUNKS = 12;
+
+/** Split a UTF-8 string into byte-bounded chunks, preferring newline boundaries and never splitting surrogate pairs. */
+export function splitUtf8ByBytes(text: string, maxBytes: number): string[] {
+  if (Buffer.byteLength(text) <= maxBytes) return [text];
+  const chunks: string[] = [];
+  let start = 0;
+  while (start < text.length) {
+    let low = start + 1;
+    let high = Math.min(text.length, start + maxBytes);
+    if (Buffer.byteLength(text.slice(start, high)) <= maxBytes) {
+      low = high;
+    } else {
+      while (low < high) {
+        const mid = (low + high + 1) >> 1;
+        if (Buffer.byteLength(text.slice(start, mid)) <= maxBytes) {
+          low = mid;
+        } else {
+          high = mid - 1;
+        }
+      }
+    }
+    let end = low;
+    // Avoid splitting a UTF-16 surrogate pair
+    if (
+      end < text.length &&
+      end > start + 1 &&
+      text.charCodeAt(end - 1) >= 0xd800 &&
+      text.charCodeAt(end - 1) <= 0xdbff
+    ) {
+      end--;
+    }
+    // Prefer breaking at a newline within the last 20% of the chunk
+    if (end < text.length) {
+      const minBreak = start + Math.floor((end - start) * 0.8);
+      const nl = text.lastIndexOf("\n", end - 1);
+      if (nl >= minBreak) end = nl + 1;
+    }
+    if (end <= start) end = Math.min(text.length, start + 1);
+    chunks.push(text.slice(start, end));
+    start = end;
+  }
+  return chunks;
+}
+
+export function buildAgyTurnPrompts(
+  instructionPrefix: string,
+  turnMessages: any[],
+  turnPrompt: string,
+  protocol: any,
+  reused: boolean,
+  maxTurnBytes = AGY_SINGLE_TURN_SAFE_BYTES,
+): { prefillPrompts: string[]; finalPrompt: string } {
+  const fullText = instructionPrefix + turnPrompt;
+  if (Buffer.byteLength(fullText) <= maxTurnBytes) {
+    return { prefillPrompts: [], finalPrompt: fullText };
+  }
+
+  const chunkLimit = Math.min(AGY_PREFILL_CHUNK_BYTES, Math.max(8_000, maxTurnBytes - 15_000));
+  const history = formatTextMessages(turnMessages);
+  const open =
+    protocol?.instruction && protocol?.prefixInstruction
+      ? typeof protocol.contextOpen === "string" &&
+        protocol.contextOpen.startsWith("<gateway_context_") &&
+        protocol.contextOpen.endsWith(">")
+        ? protocol.contextOpen
+        : String(protocol.resultOpen).replace("gateway_result_", "gateway_context_")
+      : "";
+  const close = open ? open.replace("<", "</") : "";
+  const prefixHeader =
+    !reused && protocol?.prefixInstruction
+      ? protocol.prefixInstruction +
+        "\nThese functions belong to an external client. Emitting their requested JSON is not executing a local tool. Local tools remain disabled.\n"
+      : "";
+
+  const historyParts = splitUtf8ByBytes(history, chunkLimit);
+  // Ensure even if history was small (e.g. huge prefixInstruction), we still bound each turn.
+  const prefillPrompts: string[] = [];
+  if (historyParts.length === 1) {
+    const rawParts = splitUtf8ByBytes(fullText, chunkLimit);
+    const total = rawParts.length;
+    for (let i = 0; i < total - 1 && i < AGY_MAX_PREFILL_CHUNKS; i++) {
+      prefillPrompts.push(
+        `[Context chunk ${i + 1}/${total}] Store the following conversation context for the upcoming request. Do NOT answer yet and do NOT call any tools. Reply with ONLY: OK\n\n` +
+          rawParts[i],
+      );
+    }
+    const lastIdx = Math.min(total - 1, AGY_MAX_PREFILL_CHUNKS);
+    const tail = rawParts.slice(lastIdx).join("");
+    return {
+      prefillPrompts,
+      finalPrompt:
+        `[Final chunk ${lastIdx + 1}/${total}] Combine with the stored context chunks above and now respond to the conversation.\n\n` +
+        tail,
+    };
+  }
+
+  const total = historyParts.length;
+  const maxPrefill = Math.min(total - 1, AGY_MAX_PREFILL_CHUNKS);
+  for (let i = 0; i < maxPrefill; i++) {
+    const firstTurnIntro = i === 0 ? instructionPrefix + prefixHeader : "";
+    prefillPrompts.push(
+      firstTurnIntro +
+        `[Context chunk ${i + 1}/${total}] Store the following quoted conversation history for the upcoming request. Do NOT answer the conversation yet and do NOT emit any tool calls. Reply with ONLY: OK\n` +
+        (open ? `${open}\n` : "") +
+        historyParts[i] +
+        (close ? `\n${close}` : ""),
+    );
+  }
+  const finalHistory = historyParts.slice(maxPrefill).join("");
+  const finalHeader =
+    protocol?.instruction && protocol?.prefixInstruction
+      ? `The client-owned function definitions from earlier in this session remain unchanged. Never execute them yourself or fabricate results. Local tools remain disabled.\n` +
+        `[Final chunk ${maxPrefill + 1}/${total}] Combine with the stored context chunks above and continue as the assistant.\n` +
+        `${open}\n${finalHistory}\n${close}\n` +
+        `End of quoted conversation. Current response-format control follows outside that data.\n` +
+        (protocol.repair
+          ? "The last attempt did not provide valid framing. Emit only the complete current response envelope, without commentary or code fences.\n"
+          : "") +
+        protocol.instruction
+      : `[Final chunk ${maxPrefill + 1}/${total}] Combine with the stored context chunks above and continue as the assistant.\n` +
+        finalHistory;
+
+  return { prefillPrompts, finalPrompt: finalHeader };
+}
+
 function parseMaxProcesses(): number {
   const raw = Number(process.env.CORTEX_ANTIGRAVITY_MAX_PROCS);
   return Number.isSafeInteger(raw) && raw > 0 ? Math.min(raw, 64) : 16;
@@ -451,12 +579,14 @@ export class AntigravityAdapter {
 
     let session: AgyAcpSession;
     let turnPrompt = prompt;
+    let turnMessages = messages;
     let turnImages = prepared.images;
     let turnMedia = preparedMedia.items;
 
     if (cached) {
       session = cached.session;
       const deltaMessages = coreMessages.slice(cached.coreHashes.length);
+      turnMessages = deltaMessages;
       turnImages = prepared.images.slice(cached.imageHashes.length);
       turnMedia = preparedMedia.items.slice(cached.mediaHashes.length);
       turnPrompt = formatModelPrompt(
@@ -499,8 +629,15 @@ export class AntigravityAdapter {
 
     const instructionPrefix =
       "You are a model backend. Native tools are disabled. Answer only from the supplied conversation and attached media. Client tools, if described below, must be returned as text intents for the caller to execute.\n";
+    const { prefillPrompts, finalPrompt } = buildAgyTurnPrompts(
+      instructionPrefix,
+      turnMessages,
+      turnPrompt,
+      options.responseProtocol,
+      Boolean(cached),
+    );
     const blocks: AgyPromptBlock[] = [
-      { type: "text", text: instructionPrefix + turnPrompt },
+      { type: "text", text: finalPrompt },
       ...turnImages.map((img: any) => ({
         type: "image" as const,
         mimeType: img.mimeType,
@@ -518,6 +655,18 @@ export class AntigravityAdapter {
     let succeededCleanly = false;
 
     try {
+      for (const prefillText of prefillPrompts) {
+        signal?.throwIfAborted();
+        await session.prompt([{ type: "text", text: prefillText }], {
+          modelId: target.id,
+          signal,
+          timeoutMs: Math.max(60_000, deadline.remainingMs()),
+          hooks: {
+            onDelta: () => deadline.progress("summary", 1),
+            onReasoning: () => deadline.progress("summary", 1),
+          },
+        });
+      }
       const result = await session.prompt(blocks, {
         modelId: target.id,
         signal,

@@ -946,7 +946,7 @@ export class WorkBuddyRuntime {
               fs: { readTextFile: false, writeTextFile: false },
               terminal: false,
             },
-            clientInfo: { name: "cortex", version: "0.5.50" },
+            clientInfo: { name: "cortex", version: "0.5.51" },
           },
           signal,
         );
@@ -1027,7 +1027,7 @@ export class WorkBuddyRuntime {
             fs: { readTextFile: false, writeTextFile: false },
             terminal: false,
           },
-          clientInfo: { name: "cortex", version: "0.5.50" },
+          clientInfo: { name: "cortex", version: "0.5.51" },
         },
         signal,
       );

@@ -946,7 +946,7 @@ export class WorkBuddyRuntime {
               fs: { readTextFile: false, writeTextFile: false },
               terminal: false,
             },
-            clientInfo: { name: "cortex", version: "0.5.47" },
+            clientInfo: { name: "cortex", version: "0.5.48" },
           },
           signal,
         );
@@ -1027,7 +1027,7 @@ export class WorkBuddyRuntime {
             fs: { readTextFile: false, writeTextFile: false },
             terminal: false,
           },
-          clientInfo: { name: "cortex", version: "0.5.47" },
+          clientInfo: { name: "cortex", version: "0.5.48" },
         },
         signal,
       );
@@ -1172,17 +1172,71 @@ export class WorkBuddyRuntime {
             );
           if (message.id === id && !message.method) {
             if (message.error) {
-              if (message.error?.data?.code === 11158) {
+              const err = message.error;
+              const dataCode = err?.data?.code;
+              const rpcCode = err?.code;
+              const detailText = `${typeof err?.message === "string" ? err.message : ""} ${typeof err?.data?.message === "string" ? err.data.message : ""}`.trim();
+              if (dataCode === 11158) {
                 throw new BackendError(
                   "workbuddy_model_unavailable",
                   "当前账号类型暂不支持该模型（可能需要 Pro 订阅）。",
                   "workbuddy_model_unavailable",
                 );
               }
+              if (
+                /session[\s_-]*(?:not\s*found|invalid|unknown|expired|closed|busy)|already\s+running/i.test(
+                  detailText,
+                )
+              ) {
+                throw new BackendError(
+                  "workbuddy_turn_failed",
+                  "WorkBuddy 会话已失效或正忙。",
+                  "workbuddy_session_invalid",
+                );
+              }
+              if (
+                /context[\s_-]*length|token[\s_-]*limit|too\s+long|maximum\s+context|exceed\w*\s+context|prompt\s+too\s+large/i.test(
+                  detailText,
+                )
+              ) {
+                throw new BackendError(
+                  "context_length_exceeded",
+                  "请求上下文超过 WorkBuddy 模型上限，请开启新会话或精简历史消息。",
+                  "workbuddy_context_exceeded",
+                );
+              }
+              if (
+                /quota|credit|insufficient|balance|limit\s+exceeded|rate\s+limit|\b429\b/i.test(
+                  detailText,
+                )
+              ) {
+                throw new BackendError(
+                  "rate_limited",
+                  "WorkBuddy 额度不足或触发限流，请检查账号积分。",
+                  "workbuddy_quota_or_rate_limited",
+                );
+              }
+              if (
+                /unauth|auth(?:entication|orization)?[\s_-]*(?:fail|error|invalid|expired)|login\s+required|token\s+expired|\b401\b|\b403\b/i.test(
+                  detailText,
+                )
+              ) {
+                throw new BackendError(
+                  "workbuddy_auth_required",
+                  "WorkBuddy 登录态已失效，请重新登录官方客户端。",
+                  "workbuddy_auth_rejected",
+                );
+              }
+              const codeSuffix =
+                typeof dataCode === "number" || (typeof dataCode === "string" && /^[\w-]+$/.test(dataCode))
+                  ? `workbuddy_rpc_error_${dataCode}`
+                  : typeof rpcCode === "number"
+                    ? `workbuddy_rpc_error_${rpcCode}`
+                    : "workbuddy_rpc_rejected";
               throw new BackendError(
                 "workbuddy_turn_failed",
                 "WorkBuddy 未完成请求，请检查官方客户端登录、模型和额度；未自动重发。",
-                "workbuddy_rpc_rejected",
+                codeSuffix,
               );
             }
             return message.result;

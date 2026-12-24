@@ -47,7 +47,9 @@ type CachedWorkBuddySession = {
   prefixHash: string;
   coreHashes: string[];
   imageHashes: string[];
+  lastUsedAt: number;
 };
+const WORKBUDDY_SESSION_TTL_MS = 10 * 60_000;
 const hashWorkBuddyMessage = messageHash;
 const hashWorkBuddyText = (text: string) => hashValue(text);
 const hashWorkBuddyImage = (image: any) =>
@@ -98,6 +100,7 @@ export class WorkBuddyAdapter {
     imageHashes: string[],
   ) {
     return (
+      Date.now() - entry.lastUsedAt <= WORKBUDDY_SESSION_TTL_MS &&
       entry.model === model &&
       entry.prefixHash === prefixHash &&
       entry.coreHashes.length > 0 &&
@@ -258,196 +261,227 @@ export class WorkBuddyAdapter {
             imageHashes,
           )
         : undefined;
-      if (matched) {
-        const selected = this.cachedCatalog?.find((m: any) => m.id === model);
-        if (
-          options.images?.length &&
-          selected &&
-          !selected.inputModalities.includes("image")
-        )
-          throw new BackendError(
-            "unsupported_image",
-            "当前 WorkBuddy 模型未声明图片输入。",
-          );
-        activeAcpSessionId = matched.acpSessionId;
-      } else {
-        const isIntl = this.region === "intl" || runtime.region === "intl";
-        let session: any;
-        try {
-          session = await runtime.request(
-            "session/new",
-            { cwd: runtime.cwd, mcpServers: [] },
+      const executeTurn = async (useMatched: CachedWorkBuddySession | undefined) => {
+        if (useMatched) {
+          const selected = this.cachedCatalog?.find((m: any) => m.id === model);
+          if (
+            options.images?.length &&
+            selected &&
+            !selected.inputModalities.includes("image")
+          )
+            throw new BackendError(
+              "unsupported_image",
+              "当前 WorkBuddy 模型未声明图片输入。",
+            );
+          activeAcpSessionId = useMatched.acpSessionId;
+        } else {
+          const isIntl = this.region === "intl" || runtime!.region === "intl";
+          let session: any;
+          try {
+            session = await runtime!.request(
+              "session/new",
+              { cwd: runtime!.cwd, mcpServers: [] },
+              linked,
+              undefined,
+              isIntl ? 8000 : undefined,
+            );
+          } catch (err) {
+            if (
+              !isIntl ||
+              linked.aborted ||
+              !(err instanceof BackendError) ||
+              err.reason !== "workbuddy_rpc_timeout"
+            ) {
+              throw err;
+            }
+            // Cold-start intl CLI may drop the first session/new while switching
+            // ProductEnvService to external; restarting once before any prompt
+            // hits the 30s auth-refresh cooldown without risking duplicate turns.
+            if (this.reuseSessions) {
+              await this.resetSharedRuntime(runtime);
+              runtime = await this.ensureSharedRuntime(linked);
+            } else {
+              await runtime!.stop().catch(() => {});
+              runtime = await this.open(linked);
+            }
+            session = await runtime.request(
+              "session/new",
+              { cwd: runtime.cwd, mcpServers: [] },
+              linked,
+            );
+          }
+          const catalog =
+            this.reuseSessions && this.cachedCatalog
+              ? this.cachedCatalog
+              : workBuddyCatalog(
+                  session,
+                  runtime!.endpoint.product
+                    ? JSON.parse(
+                        await readFile(runtime!.endpoint.product, "utf8"),
+                      )
+                    : null,
+                  runtime!.endpoint.version,
+                );
+          if (this.reuseSessions) this.cachedCatalog = catalog;
+          const selected = catalog.find((m: any) => m.id === model);
+          if (!selected)
+            throw new BackendError(
+              "model_unavailable",
+              "所选模型不在当前 WorkBuddy 官方账号目录中。",
+              "workbuddy_model_unavailable",
+            );
+          if (
+            options.images?.length &&
+            !selected.inputModalities.includes("image")
+          )
+            throw new BackendError(
+              "unsupported_image",
+              "当前 WorkBuddy 模型未声明图片输入。",
+            );
+          const configured = await runtime!.request(
+            "session/set_config_option",
+            { sessionId: session.sessionId, configId: "model", value: model },
             linked,
-            undefined,
-            isIntl ? 8000 : undefined,
+          );
+          if (
+            configured?.configOptions?.find((c: any) => c.id === "model")
+              ?.currentValue !== model
+          )
+            throw new BackendError(
+              "model_mismatch",
+              "WorkBuddy 未确认请求的模型，已停止调用。",
+            );
+          activeAcpSessionId = session.sessionId;
+        }
+        options.onStage?.("model_ready_ms");
+        const promptMessages = useMatched
+          ? coreMessages.slice(useMatched.coreHashes.length)
+          : messages;
+        const turnImages = useMatched
+          ? (options.images ?? []).slice(useMatched.imageHashes.length)
+          : (options.images ?? []);
+        const prompt = [
+          {
+            type: "text",
+            text: formatModelPrompt(
+              promptMessages,
+              "",
+              options.responseProtocol,
+              Boolean(useMatched),
+            ),
+          },
+          ...turnImages.map((image: any) => ({
+            type: "image",
+            data: image.base64,
+            mimeType: image.mimeType,
+          })),
+        ];
+        options.onInputStats?.({
+          images_received: options.images?.length ?? 0,
+          images_forwarded: turnImages.length,
+          serialized_prompt_bytes: Buffer.byteLength(JSON.stringify(prompt)),
+        });
+        let content = "",
+          reasoning = "",
+          contentBytes = 0,
+          reasoningBytes = 0;
+        const usageByMessage = new Map<string, TokenUsage>();
+        const promptStartedAt = Date.now();
+        let result: any;
+        try {
+          result = await runtime!.request(
+            "session/prompt",
+            { sessionId: activeAcpSessionId, prompt },
+            linked,
+            (update) => {
+              if (
+                ["agent_message_chunk", "agent_thought_chunk"].includes(
+                  update.sessionUpdate,
+                )
+              ) {
+                const block = update.content;
+                if (block?.type !== "text" || typeof block.text !== "string")
+                  throw new BackendError(
+                    "invalid_upstream_response",
+                    "WorkBuddy 返回了不支持的输出内容。",
+                  );
+                if (update.sessionUpdate === "agent_message_chunk") {
+                  contentBytes += Buffer.byteLength(block.text);
+                  if (contentBytes > resourceLimits.outputBytes)
+                    throw new BackendError(
+                      "upstream_too_large",
+                      "WorkBuddy 正文超过本机内存保护上限。",
+                    );
+                  content += block.text;
+                  deadline.progress("body", block.text.length);
+                  options.onStage?.("first_body_ms");
+                  options.onDelta?.(block.text);
+                } else {
+                  reasoningBytes += Buffer.byteLength(block.text);
+                  if (reasoningBytes > resourceLimits.summaryBytes)
+                    throw new BackendError(
+                      "upstream_too_large",
+                      "WorkBuddy 思考摘要超过本机内存保护上限。",
+                    );
+                  deadline.progress("summary", block.text.length);
+                  if (options.reasoningSummary !== "none") {
+                    reasoning += block.text;
+                    options.onStage?.("first_summary_ms");
+                    options.onReasoning?.(block.text);
+                  }
+                }
+              }
+              // `used` is context occupancy, NOT a billable input/output counter.
+              if (update.sessionUpdate === "usage_update") {
+                const usage = workBuddyUsage(update._meta?.usage, this.id);
+                const messageId = update._meta?.["codebuddy.ai/messageId"];
+                if (usage && typeof messageId === "string") {
+                  usageByMessage.set(messageId, usage);
+                  options.onUsage?.(sumKnownUsage([...usageByMessage.values()]));
+                }
+              }
+            },
           );
         } catch (err) {
-          if (
-            !isIntl ||
-            linked.aborted ||
-            !(err instanceof BackendError) ||
-            err.reason !== "workbuddy_rpc_timeout"
-          ) {
-            throw err;
+          const isStaleReuseFailure =
+            Boolean(useMatched) &&
+            !content &&
+            !reasoning &&
+            !linked.aborted &&
+            err instanceof BackendError &&
+            (err.reason === "workbuddy_session_invalid" ||
+              (err.code === "workbuddy_turn_failed" &&
+                (err.reason === "workbuddy_rpc_rejected" ||
+                  Boolean(err.reason?.startsWith("workbuddy_rpc_error_"))) &&
+                Date.now() - promptStartedAt < 3000));
+          if (isStaleReuseFailure) {
+            activeAcpSessionId = undefined;
+            return null;
           }
-          // Cold-start intl CLI may drop the first session/new while switching
-          // ProductEnvService to external; restarting once before any prompt
-          // hits the 30s auth-refresh cooldown without risking duplicate turns.
-          if (this.reuseSessions) {
-            await this.resetSharedRuntime(runtime);
-            runtime = await this.ensureSharedRuntime(linked);
-          } else {
-            await runtime.stop().catch(() => {});
-            runtime = await this.open(linked);
-          }
-          session = await runtime.request(
-            "session/new",
-            { cwd: runtime.cwd, mcpServers: [] },
-            linked,
-          );
+          throw err;
         }
-        const catalog =
-          this.reuseSessions && this.cachedCatalog
-            ? this.cachedCatalog
-            : workBuddyCatalog(
-                session,
-                runtime.endpoint.product
-                  ? JSON.parse(await readFile(runtime.endpoint.product, "utf8"))
-                  : null,
-                runtime.endpoint.version,
-              );
-        if (this.reuseSessions) this.cachedCatalog = catalog;
-        const selected = catalog.find((m: any) => m.id === model);
-        if (!selected)
+        if (result?.stopReason !== "end_turn")
           throw new BackendError(
-            "model_unavailable",
-            "所选模型不在当前 WorkBuddy 官方账号目录中。",
-            "workbuddy_model_unavailable",
+            "workbuddy_incomplete",
+            "WorkBuddy 未完整结束回答，未自动重发。",
+            "workbuddy_incomplete_response",
           );
-        if (
-          options.images?.length &&
-          !selected.inputModalities.includes("image")
-        )
+        if (!content.trim())
           throw new BackendError(
-            "unsupported_image",
-            "当前 WorkBuddy 模型未声明图片输入。",
+            "workbuddy_empty_response",
+            "WorkBuddy 未返回正文。",
           );
-        const configured = await runtime.request(
-          "session/set_config_option",
-          { sessionId: session.sessionId, configId: "model", value: model },
-          linked,
-        );
-        if (
-          configured?.configOptions?.find((c: any) => c.id === "model")
-            ?.currentValue !== model
-        )
-          throw new BackendError(
-            "model_mismatch",
-            "WorkBuddy 未确认请求的模型，已停止调用。",
-          );
-        activeAcpSessionId = session.sessionId;
-      }
-      options.onStage?.("model_ready_ms");
-      const promptMessages = matched
-        ? coreMessages.slice(matched.coreHashes.length)
-        : messages;
-      const turnImages = matched
-        ? (options.images ?? []).slice(matched.imageHashes.length)
-        : (options.images ?? []);
-      const prompt = [
-        {
-          type: "text",
-          text: formatModelPrompt(
-            promptMessages,
-            "",
-            options.responseProtocol,
-          ),
-        },
-        ...turnImages.map((image: any) => ({
-          type: "image",
-          data: image.base64,
-          mimeType: image.mimeType,
-        })),
-      ];
-      options.onInputStats?.({
-        images_received: options.images?.length ?? 0,
-        images_forwarded: turnImages.length,
-        serialized_prompt_bytes: Buffer.byteLength(JSON.stringify(prompt)),
-      });
-      let content = "",
-        reasoning = "",
-        contentBytes = 0,
-        reasoningBytes = 0;
-      const usageByMessage = new Map<string, TokenUsage>();
-      const result = await runtime.request(
-        "session/prompt",
-        { sessionId: activeAcpSessionId, prompt },
-        linked,
-        (update) => {
-          if (
-            ["agent_message_chunk", "agent_thought_chunk"].includes(
-              update.sessionUpdate,
-            )
-          ) {
-            const block = update.content;
-            if (block?.type !== "text" || typeof block.text !== "string")
-              throw new BackendError(
-                "invalid_upstream_response",
-                "WorkBuddy 返回了不支持的输出内容。",
-              );
-            if (update.sessionUpdate === "agent_message_chunk") {
-              contentBytes += Buffer.byteLength(block.text);
-              if (contentBytes > resourceLimits.outputBytes)
-                throw new BackendError(
-                  "upstream_too_large",
-                  "WorkBuddy 正文超过本机内存保护上限。",
-                );
-              content += block.text;
-              deadline.progress("body", block.text.length);
-              options.onStage?.("first_body_ms");
-              options.onDelta?.(block.text);
-            } else {
-              reasoningBytes += Buffer.byteLength(block.text);
-              if (reasoningBytes > resourceLimits.summaryBytes)
-                throw new BackendError(
-                  "upstream_too_large",
-                  "WorkBuddy 思考摘要超过本机内存保护上限。",
-                );
-              deadline.progress("summary", block.text.length);
-              if (options.reasoningSummary !== "none") {
-                reasoning += block.text;
-                options.onStage?.("first_summary_ms");
-                options.onReasoning?.(block.text);
-              }
-            }
-          }
-          // `used` is context occupancy, NOT a billable input/output counter.
-          if (update.sessionUpdate === "usage_update") {
-            const usage = workBuddyUsage(update._meta?.usage, this.id);
-            const messageId = update._meta?.["codebuddy.ai/messageId"];
-            if (usage && typeof messageId === "string") {
-              usageByMessage.set(messageId, usage);
-              options.onUsage?.(sumKnownUsage([...usageByMessage.values()]));
-            }
-          }
-        },
-      );
-      if (result?.stopReason !== "end_turn")
-        throw new BackendError(
-          "workbuddy_incomplete",
-          "WorkBuddy 未完整结束回答，未自动重发。",
-          "workbuddy_incomplete_response",
-        );
-      if (!content.trim())
-        throw new BackendError(
-          "workbuddy_empty_response",
-          "WorkBuddy 未返回正文。",
-        );
-      const usage = sumKnownUsage([...usageByMessage.values()]);
-      if (usage) options.onUsage?.(usage);
-      options.onInputStats?.(deadline.diagnostics());
-      succeededCleanly = true;
-      return { content, reasoning, usage };
+        const usage = sumKnownUsage([...usageByMessage.values()]);
+        if (usage) options.onUsage?.(usage);
+        options.onInputStats?.(deadline.diagnostics());
+        succeededCleanly = true;
+        return { content, reasoning, usage };
+      };
+
+      const first = await executeTurn(matched);
+      if (first) return first;
+      matched = undefined;
+      return (await executeTurn(undefined))!;
     } catch (e) {
       if (
         this.reuseSessions &&
@@ -482,6 +516,7 @@ export class WorkBuddyAdapter {
             prefixHash,
             coreHashes,
             imageHashes,
+            lastUsedAt: Date.now(),
           });
         }
       } else {

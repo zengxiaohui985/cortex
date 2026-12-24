@@ -538,7 +538,7 @@ export class PhanthyAcpRuntime {
         {
           protocolVersion: 1,
           clientCapabilities: {},
-          clientInfo: { name: "cortex", version: "0.5.47" },
+          clientInfo: { name: "cortex", version: "0.5.48" },
         },
         signal,
       );
@@ -1129,7 +1129,12 @@ export class PhanthyAcpAdapter {
       const prompt = [
         {
           type: "text",
-          text: formatModelPrompt(promptMessages, "", options.responseProtocol),
+          text: formatModelPrompt(
+            promptMessages,
+            "",
+            options.responseProtocol,
+            Boolean(matched),
+          ),
         },
         ...turnImages.map((image: any) => ({
           type: "image",

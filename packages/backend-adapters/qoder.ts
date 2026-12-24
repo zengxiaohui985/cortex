@@ -168,7 +168,12 @@ export class QoderAdapter {
       const content = [
         {
           type: "text",
-          text: formatModelPrompt(turnMessages, "", options.responseProtocol),
+          text: formatModelPrompt(
+            turnMessages,
+            "",
+            options.responseProtocol,
+            Boolean(entry),
+          ),
         },
         ...turnImages.map((image: any) => ({
           type: "image",

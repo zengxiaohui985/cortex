@@ -354,7 +354,7 @@ export class CodexRpc {
   }
   async initialize() {
     await this.request("initialize", {
-      clientInfo: { name: "cortex", version: "0.5.47" },
+      clientInfo: { name: "cortex", version: "0.5.48" },
       capabilities: { experimentalApi: true },
     });
     this.child.stdin.write(JSON.stringify({ method: "initialized" }) + "\n");
@@ -900,7 +900,12 @@ export class CodexAdapter {
     if (matchedThread) {
       const deltaMessages = coreMessages.slice(matchedThread.coreHashes.length);
       turnImages = prepared.images.slice(matchedThread.imageHashes.length);
-      turnPrompt = formatModelPrompt(deltaMessages, "", options.responseProtocol);
+      turnPrompt = formatModelPrompt(
+        deltaMessages,
+        "",
+        options.responseProtocol,
+        true,
+      );
       options.onInputStats?.({
         serialized_prompt_bytes: Buffer.byteLength(turnPrompt),
         images_forwarded: turnImages.length,

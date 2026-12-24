@@ -733,3 +733,125 @@ test("WorkBuddy intl cold-start session/new timeout restarts once and recovers c
   assert.equal(models.length, 1);
   assert.equal(models[0].id, "deepseek-v4.1-flash");
 });
+
+test("WorkBuddy reused turns omit repeated tool definitions and auto-recover from stale session rejection", async () => {
+  let sessionSeq = 0;
+  const promptCalls: Array<{ sessionId: string; text: string }> = [];
+  let failFirstReuse = true;
+  const runtime = {
+    region: "cn",
+    cwd: "/tmp/wb-reuse-test",
+    endpoint: { version: "2.191.1", product: "" },
+    request: async (method: string, params: any, _signal?: AbortSignal, onUpdate?: any) => {
+      if (method === "session/new") {
+        const sid = `wb-s-${++sessionSeq}`;
+        return {
+          sessionId: sid,
+          models: {
+            availableModels: [
+              { modelId: "deepseek-v4.1-flash", name: "DeepSeek V4.1 Flash" },
+            ],
+          },
+        };
+      }
+      if (method === "session/set_config_option") {
+        return {
+          configOptions: [{ id: "model", currentValue: params.value }],
+        };
+      }
+      if (method === "session/prompt") {
+        const text = params.prompt?.[0]?.text ?? "";
+        promptCalls.push({ sessionId: params.sessionId, text });
+        if (params.sessionId === "wb-s-1" && promptCalls.length === 2 && failFirstReuse) {
+          failFirstReuse = false;
+          throw new BackendError(
+            "workbuddy_turn_failed",
+            "WorkBuddy 会话已失效或正忙。",
+            "workbuddy_session_invalid",
+          );
+        }
+        onUpdate?.({
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: `reply-${promptCalls.length}` },
+        });
+        return { stopReason: "end_turn" };
+      }
+      return {};
+    },
+    stop: async () => {},
+  } as any;
+
+  const adapter = new WorkBuddyAdapter(async () => runtime, {
+    reuseSessions: true,
+    region: "cn",
+  });
+  const proto = {
+    prefixInstruction: "UNIQUE_LARGE_TOOL_DEFINITIONS_PAYLOAD",
+    instruction: "RETURN_ENVELOPE",
+    resultOpen: "<gateway_result_11111111>",
+    contextOpen: "<gateway_context_11111111>",
+  };
+
+  // Turn 1: fresh session includes full tool definitions
+  const r1 = await adapter.complete(
+    "deepseek-v4.1-flash",
+    [
+      { role: "system", content: "prefix" },
+      { role: "user", content: "turn-1" },
+      { role: "system", content: "suffix" },
+    ],
+    undefined,
+    { execution: { taskId: "task-reuse-1" }, responseProtocol: proto },
+  );
+  assert.equal(r1.content, "reply-1");
+  assert.equal(sessionSeq, 1);
+  assert.ok(promptCalls[0].text.includes("UNIQUE_LARGE_TOOL_DEFINITIONS_PAYLOAD"));
+
+  // Turn 2: reuses wb-s-1 without repeating tool definitions -> gets stale session error
+  // -> automatically creates wb-s-2 with full history & full tool definitions and succeeds
+  const r2 = await adapter.complete(
+    "deepseek-v4.1-flash",
+    [
+      { role: "system", content: "prefix" },
+      { role: "user", content: "turn-1" },
+      { role: "assistant", content: "reply-1" },
+      { role: "user", content: "turn-2" },
+      { role: "system", content: "suffix" },
+    ],
+    undefined,
+    { execution: { taskId: "task-reuse-1" }, responseProtocol: proto },
+  );
+  assert.equal(r2.content, "reply-3");
+  assert.equal(sessionSeq, 2);
+  assert.equal(promptCalls.length, 3);
+  // Attempt on reused wb-s-1 omitted repeated tool definitions
+  assert.equal(promptCalls[1].sessionId, "wb-s-1");
+  assert.ok(!promptCalls[1].text.includes("UNIQUE_LARGE_TOOL_DEFINITIONS_PAYLOAD"));
+  // Fallback fresh session wb-s-2 included full tool definitions + full history
+  assert.equal(promptCalls[2].sessionId, "wb-s-2");
+  assert.ok(promptCalls[2].text.includes("UNIQUE_LARGE_TOOL_DEFINITIONS_PAYLOAD"));
+  assert.ok(promptCalls[2].text.includes("turn-1"));
+  assert.ok(promptCalls[2].text.includes("turn-2"));
+
+  // Turn 3: reuses wb-s-2 cleanly without repeating tool definitions
+  const r3 = await adapter.complete(
+    "deepseek-v4.1-flash",
+    [
+      { role: "system", content: "prefix" },
+      { role: "user", content: "turn-1" },
+      { role: "assistant", content: "reply-1" },
+      { role: "user", content: "turn-2" },
+      { role: "assistant", content: "reply-3" },
+      { role: "user", content: "turn-3" },
+      { role: "system", content: "suffix" },
+    ],
+    undefined,
+    { execution: { taskId: "task-reuse-1" }, responseProtocol: proto },
+  );
+  assert.equal(r3.content, "reply-4");
+  assert.equal(sessionSeq, 2);
+  assert.equal(promptCalls[3].sessionId, "wb-s-2");
+  assert.ok(!promptCalls[3].text.includes("UNIQUE_LARGE_TOOL_DEFINITIONS_PAYLOAD"));
+  assert.ok(!promptCalls[3].text.includes("turn-1"));
+  assert.ok(promptCalls[3].text.includes("turn-3"));
+});

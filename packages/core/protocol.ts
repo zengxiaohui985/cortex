@@ -874,6 +874,29 @@ export function toolProtocol(
             payloadStr = value.slice(firstOpen + open.length, firstClose);
             leadingText = before;
           }
+        } else if (firstOpen >= 0 && firstOpen === lastOpen && firstClose === -1) {
+          // Model emitted the exact cryptographic-nonce opening tag for this turn,
+          // but omitted or truncated the closing tag at the very end.
+          const before = value
+            .slice(0, firstOpen)
+            .replace(/```(?:json|xml)?\s*$/i, "")
+            .trim();
+          const candidateTail = value
+            .slice(firstOpen + open.length)
+            .trim()
+            .replace(/<\/gateway_result(?:_[a-f0-9]*)?>\s*$/i, "")
+            .replace(/\s*```+\s*$/, "")
+            .trim();
+          if (
+            candidateTail &&
+            (candidateTail.startsWith("{") || candidateTail.startsWith("[")) &&
+            !/gateway_(?:text|result)_[a-f0-9]{8,}/i.test(before) &&
+            !/<\/?gateway_(?:text|result)_/i.test(before) &&
+            !/gateway_(?:text|result)_[a-f0-9]{8,}/i.test(candidateTail)
+          ) {
+            payloadStr = candidateTail;
+            leadingText = before;
+          }
         }
       }
       if (payloadStr === null) {
@@ -1039,16 +1062,74 @@ export function toolProtocol(
         }
         if (args === undefined) args = {};
         const tool = typeof name === "string" ? tools.get(name) : undefined;
+        let normalizedArgs = args;
+        if (
+          tool &&
+          normalizedArgs &&
+          typeof normalizedArgs === "object" &&
+          !Array.isArray(normalizedArgs) &&
+          !tool.validate(normalizedArgs)
+        ) {
+          const schema = tool.spec?.function?.parameters;
+          const requiredSet = new Set<string>(
+            Array.isArray(schema?.required) ? schema.required : [],
+          );
+          const props =
+            schema?.properties && typeof schema.properties === "object"
+              ? schema.properties
+              : undefined;
+          const candidate: Record<string, any> = {};
+          let changed = false;
+          for (const [k, v] of Object.entries(normalizedArgs as Record<string, any>)) {
+            if (v === null && !requiredSet.has(k)) {
+              changed = true;
+              continue;
+            }
+            const propSchema = props?.[k];
+            const propType = propSchema?.type;
+            if (typeof v === "string") {
+              if (
+                (propType === "integer" || propType === "number") &&
+                /^-?\d+(?:\.\d+)?$/.test(v.trim())
+              ) {
+                const num = Number(v.trim());
+                if (
+                  Number.isFinite(num) &&
+                  (propType === "number" || Number.isInteger(num))
+                ) {
+                  candidate[k] = num;
+                  changed = true;
+                  continue;
+                }
+              }
+              if (propType === "boolean") {
+                const lower = v.trim().toLowerCase();
+                if (lower === "true" || lower === "false") {
+                  candidate[k] = lower === "true";
+                  changed = true;
+                  continue;
+                }
+              }
+            }
+            candidate[k] = v;
+          }
+          if (changed && tool.validate(candidate)) {
+            normalizedArgs = candidate;
+          } else {
+            // Re-run on original args so tool.validate.errors reflects the real failure.
+            tool.validate(normalizedArgs);
+          }
+        }
         if (
           !rawCall ||
           typeof rawCall !== "object" ||
           Array.isArray(rawCall) ||
           !tool ||
-          !args ||
-          typeof args !== "object" ||
-          Array.isArray(args) ||
+          !normalizedArgs ||
+          typeof normalizedArgs !== "object" ||
+          Array.isArray(normalizedArgs) ||
           Object.keys(rawCall).some((k) => !allowedCallKeys.has(k)) ||
-          !tool.validate(args)
+          !tool.validate(normalizedArgs)
         ) {
           if (!tool) {
             throw new BackendError(
@@ -1107,7 +1188,7 @@ export function toolProtocol(
         return {
           id: "call_" + randomUUID().replaceAll("-", ""),
           type: "function",
-          function: { name: name as string, arguments: stable(args) },
+          function: { name: name as string, arguments: stable(normalizedArgs) },
         };
       });
       return { content: obj.text, toolCalls: calls };

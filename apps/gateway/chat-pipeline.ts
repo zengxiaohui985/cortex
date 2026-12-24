@@ -1112,6 +1112,8 @@ export async function handleChatCompletions(
                       "invalid_structure",
                       "invalid_arguments",
                       "unknown_tool",
+                      "call_required",
+                      "wrong_tool",
                     ].includes(error.reason ?? "");
                   const terminalTransient =
                     error instanceof BackendError &&

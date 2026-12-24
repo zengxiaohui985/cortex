@@ -597,3 +597,91 @@ test("invalid_arguments triggers automatic format repair with schema-only hint a
     store.close();
   }
 });
+
+test("parseToolJson repairs trailing commas and minor tail delimiter mismatches without touching string contents", () => {
+  const codeVal = 'const x = { a: [1, 2,], b: ",}" };';
+  // Trailing comma in object & array (string literal `,}` untouched)
+  assert.deepEqual(
+    parseToolJson(
+      `{"text":"","calls":[{"name":"save","arguments":{"content":${JSON.stringify(codeVal)},},},],}`,
+    ),
+    { text: "", calls: [{ name: "save", arguments: { content: codeVal } }] },
+  );
+  // Missing `]` before final `}` (exact DeepSeek 5729-char tail bug)
+  assert.deepEqual(
+    parseToolJson(
+      `{"text":"","calls":[{"name":"save","arguments":{"content":${JSON.stringify(codeVal)}}}`,
+    ),
+    { text: "", calls: [{ name: "save", arguments: { content: codeVal } }] },
+  );
+  // Missing `}` before `]`
+  assert.deepEqual(
+    parseToolJson(
+      `{"text":"","calls":[{"name":"save","arguments":{"content":"ok"}]}`,
+    ),
+    { text: "", calls: [{ name: "save", arguments: { content: "ok" } }] },
+  );
+  // Missing outer `}`
+  assert.deepEqual(
+    parseToolJson(
+      `{"text":"","calls":[{"name":"save","arguments":{"content":"ok"}}]}`,
+    ),
+    { text: "", calls: [{ name: "save", arguments: { content: "ok" } }] },
+  );
+  // Extra trailing `}`
+  assert.deepEqual(
+    parseToolJson(
+      `{"text":"","calls":[{"name":"save","arguments":{"content":"ok"}}]}}`,
+    ),
+    { text: "", calls: [{ name: "save", arguments: { content: "ok" } }] },
+  );
+  // Truncated mid-property/value must still fail
+  assert.throws(() => parseToolJson('{"value":'));
+  assert.throws(() => parseToolJson('{"value":"unterminated'));
+});
+
+test("protocol tolerates missing closing nonce tag, optional null args, and lossless scalar string args", () => {
+  const readTool = {
+    type: "function",
+    function: {
+      name: "read_file",
+      parameters: {
+        type: "object",
+        properties: {
+          path: { type: "string" },
+          offset: { type: "integer" },
+          limit: { type: "integer" },
+          recursive: { type: "boolean" },
+        },
+        required: ["path"],
+        additionalProperties: false,
+      },
+    },
+  };
+  const protocol = toolProtocol(compileTools([readTool]), "auto", true)!;
+
+  // Missing closing nonce tag + optional null + stringified integer & boolean
+  const raw =
+    protocol.resultOpen +
+    JSON.stringify({
+      text: "",
+      calls: [
+        {
+          name: "read_file",
+          arguments: {
+            path: "a.ts",
+            offset: "10",
+            limit: null,
+            recursive: "true",
+          },
+        },
+      ],
+    });
+  const parsed = protocol.parse(raw);
+  assert.equal(parsed.toolCalls.length, 1);
+  assert.deepEqual(JSON.parse(parsed.toolCalls[0].function.arguments), {
+    offset: 10,
+    path: "a.ts",
+    recursive: true,
+  });
+});

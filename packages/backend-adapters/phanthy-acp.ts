@@ -538,7 +538,7 @@ export class PhanthyAcpRuntime {
         {
           protocolVersion: 1,
           clientCapabilities: {},
-          clientInfo: { name: "cortex", version: "0.5.49" },
+          clientInfo: { name: "cortex", version: "0.5.50" },
         },
         signal,
       );

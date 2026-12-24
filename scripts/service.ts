@@ -204,7 +204,7 @@ function renderWindowsServiceScripts() {
   );
   writeFileSync(
     vbsPath,
-    `Set WshShell = CreateObject("WScript.Shell")\r\nWshShell.Run """${cmdPath}""", 0, False\r\n`,
+    `Set WshShell = CreateObject("WScript.Shell")\r\nWshShell.Run "cmd.exe /d /c """ & "${cmdPath}" & """", 0, False\r\n`,
     "utf8",
   );
   return { cmdPath, vbsPath };

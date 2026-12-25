@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 export type WireProtocol = "openai-chat" | "openai-responses" | "anthropic";
 
@@ -244,8 +244,258 @@ export function openAIToAnthropicResponse(oai: any, requestModel?: string): any 
   };
 }
 
-/** Convert an OpenAI Responses API request body into OpenAI Chat Completions format. */
-export function responsesToOpenAIRequest(body: any): any {
+export type ResponsesToolMeta = {
+  kind: "function" | "custom";
+  name: string;
+  namespace?: string;
+};
+
+export type ResponsesToolRegistry = Map<string, ResponsesToolMeta>;
+
+const DEFAULT_RESPONSES_NAMESPACE = "functions";
+const CUSTOM_TOOL_PARAMETERS = {
+  type: "object",
+  properties: {
+    input: {
+      type: "string",
+      description: "Raw input string for this custom tool.",
+    },
+  },
+  required: ["input"],
+  additionalProperties: false,
+};
+
+function normalizeResponsesNamespace(ns: unknown): string | undefined {
+  if (typeof ns !== "string") return undefined;
+  const trimmed = ns.trim();
+  if (!trimmed || trimmed === DEFAULT_RESPONSES_NAMESPACE) return undefined;
+  return trimmed;
+}
+
+function sanitizeChatToolName(raw: string): string {
+  const sanitized = raw.replace(/[^-A-Za-z0-9_]/g, "_").replace(/^_+|_+$/g, "");
+  return sanitized || "tool";
+}
+
+function flattenResponsesToolOutput(output: unknown): string {
+  if (typeof output === "string") return output;
+  if (Array.isArray(output)) {
+    const allText = output.every(
+      (part) =>
+        part &&
+        typeof part === "object" &&
+        (part.type === "input_text" ||
+          part.type === "output_text" ||
+          part.type === "text") &&
+        typeof part.text === "string",
+    );
+    if (allText) return output.map((part: any) => part.text).join("\n");
+  }
+  return JSON.stringify(output ?? "");
+}
+
+function sanitizeResponsesToolSchema(schema: any): any {
+  if (!schema || typeof schema !== "object" || Array.isArray(schema)) {
+    return schema;
+  }
+  const out: Record<string, any> = {};
+  for (const [k, v] of Object.entries(schema)) {
+    // Codex Desktop attaches vendor-only boolean `"encrypted": true` annotations
+    // to string fields (e.g. collaboration.spawn_agent.message), which Ajv rejects in strictSchema mode.
+    if (k === "encrypted" && typeof v === "boolean") continue;
+    if (k === "properties" && v && typeof v === "object" && !Array.isArray(v)) {
+      const nextProps: Record<string, any> = {};
+      for (const [pk, pv] of Object.entries(v)) {
+        nextProps[pk] = sanitizeResponsesToolSchema(pv);
+      }
+      out[k] = nextProps;
+    } else if (
+      (k === "items" ||
+        k === "additionalProperties" ||
+        k === "not" ||
+        k === "$defs" ||
+        k === "definitions") &&
+      v &&
+      typeof v === "object" &&
+      !Array.isArray(v)
+    ) {
+      if (k === "$defs" || k === "definitions") {
+        const nextDefs: Record<string, any> = {};
+        for (const [dk, dv] of Object.entries(v)) {
+          nextDefs[dk] = sanitizeResponsesToolSchema(dv);
+        }
+        out[k] = nextDefs;
+      } else {
+        out[k] = sanitizeResponsesToolSchema(v);
+      }
+    } else if (
+      (k === "anyOf" || k === "oneOf" || k === "allOf" || k === "prefixItems") &&
+      Array.isArray(v)
+    ) {
+      out[k] = v.map(sanitizeResponsesToolSchema);
+    } else {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+function extractCustomToolInput(rawArgs: unknown): string {
+  if (typeof rawArgs === "string") {
+    try {
+      const parsed = JSON.parse(rawArgs);
+      if (
+        parsed &&
+        typeof parsed === "object" &&
+        !Array.isArray(parsed) &&
+        typeof (parsed as any).input === "string"
+      ) {
+        return (parsed as any).input;
+      }
+    } catch {}
+    return rawArgs;
+  }
+  if (
+    rawArgs &&
+    typeof rawArgs === "object" &&
+    !Array.isArray(rawArgs) &&
+    typeof (rawArgs as any).input === "string"
+  ) {
+    return (rawArgs as any).input;
+  }
+  return JSON.stringify(rawArgs ?? "");
+}
+
+/**
+ * Convert an OpenAI Responses API request body into OpenAI Chat Completions format,
+ * while preserving metadata for `namespace` and `custom` tools (e.g. Codex Desktop's
+ * `functions.exec` and `mcp__*` namespaces) so responses can be translated back losslessly.
+ */
+export function convertResponsesRequest(body: any): {
+  openAIBody: any;
+  toolRegistry: ResponsesToolRegistry;
+} {
+  const toolRegistry: ResponsesToolRegistry = new Map();
+  const keyToChatName = new Map<string, string>();
+  const toolDefsByChatName = new Map<string, any>();
+
+  const allocateChatName = (
+    name: string,
+    namespace?: string,
+  ): string => {
+    const normNs = normalizeResponsesNamespace(namespace);
+    const registryKey = `${normNs ?? ""}\0${name}`;
+    const existing = keyToChatName.get(registryKey);
+    if (existing) return existing;
+
+    const rawCandidate = normNs ? `${normNs}__${name}` : name;
+    let candidate = sanitizeChatToolName(rawCandidate);
+    if (candidate.length > 64 || toolRegistry.has(candidate)) {
+      const hash = createHash("sha256")
+        .update(registryKey)
+        .digest("hex")
+        .slice(0, 8);
+      const base = candidate.slice(0, 55).replace(/_+$/, "") || "tool";
+      candidate = `${base}_${hash}`;
+    }
+    keyToChatName.set(registryKey, candidate);
+    return candidate;
+  };
+
+  const registerSingleTool = (
+    tool: any,
+    parentNamespace?: string,
+    parentDescription?: string,
+  ) => {
+    if (!tool || typeof tool !== "object") return;
+    if (tool.type === "namespace" && Array.isArray(tool.tools)) {
+      const nsName =
+        typeof tool.name === "string" ? tool.name.trim() : parentNamespace;
+      const nsDesc =
+        typeof tool.description === "string" && tool.description.trim()
+          ? tool.description.trim()
+          : parentDescription;
+      for (const child of tool.tools) {
+        registerSingleTool(child, nsName, nsDesc);
+      }
+      return;
+    }
+    if (
+      (tool.type !== "function" && tool.type !== "custom") ||
+      typeof tool.name !== "string" ||
+      !tool.name.trim()
+    ) {
+      return;
+    }
+    const rawName = tool.name.trim();
+    const normNs = normalizeResponsesNamespace(
+      tool.namespace ?? parentNamespace,
+    );
+    const chatName = allocateChatName(rawName, normNs);
+    const kind: "function" | "custom" =
+      tool.type === "custom" ? "custom" : "function";
+    toolRegistry.set(chatName, {
+      kind,
+      name: rawName,
+      ...(normNs ? { namespace: normNs } : {}),
+    });
+
+    const baseDesc =
+      typeof tool.description === "string" ? tool.description : "";
+    const description =
+      normNs && parentDescription && !baseDesc.startsWith(`[${normNs}]`)
+        ? `[${normNs}] ${parentDescription}${baseDesc ? `\n\n${baseDesc}` : ""}`
+        : baseDesc;
+
+    const parameters =
+      kind === "custom"
+        ? CUSTOM_TOOL_PARAMETERS
+        : sanitizeResponsesToolSchema(
+            tool.parameters ?? { type: "object", properties: {} },
+          );
+
+    toolDefsByChatName.set(chatName, {
+      type: "function",
+      function: {
+        name: chatName,
+        ...(description ? { description } : {}),
+        parameters,
+      },
+    });
+  };
+
+  // First collect top-level `body.tools`, then merge any `additional_tools` items in `body.input`.
+  if (Array.isArray(body?.tools)) {
+    for (const t of body.tools) registerSingleTool(t);
+  }
+  if (Array.isArray(body?.input)) {
+    for (const item of body.input) {
+      if (
+        item &&
+        typeof item === "object" &&
+        item.type === "additional_tools" &&
+        Array.isArray(item.tools)
+      ) {
+        for (const t of item.tools) registerSingleTool(t);
+      }
+    }
+  }
+
+  const pushAssistantToolCall = (messages: any[], tc: any) => {
+    const prev = messages[messages.length - 1];
+    if (prev && prev.role === "assistant") {
+      prev.tool_calls = Array.isArray(prev.tool_calls)
+        ? [...prev.tool_calls, tc]
+        : [tc];
+    } else {
+      messages.push({
+        role: "assistant",
+        content: null,
+        tool_calls: [tc],
+      });
+    }
+  };
+
   const messages: any[] = [];
   if (typeof body?.instructions === "string" && body.instructions.trim()) {
     messages.push({ role: "system", content: body.instructions });
@@ -260,45 +510,69 @@ export function responsesToOpenAIRequest(body: any): any {
         continue;
       }
       if (!item || typeof item !== "object") continue;
-      if (item.type === "reasoning") {
-        // Display-only reasoning items from previous turns are not user input.
+      if (item.type === "reasoning" || item.type === "additional_tools") {
+        // Display-only reasoning items are not user input; additional_tools are merged into `tools`.
         continue;
       }
-      if (item.type === "function_call_output") {
+      if (
+        item.type === "function_call_output" ||
+        item.type === "custom_tool_call_output"
+      ) {
         messages.push({
           role: "tool",
           tool_call_id: String(item.call_id ?? ""),
-          content:
-            typeof item.output === "string"
-              ? item.output
-              : JSON.stringify(item.output ?? ""),
+          content: flattenResponsesToolOutput(item.output),
         });
         continue;
       }
       if (item.type === "function_call") {
-        const tc = {
+        const rawName = String(item.name ?? "");
+        const chatName = allocateChatName(rawName, item.namespace);
+        const normNs = normalizeResponsesNamespace(item.namespace);
+        if (!toolRegistry.has(chatName)) {
+          toolRegistry.set(chatName, {
+            kind: "function",
+            name: rawName,
+            ...(normNs ? { namespace: normNs } : {}),
+          });
+        }
+        pushAssistantToolCall(messages, {
           id: String(item.call_id ?? item.id ?? `call_${randomUUID().slice(0, 8)}`),
           type: "function",
           function: {
-            name: String(item.name ?? ""),
+            name: chatName,
             arguments:
               typeof item.arguments === "string"
                 ? item.arguments
                 : JSON.stringify(item.arguments ?? {}),
           },
-        };
-        const prev = messages[messages.length - 1];
-        if (prev && prev.role === "assistant") {
-          prev.tool_calls = Array.isArray(prev.tool_calls)
-            ? [...prev.tool_calls, tc]
-            : [tc];
-        } else {
-          messages.push({
-            role: "assistant",
-            content: null,
-            tool_calls: [tc],
+        });
+        continue;
+      }
+      if (item.type === "custom_tool_call") {
+        const rawName = String(item.name ?? "");
+        const chatName = allocateChatName(rawName, item.namespace);
+        const normNs = normalizeResponsesNamespace(item.namespace);
+        if (!toolRegistry.has(chatName)) {
+          toolRegistry.set(chatName, {
+            kind: "custom",
+            name: rawName,
+            ...(normNs ? { namespace: normNs } : {}),
           });
         }
+        pushAssistantToolCall(messages, {
+          id: String(item.call_id ?? item.id ?? `call_${randomUUID().slice(0, 8)}`),
+          type: "function",
+          function: {
+            name: chatName,
+            arguments: JSON.stringify({
+              input:
+                typeof item.input === "string"
+                  ? item.input
+                  : String(item.input ?? ""),
+            }),
+          },
+        });
         continue;
       }
       const role =
@@ -337,20 +611,7 @@ export function responsesToOpenAIRequest(body: any): any {
     }
   }
 
-  const tools = Array.isArray(body?.tools)
-    ? body.tools
-        .filter((t: any) => t && t.type === "function" && typeof t.name === "string")
-        .map((t: any) => ({
-          type: "function",
-          function: {
-            name: t.name,
-            ...(typeof t.description === "string"
-              ? { description: t.description }
-              : {}),
-            parameters: t.parameters ?? { type: "object", properties: {} },
-          },
-        }))
-    : undefined;
+  const tools = [...toolDefsByChatName.values()];
 
   const out: any = {
     model: body?.model,
@@ -365,7 +626,7 @@ export function responsesToOpenAIRequest(body: any): any {
   }
   if (typeof body?.temperature === "number") out.temperature = body.temperature;
   if (typeof body?.top_p === "number") out.top_p = body.top_p;
-  if (tools?.length) out.tools = tools;
+  if (tools.length) out.tools = tools;
   if (typeof body?.parallel_tool_calls === "boolean") {
     out.parallel_tool_calls = body.parallel_tool_calls;
   }
@@ -373,19 +634,24 @@ export function responsesToOpenAIRequest(body: any): any {
     if (
       body.tool_choice &&
       typeof body.tool_choice === "object" &&
-      body.tool_choice.type === "function" &&
+      (body.tool_choice.type === "function" ||
+        body.tool_choice.type === "custom") &&
       typeof body.tool_choice.name === "string" &&
       !body.tool_choice.function
     ) {
+      const chatName = allocateChatName(
+        body.tool_choice.name,
+        body.tool_choice.namespace,
+      );
       out.tool_choice = {
         type: "function",
-        function: { name: body.tool_choice.name },
+        function: { name: chatName },
       };
     } else {
       out.tool_choice = body.tool_choice;
     }
   }
-  if (body?.reasoning && typeof body.reasoning === "object") {
+  if (body?.reasoning && typeof body?.reasoning === "object") {
     if (typeof body.reasoning.effort === "string") {
       out.reasoning_effort = body.reasoning.effort;
     }
@@ -393,11 +659,20 @@ export function responsesToOpenAIRequest(body: any): any {
       out.reasoning_summary = "none";
     }
   }
-  return out;
+  return { openAIBody: out, toolRegistry };
+}
+
+/** Convert an OpenAI Responses API request body into OpenAI Chat Completions format. */
+export function responsesToOpenAIRequest(body: any): any {
+  return convertResponsesRequest(body).openAIBody;
 }
 
 /** Convert an OpenAI Chat Completions JSON response into an OpenAI Responses object. */
-export function openAIToResponsesResponse(oai: any, requestModel?: string): any {
+export function openAIToResponsesResponse(
+  oai: any,
+  requestModel?: string,
+  toolRegistry?: ResponsesToolRegistry,
+): any {
   const choice = oai?.choices?.[0];
   const msg = choice?.message ?? {};
   const output: any[] = [];
@@ -420,14 +695,31 @@ export function openAIToResponsesResponse(oai: any, requestModel?: string): any 
   }
   if (Array.isArray(msg.tool_calls)) {
     for (const tc of msg.tool_calls) {
-      output.push({
-        id: `fc_${randomUUID().slice(0, 12)}`,
-        type: "function_call",
-        call_id: tc?.id || `call_${randomUUID().slice(0, 8)}`,
-        name: tc?.function?.name || "tool",
-        arguments: tc?.function?.arguments ?? "{}",
-        status: "completed",
-      });
+      const chatName = tc?.function?.name || "tool";
+      const meta = toolRegistry?.get(chatName);
+      const callId = tc?.id || `call_${randomUUID().slice(0, 8)}`;
+      const name = meta?.name ?? chatName;
+      if (meta?.kind === "custom") {
+        output.push({
+          id: `ctc_${randomUUID().slice(0, 12)}`,
+          type: "custom_tool_call",
+          call_id: callId,
+          name,
+          ...(meta.namespace ? { namespace: meta.namespace } : {}),
+          input: extractCustomToolInput(tc?.function?.arguments),
+          status: "completed",
+        });
+      } else {
+        output.push({
+          id: `fc_${randomUUID().slice(0, 12)}`,
+          type: "function_call",
+          call_id: callId,
+          name,
+          ...(meta?.namespace ? { namespace: meta.namespace } : {}),
+          arguments: tc?.function?.arguments ?? "{}",
+          status: "completed",
+        });
+      }
     }
   }
   return {
@@ -598,6 +890,7 @@ export class AnthropicStreamTranslator {
 export class ResponsesStreamTranslator {
   private respId: string;
   private model: string;
+  private toolRegistry?: ResponsesToolRegistry;
   private createdAt: number;
   private started = false;
   private finished = false;
@@ -610,9 +903,10 @@ export class ResponsesStreamTranslator {
   private completedItems: any[] = [];
   private usage = { input_tokens: 0, output_tokens: 0, total_tokens: 0 };
 
-  constructor(model: string) {
+  constructor(model: string, toolRegistry?: ResponsesToolRegistry) {
     this.respId = `resp_${randomUUID().replace(/-/g, "").slice(0, 16)}`;
     this.model = model || "cortex";
+    this.toolRegistry = toolRegistry;
     this.createdAt = Math.floor(Date.now() / 1000);
   }
 
@@ -814,49 +1108,98 @@ export class ResponsesStreamTranslator {
       out += this.closeReasoning();
       out += this.closeMessage();
       for (const tc of delta.tool_calls) {
-        const id = `fc_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
+        const chatName = tc.function?.name || "tool";
+        const meta = this.toolRegistry?.get(chatName);
         const callId = tc.id || `call_${randomUUID().slice(0, 8)}`;
-        const name = tc.function?.name || "tool";
-        const args = tc.function?.arguments ?? "{}";
+        const name = meta?.name ?? chatName;
         const outputIndex = this.nextOutputIndex++;
-        const item = {
-          id,
-          type: "function_call",
-          call_id: callId,
-          name,
-          arguments: args,
-          status: "completed",
-        };
-        this.completedItems.push(item);
-        out += this.sse("response.output_item.added", {
-          type: "response.output_item.added",
-          output_index: outputIndex,
-          item: {
+        if (meta?.kind === "custom") {
+          const id = `ctc_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
+          const input = extractCustomToolInput(tc.function?.arguments);
+          const item = {
+            id,
+            type: "custom_tool_call",
+            call_id: callId,
+            name,
+            ...(meta.namespace ? { namespace: meta.namespace } : {}),
+            input,
+            status: "completed",
+          };
+          this.completedItems.push(item);
+          out += this.sse("response.output_item.added", {
+            type: "response.output_item.added",
+            output_index: outputIndex,
+            item: {
+              id,
+              type: "custom_tool_call",
+              call_id: callId,
+              name,
+              ...(meta.namespace ? { namespace: meta.namespace } : {}),
+              input: "",
+              status: "in_progress",
+            },
+          });
+          out += this.sse("response.custom_tool_call_input.delta", {
+            type: "response.custom_tool_call_input.delta",
+            item_id: id,
+            output_index: outputIndex,
+            delta: input,
+          });
+          out += this.sse("response.custom_tool_call_input.done", {
+            type: "response.custom_tool_call_input.done",
+            item_id: id,
+            output_index: outputIndex,
+            input,
+          });
+          out += this.sse("response.output_item.done", {
+            type: "response.output_item.done",
+            output_index: outputIndex,
+            item,
+          });
+        } else {
+          const id = `fc_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
+          const args = tc.function?.arguments ?? "{}";
+          const item = {
             id,
             type: "function_call",
             call_id: callId,
             name,
-            arguments: "",
-            status: "in_progress",
-          },
-        });
-        out += this.sse("response.function_call_arguments.delta", {
-          type: "response.function_call_arguments.delta",
-          item_id: id,
-          output_index: outputIndex,
-          delta: args,
-        });
-        out += this.sse("response.function_call_arguments.done", {
-          type: "response.function_call_arguments.done",
-          item_id: id,
-          output_index: outputIndex,
-          arguments: args,
-        });
-        out += this.sse("response.output_item.done", {
-          type: "response.output_item.done",
-          output_index: outputIndex,
-          item,
-        });
+            ...(meta?.namespace ? { namespace: meta.namespace } : {}),
+            arguments: args,
+            status: "completed",
+          };
+          this.completedItems.push(item);
+          out += this.sse("response.output_item.added", {
+            type: "response.output_item.added",
+            output_index: outputIndex,
+            item: {
+              id,
+              type: "function_call",
+              call_id: callId,
+              name,
+              ...(meta?.namespace ? { namespace: meta.namespace } : {}),
+              arguments: "",
+              status: "in_progress",
+            },
+          });
+          out += this.sse("response.function_call_arguments.delta", {
+            type: "response.function_call_arguments.delta",
+            item_id: id,
+            output_index: outputIndex,
+            delta: args,
+          });
+          out += this.sse("response.function_call_arguments.done", {
+            type: "response.function_call_arguments.done",
+            item_id: id,
+            output_index: outputIndex,
+            arguments: args,
+          });
+          out += this.sse("response.output_item.done", {
+            type: "response.output_item.done",
+            output_index: outputIndex,
+            item,
+          });
+        }
       }
     }
     return out;

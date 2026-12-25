@@ -18,6 +18,8 @@ import { WorkBuddyBootstrapHost } from "../packages/backend-adapters/workbuddy-b
 import { BackendError } from "../packages/backend-adapters/error.ts";
 import {
   ResponsesStreamTranslator,
+  convertResponsesRequest,
+  openAIToResponsesResponse,
   responsesToOpenAIRequest,
 } from "../packages/core/protocol-ir.ts";
 
@@ -467,4 +469,208 @@ test("resolveBootstrapMaterial supports both WorkBuddy 5.7.x legacy keys and 5.1
 
   // Unrelated module fails closed
   assert.equal(resolveBootstrapMaterial({ applyAppLifetimeJobEnv() {} }), null);
+});
+
+test("convertResponsesRequest expands namespace & custom tools, merges additional_tools, strips vendor encrypted annotation, and translates responses back losslessly", () => {
+  const { openAIBody, toolRegistry } = convertResponsesRequest({
+    model: "gpt-6.2-sol",
+    stream: true,
+    tool_choice: { type: "custom", name: "exec" },
+    input: [
+      {
+        type: "additional_tools",
+        role: "developer",
+        tools: [
+          {
+            type: "namespace",
+            name: "functions",
+            description: "",
+            tools: [
+              {
+                type: "custom",
+                name: "exec",
+                description: "Run JS code",
+                format: { type: "grammar", syntax: "lark", definition: "start: SOURCE" },
+              },
+              {
+                type: "function",
+                name: "wait",
+                description: "Wait for job",
+                parameters: {
+                  type: "object",
+                  properties: { cell_id: { type: "string" } },
+                  required: ["cell_id"],
+                  additionalProperties: false,
+                },
+              },
+            ],
+          },
+          {
+            type: "namespace",
+            name: "collaboration",
+            description: "Sub-agent tools",
+            tools: [
+              {
+                type: "function",
+                name: "spawn_agent",
+                description: "Spawn agent",
+                parameters: {
+                  type: "object",
+                  properties: {
+                    message: { type: "string", description: "task", encrypted: true },
+                    encrypted: { type: "boolean" },
+                  },
+                  required: ["message"],
+                  additionalProperties: false,
+                },
+              },
+            ],
+          },
+        ],
+      },
+      { type: "reasoning", encrypted_content: null, summary: [] },
+      { type: "custom_tool_call", call_id: "c1", name: "exec", input: "text(1);" },
+      {
+        type: "custom_tool_call_output",
+        call_id: "c1",
+        output: [
+          { type: "input_text", text: "Script completed" },
+          { type: "input_text", text: "1" },
+        ],
+      },
+      {
+        type: "function_call",
+        call_id: "c2",
+        namespace: "collaboration",
+        name: "spawn_agent",
+        arguments: JSON.stringify({ message: "hi" }),
+      },
+      { type: "function_call_output", call_id: "c2", output: "ok" },
+    ],
+  });
+
+  assert.equal(openAIBody.tools.length, 3);
+  assert.deepEqual(
+    openAIBody.tools.map((t: any) => t.function.name),
+    ["exec", "wait", "collaboration__spawn_agent"],
+  );
+  // Vendor boolean annotation stripped, real property named `encrypted` preserved
+  const spawnProps = openAIBody.tools[2].function.parameters.properties;
+  assert.equal("encrypted" in spawnProps.message, false);
+  assert.deepEqual(spawnProps.encrypted, { type: "boolean" });
+  assert.deepEqual(openAIBody.tool_choice, {
+    type: "function",
+    function: { name: "exec" },
+  });
+  // History round-trip
+  assert.equal(openAIBody.messages[0].role, "assistant");
+  assert.equal(openAIBody.messages[0].tool_calls[0].function.name, "exec");
+  assert.deepEqual(
+    JSON.parse(openAIBody.messages[0].tool_calls[0].function.arguments),
+    { input: "text(1);" },
+  );
+  assert.equal(openAIBody.messages[1].content, "Script completed\n1");
+  assert.equal(
+    openAIBody.messages[2].tool_calls[0].function.name,
+    "collaboration__spawn_agent",
+  );
+
+  // Non-streaming response translation
+  const resp = openAIToResponsesResponse(
+    {
+      id: "chatcmpl-123",
+      choices: [
+        {
+          message: {
+            content: "",
+            tool_calls: [
+              {
+                id: "call_exec_1",
+                type: "function",
+                function: {
+                  name: "exec",
+                  arguments: JSON.stringify({ input: "await tools.exec_command({cmd:'ls'})" }),
+                },
+              },
+              {
+                id: "call_spawn_1",
+                type: "function",
+                function: {
+                  name: "collaboration__spawn_agent",
+                  arguments: JSON.stringify({ message: "go" }),
+                },
+              },
+            ],
+          },
+        },
+      ],
+    },
+    "gpt-6.2-sol",
+    toolRegistry,
+  );
+  assert.equal(resp.output[0].type, "custom_tool_call");
+  assert.equal(resp.output[0].name, "exec");
+  assert.equal("namespace" in resp.output[0], false);
+  assert.equal(resp.output[0].input, "await tools.exec_command({cmd:'ls'})");
+  assert.equal(resp.output[1].type, "function_call");
+  assert.equal(resp.output[1].namespace, "collaboration");
+  assert.equal(resp.output[1].name, "spawn_agent");
+
+  // Streaming SSE translation for custom_tool_call & namespaced function_call
+  const tr = new ResponsesStreamTranslator("gpt-6.2-sol", toolRegistry);
+  const sseRaw =
+    tr.pushOpenAIChunk({
+      choices: [
+        {
+          delta: {
+            tool_calls: [
+              {
+                id: "call_exec_2",
+                type: "function",
+                function: {
+                  name: "exec",
+                  arguments: JSON.stringify({ input: "text('ok')" }),
+                },
+              },
+              {
+                id: "call_spawn_2",
+                type: "function",
+                function: {
+                  name: "collaboration__spawn_agent",
+                  arguments: JSON.stringify({ message: "sub" }),
+                },
+              },
+            ],
+          },
+        },
+      ],
+    }) + tr.finish();
+  const events = sseRaw
+    .trim()
+    .split("\n\n")
+    .map((block) => ({
+      ev: block.match(/^event: (.+)$/m)?.[1],
+      data: JSON.parse(block.match(/^data: (.+)$/m)?.[1] ?? "{}"),
+    }));
+  assert.deepEqual(
+    events.map((e) => e.ev),
+    [
+      "response.created",
+      "response.in_progress",
+      "response.output_item.added",
+      "response.custom_tool_call_input.delta",
+      "response.custom_tool_call_input.done",
+      "response.output_item.done",
+      "response.output_item.added",
+      "response.function_call_arguments.delta",
+      "response.function_call_arguments.done",
+      "response.output_item.done",
+      "response.completed",
+    ],
+  );
+  assert.equal(events[3].data.delta, "text('ok')");
+  assert.equal(events[4].data.input, "text('ok')");
+  assert.equal(events[5].data.item.type, "custom_tool_call");
+  assert.equal(events[9].data.item.namespace, "collaboration");
+  assert.equal(events[9].data.item.name, "spawn_agent");
 });

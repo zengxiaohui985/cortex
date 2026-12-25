@@ -10,9 +10,9 @@ import {
   AnthropicStreamTranslator,
   ResponsesStreamTranslator,
   anthropicToOpenAIRequest,
+  convertResponsesRequest,
   openAIToAnthropicResponse,
   openAIToResponsesResponse,
-  responsesToOpenAIRequest,
 } from "../../packages/core/protocol-ir.ts";
 import { StringDecoder } from "node:string_decoder";
 import { BackendError } from "../../packages/backend-adapters/error.ts";
@@ -78,8 +78,11 @@ function assertBridgeContentScannable(block: any): void {
       key === "thinking_signature" ||
       key === "encrypted_content" ||
       key === "redacted_thinking"
-    )
-      throw privacyBlocked("privacy_signed_content");
+    ) {
+      const value = block[key];
+      if (value !== null && value !== undefined && value !== "")
+        throw privacyBlocked("privacy_signed_content");
+    }
     if (key === "source") throw privacyBlocked("privacy_binary_attachment");
     if (ATTACHMENT_BLOCK_KEYS.has(key))
       throw privacyBlocked("privacy_binary_attachment");
@@ -244,10 +247,15 @@ export async function handleBridgedProtocol(
 
   const requestModel =
     typeof rawBody?.model === "string" ? rawBody.model : undefined;
+  const responsesConverted =
+    protocol === "openai-responses"
+      ? convertResponsesRequest(rawBody)
+      : undefined;
   const openAIBody =
     protocol === "anthropic"
       ? anthropicToOpenAIRequest(rawBody)
-      : responsesToOpenAIRequest(rawBody);
+      : responsesConverted!.openAIBody;
+  const responsesToolRegistry = responsesConverted?.toolRegistry;
 
   const syntheticPayload = Buffer.from(JSON.stringify(openAIBody), "utf8");
   const syntheticReq = Readable.from([syntheticPayload]) as any;
@@ -273,7 +281,7 @@ export async function handleBridgedProtocol(
   const translator =
     protocol === "anthropic"
       ? new AnthropicStreamTranslator(requestModel || "")
-      : new ResponsesStreamTranslator(requestModel || "");
+      : new ResponsesStreamTranslator(requestModel || "", responsesToolRegistry);
 
   const decoder = new StringDecoder("utf8");
   const translateFrames = (final = false) => {
@@ -437,7 +445,11 @@ export async function handleBridgedProtocol(
       const translated =
         protocol === "anthropic"
           ? openAIToAnthropicResponse(oaiJson, requestModel)
-          : openAIToResponsesResponse(oaiJson, requestModel);
+          : openAIToResponsesResponse(
+              oaiJson,
+              requestModel,
+              responsesToolRegistry,
+            );
       json(res, capturedStatus, translated);
     } catch {
       if (!res.headersSent) res.writeHead(capturedStatus, capturedHeaders);

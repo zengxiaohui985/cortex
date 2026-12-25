@@ -1,4 +1,3 @@
-import { pclPaths } from "../../packages/core/phanthy-codeo.ts";
 import type { IncomingMessage, ServerResponse, Server } from "node:http";
 import { networkInterfaces } from "node:os";
 import {
@@ -29,6 +28,7 @@ import {
   revokeCodeBuddyOAuth,
   startCodeBuddyOAuth,
 } from "../../packages/backend-adapters/codebuddy-cloud.ts";
+import { traeDirectStatus } from "../../packages/backend-adapters/trae-direct-client.ts";
 
 export type AdminApiDeps = {
   server: Server;
@@ -401,6 +401,7 @@ export async function handleAdminApi(
   // --- Clients ---
   const CLIENT_AUTH_ENV: Record<string, string[]> = {
     "trae-client": ["CORTEX_TRAE_CHECKIN", "CORTEX_TRAE_CREDITS"],
+    "trae-direct-client": ["CORTEX_TRAE_DIRECT"],
     "qoder-client": ["CORTEX_QODER_CHECKIN"],
     "workbuddy-client": ["CORTEX_WORKBUDDY_BOOTSTRAP_CONSENT"],
     "lobsterai-client": ["CORTEX_LOBSTERAI_CHECKIN"],
@@ -412,37 +413,51 @@ export async function handleAdminApi(
     checkins?.invalidate?.(clientId);
   };
   const clientsPayload = async () => {
-    const [cloudOAuthCn, cloudOAuthIntl] = await Promise.all([
+    const [cloudOAuthCn, cloudOAuthIntl, traeDirect] = await Promise.all([
       getCodeBuddyOAuthStatus(undefined, "cn"),
       getCodeBuddyOAuthStatus(undefined, "intl"),
+      traeDirectStatus().catch(() => null),
     ]);
+    const clients: any[] = locateClients(configs.value.clients ?? {}, {
+      rootDir: projectRoot,
+    }).map((c) => {
+      if (c.id === "workbuddy-client" || c.id === "codebuddy-intl-client") {
+        return {
+          ...c,
+          standaloneCli: Boolean(c.path && isStandaloneCodeBuddyCliPath(c.path)),
+          cloudOAuth: c.id === "codebuddy-intl-client" ? cloudOAuthIntl : cloudOAuthCn,
+        };
+      }
+      const envVars = CLIENT_AUTH_ENV[c.id];
+      return envVars
+        ? {
+            ...c,
+            authRequired: true,
+            authorized: envVars.every((k) => process.env[k] === "1"),
+          }
+        : c;
+    });
+    // 可选直连后端：不是可执行文件，但复用渠道管理卡片展示授权状态。
+    clients.push({
+      id: "trae-direct-client",
+      name: "Trae 直连",
+      platform: process.platform,
+      supportedPlatforms: ["darwin", "win32"],
+      found: traeDirect?.installed === true,
+      path: null,
+      source: traeDirect?.installed ? "auto" : "not_found",
+      envVar: "CORTEX_TRAE_DIRECT",
+      overridePath: null,
+      hint: "可选直连后端：读取 Trae CN 客户端登录态并自动续期，直接调用云端 llm_utils_chat；需显式授权（CORTEX_TRAE_DIRECT=1），当前仅支持国内版单账号、纯文本。",
+      authRequired: true,
+      authorized: traeDirect?.authorized === true,
+      modelCount: traeDirect?.modelCount ?? 0,
+      error: traeDirect?.error ?? null,
+    });
     return {
       revision: configs.revision,
       platform: process.platform,
-      clients: locateClients(configs.value.clients ?? {}, {
-        rootDir: projectRoot,
-      }).map((c) => {
-        if (c.id === "phanthy-client")
-          return {
-            ...c, ...pclPaths(),
-            engine: configs.value.clients?.["phanthy-client"]?.engine ?? "codex",
-          };
-        if (c.id === "workbuddy-client" || c.id === "codebuddy-intl-client") {
-          return {
-            ...c,
-            standaloneCli: Boolean(c.path && isStandaloneCodeBuddyCliPath(c.path)),
-            cloudOAuth: c.id === "codebuddy-intl-client" ? cloudOAuthIntl : cloudOAuthCn,
-          };
-        }
-        const envVars = CLIENT_AUTH_ENV[c.id];
-        return envVars
-          ? {
-              ...c,
-              authRequired: true,
-              authorized: envVars.every((k) => process.env[k] === "1"),
-            }
-          : c;
-      }),
+      clients,
     };
   };
   const oauthMatch = path.match(
@@ -516,18 +531,18 @@ export async function handleAdminApi(
     const expectedRevision = Number.isInteger(payload.revision)
       ? payload.revision
       : configs.revision;
-    const cleaned: Record<string, { path?: string; engine?: "opencode" | "codex" }> = {};
+    const cleaned: Record<string, { path?: string }> = {};
     for (const [cid, entry] of Object.entries(payload.clients) as [
       string,
       any,
     ][]) {
       const p = typeof entry?.path === "string" ? entry.path.trim() : "";
       if (p) cleaned[cid] = { path: p };
-      if (entry?.engine !== undefined) {
-        if (cid !== "phanthy-client" || !["codex", "opencode"].includes(entry.engine))
-          fail("invalid_request", "无效的 PhanthyWork 引擎");
-        (cleaned[cid] ??= {}).engine = entry.engine;
-      }
+      if (entry?.engine !== undefined)
+        fail(
+          "invalid_request",
+          "PhanthyWork 已改为 HTTP 直连，不再支持 engine 配置",
+        );
     }
     await configs.updateClients(cleaned, expectedRevision);
     if (!options.adapters) {

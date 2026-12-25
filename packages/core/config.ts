@@ -8,6 +8,7 @@ export const VALID_ADAPTERS = [
   "workbuddy-client",
   "codebuddy-intl-client",
   "trae-client",
+  "trae-direct-client",
   "qoder-client",
   "minimax-client",
   "lobsterai-client",
@@ -346,9 +347,11 @@ export function validateConfig(config: any) {
         Array.isArray(entry)
       )
         fail("invalid_config", "Invalid client override entry");
-      if (entry.engine !== undefined &&
-          (cid !== "phanthy-client" || !["codex", "opencode"].includes(entry.engine)))
-        fail("invalid_config", "Invalid PhanthyWork engine");
+      if (entry.engine !== undefined)
+        fail(
+          "invalid_config",
+          "PhanthyWork uses the desktop HTTP gateway; engine is no longer supported",
+        );
       if (
         entry.path !== undefined &&
         (typeof entry.path !== "string" || entry.path.length > 512)

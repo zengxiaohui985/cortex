@@ -158,6 +158,7 @@
             <option value="workbuddy-client">WorkBuddy</option>
             <option value="codebuddy-intl-client">WorkBuddy 国际版</option>
             <option value="trae-client">Trae</option>
+            <option value="trae-direct-client">Trae 直连</option>
             <option value="qoder-client">Qoder</option>
             <option value="minimax-client">MiniMax Code</option>
             <option value="lobsterai-client">LobsterAI</option>
@@ -1880,7 +1881,7 @@
         if (!Array.isArray(clientsState?.clients)) return true;
         const found = clientsState.clients.find((c) => c.id === backendId);
         if (!found) return true;
-        return Boolean(found.found || (found.id === "phanthy-client" && phanthyReady(found)) || found.cloudOAuth?.authorized);
+        return Boolean(found.found || found.cloudOAuth?.authorized);
       }
       function renderCheckins() {
         if (!checkinReport) return;
@@ -2468,6 +2469,7 @@
             "workbuddy-client": "WorkBuddy",
             "codebuddy-intl-client": "WorkBuddy 国际版",
             "trae-client": "Trae",
+            "trae-direct-client": "Trae 直连",
             "qoder-client": "Qoder",
             "minimax-client": "MiniMax Code",
             "lobsterai-client": "LobsterAI",
@@ -2504,6 +2506,7 @@
             "workbuddy-client",
           "codebuddy-intl-client",
             "trae-client",
+            "trae-direct-client",
             "qoder-client",
             "minimax-client",
             "lobsterai-client",
@@ -2520,7 +2523,9 @@
                 "small",
                 backend === "codex-client"
                   ? "支持文本、图片和思考摘要"
-                  : "支持文本、图片、思考摘要和工具调用",
+                  : backend === "trae-direct-client"
+                    ? "直连 Trae CN · 支持文本、思考摘要和工具调用（不含图片）"
+                    : "支持文本、图片、思考摘要和工具调用",
               ),
             );
             row.append(
@@ -2565,6 +2570,10 @@
           phanthy_service_error: "PhanthyWork 上游服务暂时不可用。",
           phanthy_invalid_request: "PhanthyWork 拒绝了请求参数。",
           phanthy_desktop_unavailable: "未能连接本机 PhanthyWork 模型服务，请检查桌面客户端或刷新渠道。",
+          phanthy_desktop_not_running: "PhanthyWork 桌面客户端未运行，请先打开并登录。",
+          phanthy_gateway_not_started: "PhanthyWork 桌面客户端已运行，但模型网关尚未启动；请在桌面端发起一次任意内核会话后重试。",
+          phanthy_gateway_ambiguous: "发现多个 PhanthyWork 候选网关，无法安全选择；可用 PHANTHY_GATEWAY_URL 指定。",
+          phanthy_credentials_unavailable: "未找到 PhanthyWork 登录凭证，请先登录桌面客户端。",
           phanthy_dns_failed: "无法解析 PhanthyWork 服务地址。",
           phanthy_connection_refused: "PhanthyWork 连接被拒绝。",
           phanthy_connection_reset: "PhanthyWork 连接被中断。",
@@ -2616,9 +2625,8 @@
           output_size_limit: "模型输出超过本机内存保护上限。",
           phanthy_plan_required: "当前 CLI 请求被拒绝，请检查账号套餐和模型权限。",
           phanthy_payment_required: "服务返回 402，请检查套餐和可用额度。",
-          phanthy_pcl_missing: "请先安装 PCL 和所选引擎的 CLI。",
           phanthy_catalog_unavailable:
-            "无法读取 PhanthyWork 模型列表，请检查所选 CLI 的安装和登录状态。",
+            "无法读取 PhanthyWork 模型列表，请检查桌面客户端的登录状态和网络连接。",
           phanthy_connection_failed:
             "与 PhanthyWork 的连接失败，请检查官方客户端；请求未自动重发。",
           phanthy_missing_finish:
@@ -2728,7 +2736,7 @@
           phanthy_header_timeout:
             "PhanthyWork 在 90 秒内没有返回响应，请检查客户端和网络。",
           phanthy_desktop_unavailable:
-            "未检测到运行中的 PhanthyWork 桌面客户端网关，请确认客户端已打开并登录。",
+            "未检测到运行中的 PhanthyWork 桌面客户端网关，请确认客户端已打开并登录，且已启动模型网关。",
           phanthy_catalog_timeout:
             "获取 PhanthyWork 模型目录超时，请检查网络连接。",
           downstream_closed: "调用方在响应结束前主动关闭了连接。",
@@ -3457,8 +3465,10 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
           ? "桌面目录有 " + items.length + " 个模型，初始化失败，暂时无法调用（" + (step || preview.runtimeReason) + "）"
           : info?.error === "catalog_timeout"
           ? "该渠道读取模型超过 15 秒，请检查客户端后重试。"
-          : info?.error === "phanthy_pcl_missing"
-          ? "未找到 PCL 或所选引擎，请在渠道管理检查 CLI 路径。"
+          : info?.error === "phanthy_desktop_not_running"
+          ? "PhanthyWork 桌面客户端未运行，请先打开并登录。"
+          : info?.error === "phanthy_gateway_not_started"
+          ? "桌面端已运行，但模型网关尚未启动；请在桌面端发起一次任意内核会话。"
           : info?.error === "minimax_login_required"
           ? "请先登录 MiniMax Code CLI，再刷新模型列表。"
           : info?.error
@@ -3489,6 +3499,7 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
           adjustable = [
             "codex-client",
             "trae-client",
+            "trae-direct-client",
             "minimax-client",
             "lobsterai-client",
             "doubao-client",
@@ -3540,6 +3551,7 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
         ["workbuddy-client", "WorkBuddy"],
         ["codebuddy-intl-client", "WorkBuddy 国际版"],
         ["trae-client", "Trae"],
+        ["trae-direct-client", "Trae 直连"],
         ["qoder-client", "Qoder"],
         ["minimax-client", "MiniMax Code"],
         ["lobsterai-client", "LobsterAI"],
@@ -3550,7 +3562,7 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
         if (!Array.isArray(clientsState?.clients)) return [];
         const foundIds = new Set(
           clientsState.clients
-            .filter((c) => c.id === "phanthy-client" ? phanthyReady(c) : c.found === true)
+            .filter((c) => c.found === true)
             .map((c) => c.id),
         );
         return BASE_RP_BACKENDS.filter(([id]) => foundIds.has(id));
@@ -5326,6 +5338,7 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
           const adjustable = [
               "codex-client",
               "trae-client",
+              "trae-direct-client",
               "minimax-client",
               "lobsterai-client",
               "doubao-client",
@@ -5967,6 +5980,7 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
         if (b === "codebuddy-intl-client") return "WorkBuddy 国际版";
         if (b === "phanthy-client") return "Phanthy";
         if (b === "trae-client") return "Trae";
+        if (b === "trae-direct-client") return "Trae 直连";
         if (b === "qoder-client") return "Qoder";
         if (b === "minimax-client") return "MiniMax Code";
         if (b === "lobsterai-client") return "LobsterAI";
@@ -6674,6 +6688,7 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
             ([
               "codex-client",
               "trae-client",
+              "trae-direct-client",
               "minimax-client",
               "lobsterai-client",
               "doubao-client",
@@ -7151,9 +7166,6 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
           if (view === "clients") notice(e.message, true);
         }
       }
-      function phanthyReady(c) {
-        return Boolean(c.pclPath && (c.engine === "opencode" ? c.openCodePath : c.codexPath));
-      }
       function renderClientsPanel() {
         const grid = $("clientsGrid");
         const tbody = $("providersBody");
@@ -7336,7 +7348,11 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
           const cMeta = text("div", "", "q-name-meta");
           cMeta.append(text("h3", item.name));
           const cSubText = item.id === "phanthy-client"
-            ? (item.engine === "opencode" ? "PCL + OpenCode ACP" : "PCL + Codex App Server")
+            ? "桌面端 HTTP 直连"
+            : item.id === "trae-direct-client"
+              ? (item.authorized
+                  ? `直连 · 已授权 · ${item.modelCount || 0} 个模型（单账号）`
+                  : "直连 · 未授权（需设置 CORTEX_TRAE_DIRECT=1）")
             : (item.id === "workbuddy-client" ||
                 item.id === "codebuddy-intl-client") &&
               item.standaloneCli
@@ -7353,7 +7369,12 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
           head.append(cNameWrap, headRight);
           const pathCode = text(
             "code",
-            item.path || "未发现可执行文件或桌面端路径",
+            item.path ||
+              (item.id === "trae-direct-client"
+                ? item.authorized
+                  ? "读取 Trae CN 登录态 · 自动续期 · 纯文本"
+                  : "尚未授权（CORTEX_TRAE_DIRECT=1）"
+                : "未发现可执行文件或桌面端路径"),
             "client-path-code",
           );
           if (item.path) pathCode.title = item.path;
@@ -7364,7 +7385,7 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
           input.value = item.overridePath || "";
           const saveBtn = text("button", "保存路径", "small");
           saveBtn.type = "button";
-          const saveClient = (button, engine) =>
+          const saveClient = (button) =>
             busy(button, async () => {
               const nextOverrides = {};
               for (const c of clientsState?.clients || []) {
@@ -7372,13 +7393,8 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
                   nextOverrides[c.id] = { path: c.overridePath };
               }
               const val = input.value.trim();
-              if (!engine) {
-                if (val) nextOverrides[item.id] = { path: val };
-                else delete nextOverrides[item.id];
-              }
-              const current = clientsState.clients.find(c => c.id === "phanthy-client");
-              if ((engine ?? current?.engine) === "opencode")
-                (nextOverrides["phanthy-client"] ??= {}).engine = "opencode";
+              if (val) nextOverrides[item.id] = { path: val };
+              else delete nextOverrides[item.id];
               const res = await api("clients", {
                 method: "PUT",
                 body: JSON.stringify({
@@ -7387,18 +7403,12 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
                 }),
               });
               clientsState = res;
-              if (engine) {
-                const id = "phanthy-client";
-                channelLoads.delete(id);
-                delete catalog[id];
-                void loadChannel(id, true).catch(e => notice(e.message, true));
-              }
               renderClientsPanel();
               await refresh();
               void loadQuotas(true);
               void loadCheckins(true);
               notice(
-                engine ? "已保存 PhanthyWork 引擎，新请求将使用所选引擎。" : val
+                val
                   ? `已保存 ${item.name} 自定义路径。`
                   : `已恢复 ${item.name} 自动发现。`,
               );
@@ -7422,28 +7432,8 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
           fold.append(sum, formRow);
           if (item.id === "phanthy-client") {
             headRight.replaceChildren(
-              badge(phanthyReady(item) ? "CLI 已发现" : "CLI 未齐备", phanthyReady(item) ? "good" : "warn"),
               badge(item.found ? "桌面端已发现" : "桌面端未找到", item.found ? "good" : "warn"),
             );
-            const choice = document.createElement("select");
-            choice.setAttribute("aria-label", "PhanthyWork 推理引擎");
-            choice.add(new Option("PCL + Codex App Server（默认）", "codex"));
-            choice.add(new Option("PCL + OpenCode ACP", "opencode"));
-            choice.value = item.engine || "codex";
-            const apply = text("button", "保存引擎", "small");
-            apply.type = "button";
-            apply.onclick = () => saveClient(apply, choice.value);
-            const row = text("div", "", "client-override-row");
-            row.append(choice, apply);
-            const paths = text("code", "", "client-path-code");
-            choice.onchange = () => {
-              const cli = choice.value === "opencode"
-                ? item.openCodePath || "未找到 opencode"
-                : item.codexPath || "未找到 codex";
-              paths.textContent = [item.pclPath || "未找到 pcl", cli].join(" · ");
-              apply.disabled = choice.value === item.engine || !phanthyReady({ ...item, engine: choice.value });
-            };
-            choice.onchange();
             sum.textContent = "桌面端路径设置";
             const desktopNote = !item.found && item.overridePath
               ? text("div", item.hint || `手动指定的路径不存在：${item.overridePath}`, "q-tier")
@@ -7451,9 +7441,8 @@ row.append(target, strategyCell, poolCell, capacity, statusCellEl, actionCell);
             if (desktopNote) desktopNote.style.color = "var(--danger, #dc2626)";
             card.append(
               head,
-              row, paths,
-              text("div", "默认使用 Codex CLI。仅安装了 OpenCode 时，请手动切换引擎。切换后新请求会创建新会话。", "q-tier"),
-              text("div", "桌面端 · 用于签到", "q-tier"),
+              text("div", "HTTP 直连 · 通过 PhanthyWork 桌面客户端的本机模型网关调用，请求头按官方桌面端风格构造（不含 cortex）。", "q-tier"),
+              text("div", "需打开并登录桌面端，并已启动模型网关（在桌面端发起一次任意内核会话）；桌面端也用于签到。", "q-tier"),
               pathCode,
               ...(desktopNote ? [desktopNote] : []),
               fold,

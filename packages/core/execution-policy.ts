@@ -35,6 +35,11 @@ export const executionPolicies = {
     isolation: "process",
     source: "official_cli_exec_per_turn_resumable_session",
   },
+  "trae-direct-client": {
+    concurrency: "global",
+    isolation: "request",
+    source: "trae_direct_upstream_http_single_account",
+  },
   "qoder-client": {
     concurrency: "global",
     isolation: "process",

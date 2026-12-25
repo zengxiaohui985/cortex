@@ -16,6 +16,7 @@ import {
   inspectTrae,
   verifyTraeBinary,
 } from "../backend-adapters/trae-client.ts";
+import { inspectTraeDirect } from "../backend-adapters/trae-direct-client.ts";
 import {
   discoverCodeBuddyCli,
   discoverWorkBuddyDesktop,
@@ -44,7 +45,7 @@ export const verifiedClients = {
   codex: "0.165.0-alpha.1.2",
   antigravity: "1.5.30",
   opencode: "1.18.31",
-  phanthy: "2.54.0",
+  phanthy: "2.56.1",
   workbuddy: "5.8.3",
   trae: "0.218.0",
   qoder: "0.6.1",
@@ -188,6 +189,7 @@ export class ReadinessService {
       "codebuddy-intl-client": () => inspectCodeBuddyIntl(),
       "phanthy-client": options.phanthyProbe ?? inspectPhanthy,
       "trae-client": () => inspectTrae(options.useSharedPool === true),
+      "trae-direct-client": (refresh = false) => inspectTraeDirect(refresh),
       "qoder-client": () => inspectQoder(),
       "minimax-client": (refresh = false) => inspectMiniMax(refresh),
       "lobsterai-client": (refresh = false) => inspectLobsterAI(refresh),
@@ -268,8 +270,12 @@ export class ReadinessService {
           ready: false,
           code:
             error instanceof BackendError &&
-            error.code === "invalid_upstream_response"
-              ? "catalog_incompatible"
+            error.code === "trae_unavailable" &&
+            error.reason?.startsWith("trae_direct_")
+              ? error.reason
+              : error instanceof BackendError &&
+                  error.code === "invalid_upstream_response"
+                ? "catalog_incompatible"
               : error instanceof BackendError &&
                   error.code === "workbuddy_runtime_dormant"
                 ? "workbuddy_runtime_dormant"

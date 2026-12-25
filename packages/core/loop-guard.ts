@@ -11,6 +11,7 @@ export const GATEWAY_INSTANCE_ID = randomBytes(8).toString("hex");
  */
 const EXTRA_TOKEN_ALIASES: Record<string, string[]> = {
   phanthywork: ["aether", "phanthy"],
+  "trae-direct": ["trae", "traecli", "traework"],
   minimax: ["mcode", "minimax-code"],
   codex: ["codex-cli", "codex_cli", "codex_cli_rs"],
   lobsterai: ["lobsterai-desktop", "youdao-lobsterai"],

@@ -32,6 +32,32 @@ export function failureAdvice(
       action: "sign_in",
       message: "请先登录对应的本机客户端，再提交尚未发送的请求。",
     };
+  if (reason === "trae_direct_unauthorized")
+    return {
+      action: "authorize_trae_direct",
+      message:
+        "Trae 直连尚未授权：在 .env 设置 CORTEX_TRAE_DIRECT=1 并重启 Cortex，或在渠道管理点击一键授权。",
+    };
+  if (
+    reason === "trae_direct_login_required" ||
+    reason === "trae_direct_device_missing"
+  )
+    return {
+      action: "sign_in",
+      message: "请先在 Trae CN 客户端完成登录并保持登录态，再重试直连请求。",
+    };
+  if (reason === "trae_direct_catalog_unavailable")
+    return {
+      action: "open_client",
+      message:
+        "请打开并登录 Trae CN 客户端刷新模型列表，然后在渠道管理重新扫描或刷新目录。",
+    };
+  if (reason === "trae_direct_access_rejected")
+    return {
+      action: "use_cli_route",
+      message:
+        "Trae 直连端点拒绝了本账号的 llm_utils_chat 请求；请改用官方 CLI 路由（trae-client）或稍后重试。",
+    };
   if (reason === "catalog_incompatible")
     return {
       action: "check_compatibility",

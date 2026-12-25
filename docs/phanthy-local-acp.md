@@ -1,23 +1,40 @@
-# PhanthyWork 推理渠道
+# PhanthyWork 推理渠道（桌面 HTTP 直连）
 
-默认使用 PCL + Codex App Server。安装并登录 PCL，确保运行 Cortex 的系统用户能执行 pcl 和 codex。首次使用无需选择引擎，也无需启动 OpenCode 或 PhanthyWork 桌面端。Cortex 不代装 CLI。签到和积分查询维持原有流程。
+PhanthyWork 推理渠道通过官方桌面客户端 `claude-sidecar` 提供的本机回环 HTTP 网关直连，与官方内核使用同一个 `/v1` 接口。Cortex 作为模型客户端调用 `/v1/chat/completions`，工具调用、思考强度和上下文由 Cortex 控制；不再使用 PCL 的 Codex App Server / OpenCode ACP 引擎。
 
-如果希望使用 OpenCode，在「渠道管理 → PhanthyWork」选择 PCL + OpenCode ACP 并保存。两个引擎均保留 phanthy/模型名 映射。切换只影响新请求，现有推理结束后再释放旧进程。新引擎会建立独立会话。缺少软件、模型不可用或套餐拒绝时不会自动切换引擎。
+## 使用前提
 
-配置字段为 clients["phanthy-client"].engine，可选 codex（默认）或 opencode。Codeo ACP 已从推理渠道移除。
+1. 安装并登录 PhanthyWork 桌面客户端。
+2. 打开桌面客户端，并在桌面端发起一次任意内核会话（例如 Codex、phanthy-codeo、phanthy-code 或 Claude Code），以启动本机模型网关。
+3. Cortex 以当前系统用户运行，能够读取桌面端写入的凭证（macOS 钥匙串 `phanthy code-credentials`，或 `~/.phanthy-code/.credentials.json`）。
 
-- Codex 通过 pcl codex app-server --stdio 启动。专属进程独立于 Cortex 原有 Codex 渠道。发送消息前核对 phanthy_launcher 和实际模型。相同任务、相同模型且历史前缀匹配时复用线程。按上游返回值记录用量和缓存，未返回的数据不做估算。
-- OpenCode 通过 pcl opencode acp --pure 启动。仅接受 phanthy_launcher_compatible、phanthy_launcher_openai、phanthy_launcher_anthropic 三个来源。选模未确认时停止。
+网关端口由桌面端随机分配，Cortex 自动发现，无需手工配置；需要时可用 `PHANTHY_GATEWAY_URL=http://127.0.0.1:<port>/v1` 明确指定。模型映射直接使用模型 ID（例如 `Phano-6.2s`），不再带 `phanthy/` 前缀。
 
-## Windows 验证
+## 请求头与官方客户端一致
 
-在项目根目录使用运行 Cortex 的 Windows 用户。第一条只读目录并创建临时空线程。第二条验证正式适配器并发送一次简短请求。第三条验证 OpenCode 备选引擎。真实推理可能消耗积分。
+模型请求头参考官方客户端构造（`x-phanthy-client-source` 采用桌面 sidecar 自身调用的 `desktop` 风格，省略 `x-phanthy-client`），不包含任何 `cortex` 字样：
 
-    node scripts/check-pcl-codex.mjs --catalog
-    node scripts/check-phanthy-pcl.mjs Phai-A1
-    node scripts/check-phanthy-pcl.mjs Phai-A1 --opencode
+- `Authorization: Bearer <access token>`
+- `User-Agent: phanthy-codeo/<version>`
+- `x-phanthy-product: phanthy_code`
+- `x-phanthy-client-source: desktop`（按桌面 sidecar 自身调用的头风格；不发送 `x-phanthy-client`）
+- `x-phanthy-session: <会话 ID>`（使用 Cortex 跨轮稳定的 `conv_<uuid>` 会话标识）
+- `x-phanthy-request: <每请求 UUID>`
+- `x-phanthy-cli-device: <设备信息 base64url JSON>`（缓存 10 分钟，异步生成）
+- 可选 `x-phanthy-project`（仅当配置 `PHANTHY_PROJECT_ID`）
 
-已在 Windows 用独立验证工具完成 Phai-A1、deepseek-v4.1-flash-1017 两个模型的推理。Phai-A1 两轮上下文验证通过，缓存读取计数为 0。正式部署仍需在目标 Windows 服务中验证。
+模型目录请求为 `GET https://code.phanthy.com/api/phanthy_code/models`，头为 `Authorization`、`User-Agent: phanthy-codeo/<version>`、`x-phanthy-product: phanthy_code`。
+
+桌面端网关负责附加 proof 签名和桌面会话头，Cortex 不会自行发送任何 `x-phanthy-desktop-session` / `x-phanthy-proof-*` 头。
+
+## 行为说明
+
+- 模型目录缓存 60 秒；远程失败时优先保留内存中的上一份目录，其次读取 `~/.phanthy-code/phanthywork-models-cache.json`。401/403 明确报告鉴权拒绝，不静默使用旧缓存。
+- 思考强度档位使用目录中的 `capabilities.reasoning_efforts`（缺失时回退到 `glm_reasoning_effort` 与已验证模型规则）。
+- 模型输出上限取自 `max_output_tokens` 或 `limits.max_output_tokens`；缺失时默认 16384。
+- 聊天请求返回 401 时强制刷新一次 Token 并重放一次；其他 HTTP 状态不自动重发。403 会在错误信息中附带安全白名单内的错误码或 `x-phanthy-lease-reason`。
+- 刷新后的 Token 只写入 `~/.phanthy-code/.credentials.json`（0600），不通过 `security` 命令行参数传递。
+- 网关发现区分“桌面客户端未运行”（`phanthy_desktop_not_running`）和“桌面已运行但模型网关未启动”（`phanthy_gateway_not_started`）。
 
 ## 独立终端任务（与 Cortex 推理渠道无关）
 
@@ -28,7 +45,7 @@ node scripts/phanthy-acp-check.mjs
 npm run phanthy:agent -- "/path/to/project"
 ```
 
-管理台的渠道发现分别展示 CLI 和桌面端。路径存在只表示发现安装。独立任务优先选择用户 Bun 目录，其次是 PATH、Windows 用户 npm 目录和 macOS 常见安装路径。可以用环境变量 `CORTEX_PHANTHY_CODEO` 指定可执行文件绝对路径，指定错误时停止。Cortex 不安装 CLI，不固定版本，不处理登录凭据。
+独立任务优先选择用户 Bun 目录，其次是 PATH、Windows 用户 npm 目录和 macOS 常见安装路径。可以用环境变量 `CORTEX_PHANTHY_CODEO` 指定可执行文件绝对路径，指定错误时停止。Cortex 不安装 CLI，不固定版本，不处理登录凭据。
 
 确认目录后，输入 `/models` 列出模型，用 `/model 3` 选择当前列表的第三项。直接输入任务。Ctrl+C 请求取消生成，`/exit` 结束。恢复时把启动后显示的会话 ID 作为第二个参数，使用同一目录。输入、输出和缓存读取按 CLI 当轮响应显示，缺失时显示横线。
 

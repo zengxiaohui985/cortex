@@ -620,6 +620,7 @@ export async function handleChatCompletions(
           "codex-client",
           "phanthy-client",
           "trae-client",
+          "trae-direct-client",
           "minimax-client",
           "lobsterai-client",
           "doubao-client",

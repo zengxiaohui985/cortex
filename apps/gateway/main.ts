@@ -28,10 +28,12 @@ import {
   disposeQoderSessions,
 } from "../../packages/backend-adapters/qoder-client.ts";
 import { TraeAdapter } from "../../packages/backend-adapters/trae.ts";
+import { TraeDirectAdapter } from "../../packages/backend-adapters/trae-direct-client.ts";
 import {
   traeModels,
   sharedTraeServer,
 } from "../../packages/backend-adapters/trae-client.ts";
+import { traeDirectModels } from "../../packages/backend-adapters/trae-direct-client.ts";
 import { WorkBuddyAdapter } from "../../packages/backend-adapters/workbuddy.ts";
 import {
   codeBuddyIntlClient,
@@ -90,7 +92,8 @@ import { InferenceKeys } from "../../packages/core/keys.ts";
 import { applyClientOverrides } from "../../packages/core/locator.ts";
 import { OpenAICompatibleAdapter } from "../../packages/backend-adapters/openai-compatible.ts";
 import {
-  createPhanthyBackend,
+  PhanthyAdapter,
+  phanthyClient,
 } from "../../packages/backend-adapters/phanthy.ts";
 const defaultAdapters: Record<string, any> = {
   "minimax-client": new MiniMaxAdapter(),
@@ -105,6 +108,7 @@ const defaultAdapters: Record<string, any> = {
     region: "intl",
   }),
   "trae-client": new TraeAdapter(),
+  "trae-direct-client": new TraeDirectAdapter(),
   "qoder-client": new QoderAdapter(),
   "lobsterai-client": new LobsterAIAdapter(),
   "doubao-client": new DoubaoAdapter(),
@@ -126,30 +130,22 @@ export function createGateway(
   const adapters: Record<string, any> = {
     ...(options.adapters ?? defaultAdapters),
   };
-  const selectedEngine = () => configs.value.clients?.["phanthy-client"]?.engine ?? "codex";
-  let phanthy = createPhanthyBackend(selectedEngine());
-  if (!options.adapters) adapters["phanthy-client"] = phanthy.adapter;
+  const phanthyAdapter = new PhanthyAdapter(phanthyClient);
+  if (!options.adapters) adapters["phanthy-client"] = phanthyAdapter;
   const catalogSwr = new ModelCatalog();
   const syncPhanthy = () => {
-    const engine = selectedEngine();
-    if (engine === phanthy.engine) {
-      phanthy.client.invalidate();
-      catalogSwr.invalidate("phanthy-client");
-      return;
-    }
-    phanthy.adapter.retire();
-    phanthy = createPhanthyBackend(engine);
-    adapters["phanthy-client"] = phanthy.adapter;
+    phanthyClient.invalidate();
     catalogSwr.invalidate("phanthy-client");
   };
   const loadCatalogSnapshot = (force = false, only?: string) => {
     const loaders: Record<string, () => Promise<any[]>> = {
       "codex-client": () => codexModels(),
       "antigravity-client": () => antigravityModels(undefined, force),
-      "phanthy-client": () => phanthy.client.models(force),
+      "phanthy-client": () => phanthyClient.models(force),
       "workbuddy-client": () => workBuddyClient.adminModels(force),
       "codebuddy-intl-client": () => codeBuddyIntlClient.adminModels(force),
       "trae-client": () => traeModels(force),
+      "trae-direct-client": () => traeDirectModels(force),
       "qoder-client": () => qoderModels(force),
       "minimax-client": () => miniMaxModels(force),
       "lobsterai-client": () => lobsterAIModels(force),
@@ -220,7 +216,7 @@ export function createGateway(
     options.readiness ??
     (!options.adapters ? new ReadinessService({
       useSharedPool: true,
-      phanthyProbe: async (refresh = false) => ({ models: await phanthy.client.models(refresh) }),
+      phanthyProbe: async (refresh = false) => ({ models: await phanthyClient.models(refresh) }),
     }) : null);
   // Read-only inspection: startup never performs model inference or changes login.
   if (options.reportStartup && readiness) void (readiness as ReadinessService)
@@ -250,6 +246,7 @@ export function createGateway(
             "workbuddy-client": readWorkBuddyCredits,
             "codebuddy-intl-client": readCodeBuddyIntlCredits,
             "trae-client": readTraeQuota,
+            "trae-direct-client": readTraeQuota,
             "qoder-client": readQoderQuota,
             "minimax-client": readMiniMaxQuota,
             "lobsterai-client": readLobsterAIQuota,
@@ -572,7 +569,7 @@ export function createGateway(
     checkins.start();
   });
   server.on("close", () => {
-    phanthy.adapter.retire();
+    phanthyClient.invalidate();
     checkins.stop();
     if (!options.store) store.close();
   });

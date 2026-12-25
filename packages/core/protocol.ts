@@ -1,4 +1,4 @@
-import { parseToolJson } from "./tool-json.ts";
+import { parseToolJson, toolJsonCorrectionHint } from "./tool-json.ts";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { inflateRawSync } from "node:zlib";
 import { Ajv } from "ajv";
@@ -641,6 +641,132 @@ export function compileTools(tools: any) {
   }
   return result;
 }
+/**
+ * Normalize safe equivalent tool arguments (drop optional explicit `null`,
+ * coerce lossless numeric/boolean strings when required by the JSON Schema)
+ * and build a schema-only repair hint on failure (never exposing user values).
+ */
+function normalizeAndValidateToolArgs(
+  tool: { spec: any; validate: any },
+  name: string,
+  args: any,
+  errorReason: "invalid_arguments" | "native_invalid_arguments",
+  diagnostics: Record<string, number> = {},
+): any {
+  if (!args || typeof args !== "object" || Array.isArray(args)) {
+    throw new BackendError(
+      "invalid_tool_response",
+      errorReason === "native_invalid_arguments"
+        ? "Native tool name, ID or arguments are invalid"
+        : "Unknown tool name or arguments failed JSON Schema validation",
+      errorReason,
+      {
+        diagnostics:
+          errorReason === "native_invalid_arguments"
+            ? { ...diagnostics, native_tool_error: 4 }
+            : diagnostics,
+        repairHint: `Tool "${name}" arguments must be a JSON object matching the schema.`,
+      },
+    );
+  }
+  let normalizedArgs = args;
+  if (!tool.validate(normalizedArgs)) {
+    const schema = tool.spec?.function?.parameters;
+    const requiredSet = new Set<string>(
+      Array.isArray(schema?.required) ? schema.required : [],
+    );
+    const props =
+      schema?.properties && typeof schema.properties === "object"
+        ? schema.properties
+        : undefined;
+    const candidate: Record<string, any> = {};
+    let changed = false;
+    for (const [k, v] of Object.entries(normalizedArgs as Record<string, any>)) {
+      if (v === null && !requiredSet.has(k)) {
+        changed = true;
+        continue;
+      }
+      const propSchema = props?.[k];
+      const propType = propSchema?.type;
+      if (typeof v === "string") {
+        if (
+          (propType === "integer" || propType === "number") &&
+          /^-?\d+(?:\.\d+)?$/.test(v.trim())
+        ) {
+          const num = Number(v.trim());
+          if (
+            Number.isFinite(num) &&
+            (propType === "number" || Number.isInteger(num))
+          ) {
+            candidate[k] = num;
+            changed = true;
+            continue;
+          }
+        }
+        if (propType === "boolean") {
+          const lower = v.trim().toLowerCase();
+          if (lower === "true" || lower === "false") {
+            candidate[k] = lower === "true";
+            changed = true;
+            continue;
+          }
+        }
+      }
+      candidate[k] = v;
+    }
+    if (changed && tool.validate(candidate)) {
+      return candidate;
+    }
+    // Re-run on original args so tool.validate.errors reflects the real failure.
+    tool.validate(normalizedArgs);
+  }
+  if (!tool.validate(normalizedArgs)) {
+    const ajvErr = Array.isArray(tool.validate.errors)
+      ? tool.validate.errors[0]
+      : undefined;
+    let detail = "arguments must match the tool's JSON Schema";
+    if (ajvErr) {
+      const path =
+        typeof ajvErr.instancePath === "string" && ajvErr.instancePath
+          ? ` at "${ajvErr.instancePath}"`
+          : "";
+      if (
+        ajvErr.keyword === "required" &&
+        typeof ajvErr.params?.missingProperty === "string"
+      ) {
+        detail = `missing required property "${ajvErr.params.missingProperty}"${path}`;
+      } else if (
+        ajvErr.keyword === "additionalProperties" &&
+        typeof ajvErr.params?.additionalProperty === "string"
+      ) {
+        detail = `unexpected property "${ajvErr.params.additionalProperty}"${path}`;
+      } else if (
+        ajvErr.keyword === "type" &&
+        typeof ajvErr.params?.type === "string"
+      ) {
+        detail = `expected type "${ajvErr.params.type}"${path}`;
+      } else if (typeof ajvErr.keyword === "string") {
+        detail = `failed "${ajvErr.keyword}" check${path}`;
+      }
+    }
+    throw new BackendError(
+      "invalid_tool_response",
+      errorReason === "native_invalid_arguments"
+        ? "Native tool name, ID or arguments are invalid"
+        : "Unknown tool name or arguments failed JSON Schema validation",
+      errorReason,
+      {
+        diagnostics:
+          errorReason === "native_invalid_arguments"
+            ? { ...diagnostics, native_tool_error: 5 }
+            : diagnostics,
+        repairHint: `Tool "${name}" arguments failed JSON Schema validation (${detail}). Check the tool schema and return valid arguments.`,
+      },
+    );
+  }
+  return normalizedArgs;
+}
+
 /** Only releases negotiated plain text. Function-call JSON stays fully buffered. */
 export class DelimitedTextStream {
   buffer = "";
@@ -1062,74 +1188,12 @@ export function toolProtocol(
         }
         if (args === undefined) args = {};
         const tool = typeof name === "string" ? tools.get(name) : undefined;
-        let normalizedArgs = args;
-        if (
-          tool &&
-          normalizedArgs &&
-          typeof normalizedArgs === "object" &&
-          !Array.isArray(normalizedArgs) &&
-          !tool.validate(normalizedArgs)
-        ) {
-          const schema = tool.spec?.function?.parameters;
-          const requiredSet = new Set<string>(
-            Array.isArray(schema?.required) ? schema.required : [],
-          );
-          const props =
-            schema?.properties && typeof schema.properties === "object"
-              ? schema.properties
-              : undefined;
-          const candidate: Record<string, any> = {};
-          let changed = false;
-          for (const [k, v] of Object.entries(normalizedArgs as Record<string, any>)) {
-            if (v === null && !requiredSet.has(k)) {
-              changed = true;
-              continue;
-            }
-            const propSchema = props?.[k];
-            const propType = propSchema?.type;
-            if (typeof v === "string") {
-              if (
-                (propType === "integer" || propType === "number") &&
-                /^-?\d+(?:\.\d+)?$/.test(v.trim())
-              ) {
-                const num = Number(v.trim());
-                if (
-                  Number.isFinite(num) &&
-                  (propType === "number" || Number.isInteger(num))
-                ) {
-                  candidate[k] = num;
-                  changed = true;
-                  continue;
-                }
-              }
-              if (propType === "boolean") {
-                const lower = v.trim().toLowerCase();
-                if (lower === "true" || lower === "false") {
-                  candidate[k] = lower === "true";
-                  changed = true;
-                  continue;
-                }
-              }
-            }
-            candidate[k] = v;
-          }
-          if (changed && tool.validate(candidate)) {
-            normalizedArgs = candidate;
-          } else {
-            // Re-run on original args so tool.validate.errors reflects the real failure.
-            tool.validate(normalizedArgs);
-          }
-        }
         if (
           !rawCall ||
           typeof rawCall !== "object" ||
           Array.isArray(rawCall) ||
           !tool ||
-          !normalizedArgs ||
-          typeof normalizedArgs !== "object" ||
-          Array.isArray(normalizedArgs) ||
-          Object.keys(rawCall).some((k) => !allowedCallKeys.has(k)) ||
-          !tool.validate(normalizedArgs)
+          Object.keys(rawCall).some((k) => !allowedCallKeys.has(k))
         ) {
           if (!tool) {
             throw new BackendError(
@@ -1142,43 +1206,21 @@ export function toolProtocol(
               },
             );
           }
-          const ajvErr = Array.isArray(tool.validate.errors)
-            ? tool.validate.errors[0]
-            : undefined;
-          let detail = "arguments must match the tool's JSON Schema";
-          if (ajvErr) {
-            const path =
-              typeof ajvErr.instancePath === "string" && ajvErr.instancePath
-                ? ` at "${ajvErr.instancePath}"`
-                : "";
-            if (
-              ajvErr.keyword === "required" &&
-              typeof ajvErr.params?.missingProperty === "string"
-            ) {
-              detail = `missing required property "${ajvErr.params.missingProperty}"${path}`;
-            } else if (
-              ajvErr.keyword === "additionalProperties" &&
-              typeof ajvErr.params?.additionalProperty === "string"
-            ) {
-              detail = `unexpected property "${ajvErr.params.additionalProperty}"${path}`;
-            } else if (
-              ajvErr.keyword === "type" &&
-              typeof ajvErr.params?.type === "string"
-            ) {
-              detail = `expected type "${ajvErr.params.type}"${path}`;
-            } else if (typeof ajvErr.keyword === "string") {
-              detail = `failed "${ajvErr.keyword}" check${path}`;
-            }
-          }
           throw new BackendError(
             "invalid_tool_response",
             "Unknown tool name or arguments failed JSON Schema validation",
             "invalid_arguments",
             {
-              repairHint: `Tool "${name as string}" arguments failed JSON Schema validation (${detail}). Check the Definitions above and return valid arguments inside the exact envelope.`,
+              repairHint: `Tool "${name as string}" call object had unexpected keys. Check the Definitions above and return valid arguments inside the exact envelope.`,
             },
           );
         }
+        const normalizedArgs = normalizeAndValidateToolArgs(
+          tool,
+          name as string,
+          args,
+          "invalid_arguments",
+        );
         if (typeof choice === "object" && name !== choice.function.name)
           fail(
             "invalid_tool_response",
@@ -1234,30 +1276,62 @@ export function nativeToolResult(
         !c.function.arguments.trim()
           ? "{}"
           : c.function.arguments;
-      args = JSON.parse(rawArgs);
-    } catch {
-      fail(
+      args = typeof rawArgs === "string" ? parseToolJson(rawArgs) : rawArgs;
+    } catch (error) {
+      const diagnostics =
+        error instanceof BackendError ? error.diagnostics : {};
+      const hint =
+        error instanceof BackendError
+          ? toolJsonCorrectionHint(error.diagnostics)
+          : "";
+      throw new BackendError(
         "invalid_tool_response",
         "Invalid native tool JSON",
         "native_invalid_json",
+        { diagnostics, ...(hint ? { repairHint: hint } : {}) },
       );
     }
-    if (
-      typeof c.id !== "string" ||
-      !c.id ||
-      ids.has(c.id) ||
-      c.type !== "function" ||
-      !tool ||
-      !args ||
-      typeof args !== "object" ||
-      Array.isArray(args) ||
-      !tool.validate(args)
-    )
-      fail(
+    if (typeof c?.id !== "string" || !c.id || ids.has(c.id)) {
+      throw new BackendError(
         "invalid_tool_response",
         "Native tool name, ID or arguments are invalid",
         "native_invalid_arguments",
+        {
+          diagnostics: { native_tool_error: 1 },
+          repairHint:
+            "Every tool call must include a unique non-empty call ID.",
+        },
       );
+    }
+    if (c.type !== "function") {
+      throw new BackendError(
+        "invalid_tool_response",
+        "Native tool name, ID or arguments are invalid",
+        "native_invalid_arguments",
+        {
+          diagnostics: { native_tool_error: 2 },
+          repairHint: 'Every tool call must use type "function".',
+        },
+      );
+    }
+    if (!tool) {
+      throw new BackendError(
+        "invalid_tool_response",
+        "Native tool name, ID or arguments are invalid",
+        "native_invalid_arguments",
+        {
+          diagnostics: { native_tool_error: 3 },
+          repairHint:
+            "Your previous tool call used an unknown function name. Choose ONLY an exact declared tool name.",
+        },
+      );
+    }
+    const normalizedArgs = normalizeAndValidateToolArgs(
+      tool,
+      c.function.name,
+      args,
+      "native_invalid_arguments",
+    );
     if (typeof choice === "object" && c.function.name !== choice.function.name)
       fail(
         "invalid_tool_response",
@@ -1270,7 +1344,7 @@ export function nativeToolResult(
     canonicalCalls.push({
       id: c.id,
       type: "function",
-      function: { name: c.function.name, arguments: stable(args) },
+      function: { name: c.function.name, arguments: stable(normalizedArgs) },
     });
   }
   // Clients can omit whitespace-only assistant content on a tool turn.

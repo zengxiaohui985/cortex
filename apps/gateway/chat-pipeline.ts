@@ -902,19 +902,31 @@ export async function handleChatCompletions(
                         ? {
                             nativeChat: {
                               ...value,
-                              messages: value.messages.map((m: any) => ({
-                                role: m.role,
-                                content: m.content,
-                                ...(m.tool_calls
-                                  ? { tool_calls: m.tool_calls }
-                                  : {}),
-                                ...(m.tool_call_id
-                                  ? { tool_call_id: m.tool_call_id }
-                                  : {}),
-                                ...(typeof m.reasoning_content === "string"
-                                  ? { reasoning_content: m.reasoning_content }
-                                  : {}),
-                              })),
+                              messages: [
+                                ...value.messages.map((m: any) => ({
+                                  role: m.role,
+                                  content: m.content,
+                                  ...(m.tool_calls
+                                    ? { tool_calls: m.tool_calls }
+                                    : {}),
+                                  ...(m.tool_call_id
+                                    ? { tool_call_id: m.tool_call_id }
+                                    : {}),
+                                  ...(typeof m.reasoning_content === "string"
+                                    ? { reasoning_content: m.reasoning_content }
+                                    : {}),
+                                })),
+                                ...(attempt && correctionHint
+                                  ? [
+                                      {
+                                        role: "system",
+                                        content:
+                                          "The previous model attempt failed tool validation before any tool was executed. " +
+                                          correctionHint,
+                                      },
+                                    ]
+                                  : []),
+                              ],
                               tools: [...tools.values()].map((t) => t.spec),
                             },
                           }
@@ -1097,7 +1109,10 @@ export async function handleChatCompletions(
                         error.diagnostics[key] >= 0
                       )
                         requestShape[key] = error.diagnostics[key];
-                    if (error.reason === "invalid_json")
+                    if (
+                      error.reason === "invalid_json" ||
+                      error.reason === "native_invalid_json"
+                    )
                       requestShape.tool_json_failures =
                         (requestShape.tool_json_failures ?? 0) + 1;
                   }
@@ -1113,6 +1128,9 @@ export async function handleChatCompletions(
                       "invalid_structure",
                       "invalid_arguments",
                       "unknown_tool",
+                      "native_invalid_json",
+                      "native_invalid_arguments",
+                      "native_invalid_structure",
                       "call_required",
                       "wrong_tool",
                     ].includes(error.reason ?? "");
@@ -1122,19 +1140,22 @@ export async function handleChatCompletions(
                     error.completionKnown &&
                     error.retryable;
                   const elapsedMs = Date.now() - started;
+                  const remainingMs = requestBudgetMs - elapsedMs;
                   const correctionDelayMs = 250;
+                  const hasRepairBudget =
+                    elapsedMs + correctionDelayMs < requestBudgetMs &&
+                    (elapsedMs < 120_000 || remainingMs >= elapsedMs * 1.25);
                   const canRepair =
                     attempt === 0 &&
                     selected.adapter !== "doubao-client" &&
-                    !nativeTools &&
                     protocol &&
                     (!res.headersSent ||
                       (!!value.stream && firstContentMs === null)) &&
                     firstContentMs === null &&
                     !res.destroyed &&
                     !cancel.signal.aborted &&
-                    elapsedMs + correctionDelayMs < requestBudgetMs &&
-                    (formatFailure || elapsedMs < 45000);
+                    hasRepairBudget &&
+                    (formatFailure || (!nativeTools && elapsedMs < 45000));
                   if (!canRepair || (!formatFailure && !terminalTransient))
                     throw error;
                   correctionHint =
@@ -1149,12 +1170,11 @@ export async function handleChatCompletions(
                             ? error.diagnostics.tool_structure_error === 4
                               ? "Your previous response exceeded the maximum parallel tool calls limit (64). Split into fewer tool calls inside {\"text\":\"\",\"calls\":[...]}."
                               : "Your previous JSON object had an invalid top-level structure. Return ONLY <gateway_result_...>{\"text\":\"\",\"calls\":[{\"name\":\"...\",\"arguments\":{}}]}</gateway_result_...> with ONLY the keys \"text\" (string) and \"calls\" (array)."
-                            : "Return ONLY the exact required envelope with valid JSON structure.")
+                            : "Return valid tool call JSON matching the declared tool schema.")
                       : "";
                   if (formatFailure) {
                     requestShape.format_repair_started_ms = elapsedMs;
-                    requestShape.format_repair_remaining_ms =
-                      requestBudgetMs - elapsedMs;
+                    requestShape.format_repair_remaining_ms = remainingMs;
                   }
                   try {
                     await delay(correctionDelayMs, undefined, {
@@ -1168,11 +1188,13 @@ export async function handleChatCompletions(
                   requestShape[
                     formatFailure ? "format_repairs" : "terminal_retries"
                   ] = 1;
-                  protocol = toolProtocol(
-                    tools,
-                    value.tool_choice ?? "auto",
-                    value.parallel_tool_calls ?? true,
-                  );
+                  if (!nativeTools) {
+                    protocol = toolProtocol(
+                      tools,
+                      value.tool_choice ?? "auto",
+                      value.parallel_tool_calls ?? true,
+                    );
+                  }
                 }
               }
               throw new BackendError(

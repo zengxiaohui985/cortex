@@ -4,7 +4,11 @@ import { once } from "node:events";
 import { createGateway } from "../apps/gateway/main.ts";
 import { RequestStore } from "../packages/core/store.ts";
 import { BackendError } from "../packages/backend-adapters/error.ts";
-import { compileTools, toolProtocol } from "../packages/core/protocol.ts";
+import {
+  compileTools,
+  nativeToolResult,
+  toolProtocol,
+} from "../packages/core/protocol.ts";
 import {
   parseToolJson,
   toolJsonCorrectionHint,
@@ -684,4 +688,227 @@ test("protocol tolerates missing closing nonce tag, optional null args, and loss
     path: "a.ts",
     recursive: true,
   });
+});
+
+test("nativeToolResult normalizes optional null/scalars, repairs minor JSON tails, and diagnoses exact failures", () => {
+  const readTool = {
+    type: "function",
+    function: {
+      name: "read_file",
+      parameters: {
+        type: "object",
+        properties: {
+          path: { type: "string" },
+          offset: { type: "integer" },
+          limit: { type: "integer" },
+          recursive: { type: "boolean" },
+        },
+        required: ["path"],
+        additionalProperties: false,
+      },
+    },
+  };
+  const compiled = compileTools([readTool]);
+
+  // Normalizes optional null + stringified integer/boolean + trailing comma
+  const ok = nativeToolResult(
+    {
+      content: "",
+      nativeToolCalls: [
+        {
+          id: "call_1",
+          type: "function",
+          function: {
+            name: "read_file",
+            arguments: '{"path":"a.ts","offset":"10","limit":null,"recursive":"true",}',
+          },
+        },
+      ],
+    },
+    compiled,
+  );
+  assert.equal(ok.toolCalls.length, 1);
+  assert.deepEqual(JSON.parse(ok.toolCalls[0].function.arguments), {
+    offset: 10,
+    path: "a.ts",
+    recursive: true,
+  });
+
+  // Diagnoses exact native_tool_error codes: 1=id, 2=type, 3=unknown tool, 4=non-object, 5=schema
+  const cases: Array<[any, number]> = [
+    [{ id: "", type: "function", function: { name: "read_file", arguments: '{"path":"a"}' } }, 1],
+    [{ id: "c1", type: "custom", function: { name: "read_file", arguments: '{"path":"a"}' } }, 2],
+    [{ id: "c1", type: "function", function: { name: "nope", arguments: "{}" } }, 3],
+    [{ id: "c1", type: "function", function: { name: "read_file", arguments: "[]" } }, 4],
+    [{ id: "c1", type: "function", function: { name: "read_file", arguments: "{}" } }, 5],
+  ];
+  for (const [call, code] of cases) {
+    assert.throws(
+      () => nativeToolResult({ content: "", nativeToolCalls: [call] }, compiled),
+      (e: any) =>
+        e instanceof BackendError &&
+        e.code === "invalid_tool_response" &&
+        e.reason === "native_invalid_arguments" &&
+        e.diagnostics.native_tool_error === code,
+    );
+  }
+});
+
+test("native tool invalid_arguments auto-repairs once with transient schema hint", async () => {
+  const store = new RequestStore(":memory:");
+  let calls = 0;
+  let seenRepairSys = "";
+  const server = createGateway(
+    {
+      port: 18870,
+      experimentalToolProtocol: true,
+      aliases: {
+        public: {
+          enabled: true,
+          adapter: "phanthy-client",
+          model: "fixture",
+          capabilities: { tools: true, reasoning: true },
+        },
+      },
+    },
+    key,
+    {
+      store,
+      adapters: {
+        "phanthy-client": {
+          toolCallMode: "native",
+          async complete(_model: any, _messages: any[], _signal: any, options: any) {
+            calls++;
+            if (calls === 1) {
+              return {
+                content: "",
+                nativeToolCalls: [
+                  {
+                    id: "call_bad",
+                    type: "function",
+                    function: { name: "save", arguments: "{}" },
+                  },
+                ],
+                usage: { inputTokens: 20, outputTokens: 10, totalTokens: 30 },
+              };
+            }
+            seenRepairSys = String(options.nativeChat.messages.at(-1)?.content ?? "");
+            return {
+              content: "",
+              nativeToolCalls: [
+                {
+                  id: "call_fixed",
+                  type: "function",
+                  function: {
+                    name: "save",
+                    arguments: JSON.stringify({ content: "ok" }),
+                  },
+                },
+              ],
+              usage: { inputTokens: 25, outputTokens: 12, totalTokens: 37 },
+            };
+          },
+        },
+      },
+    },
+  );
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  try {
+    const res = await fetch(
+      `http://127.0.0.1:${(server.address() as any).port}/v1/chat/completions`,
+      {
+        method: "POST",
+        headers: {
+          authorization: "Bearer " + key,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          model: "public",
+          messages: [{ role: "user", content: "save ok" }],
+          tools: [tool],
+          stream: false,
+        }),
+      },
+    );
+    assert.equal(res.status, 200);
+    assert.equal(calls, 2);
+    assert.match(seenRepairSys, /missing required property "content"/);
+    const row = store.recent()[0] as any;
+    const shape = JSON.parse(row.request_shape);
+    assert.equal(row.status, "succeeded");
+    assert.equal(shape.format_repairs, 1);
+    assert.equal(shape.model_attempts, 2);
+  } finally {
+    await new Promise<void>((r) => server.close(() => r()));
+    store.close();
+  }
+});
+
+test("long-running format failure skips blind retry when remaining budget lacks 25% headroom", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 11, 25) });
+  const store = new RequestStore(":memory:");
+  let calls = 0;
+  const server = createGateway(
+    {
+      port: 18870,
+      experimentalToolProtocol: true,
+      streamToolReasoning: false,
+      aliases: {
+        public: {
+          enabled: true,
+          adapter: "workbuddy-client",
+          model: "fixture",
+          capabilities: { tools: true, reasoning: true },
+        },
+      },
+    },
+    key,
+    {
+      store,
+      adapters: {
+        "workbuddy-client": {
+          async complete(_model: any, messages: any[]) {
+            calls++;
+            t.mock.timers.tick(322_031);
+            const control = messages.at(-1).content;
+            return {
+              content: envelope(control, malformed),
+              usage: { inputTokens: 100, outputTokens: 20, totalTokens: 120 },
+            };
+          },
+        },
+      },
+    },
+  );
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  try {
+    const res = await fetch(
+      `http://127.0.0.1:${(server.address() as any).port}/v1/chat/completions`,
+      {
+        method: "POST",
+        headers: {
+          authorization: "Bearer " + key,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          model: "public",
+          messages: [{ role: "user", content: "big task" }],
+          tools: [tool],
+          stream: false,
+        }),
+      },
+    );
+    assert.equal(res.status, 422);
+    assert.equal(calls, 1);
+    const row = store.recent()[0] as any;
+    const shape = JSON.parse(row.request_shape);
+    assert.equal(row.error_reason, "invalid_json");
+    assert.equal(shape.model_attempts, 1);
+    assert.equal(shape.format_repairs ?? 0, 0);
+  } finally {
+    await new Promise<void>((r) => server.close(() => r()));
+    store.close();
+  }
 });

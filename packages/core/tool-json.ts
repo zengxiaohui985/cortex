@@ -11,6 +11,7 @@ export const toolJsonDiagnosticKeys = [
   "tool_json_error_column",
   "tool_structure_error",
   "tool_calls_count",
+  "native_tool_error",
 ] as const;
 /** Strip trailing commas outside string literals without touching string contents. */
 function stripTrailingCommas(input: string): string {

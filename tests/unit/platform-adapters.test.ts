@@ -266,4 +266,31 @@ describe("platform adapters registry and dual-platform isolation", () => {
       assert.equal(await adapter.process.setProcessWindowVisibility(1.5, "hidden"), false);
     }
   });
+
+  it("supports runSilentDesktopSession missing-path guard and CORTEX_PHANTHY_APP on both platforms", async () => {
+    const dRes = await darwinPlatformAdapter.desktop.runSilentDesktopSession({
+      appName: "PhanthyWork",
+      candidatePaths: ["/nonexistent/path/PhanthyWork.app"],
+    });
+    assert.equal(dRes.status, "missing");
+
+    const wRes = await win32PlatformAdapter.desktop.runSilentDesktopSession({
+      appName: "PhanthyWork",
+      candidatePaths: ["Z:\\nonexistent\\PhanthyWork.exe"],
+    });
+    assert.equal(wRes.status, "missing");
+
+    assert.equal(
+      darwinPlatformAdapter.apps.phanthy.getDesktopAppCandidates({
+        CORTEX_PHANTHY_APP: "/Custom/PhanthyWork.app",
+      })[0],
+      "/Custom/PhanthyWork.app",
+    );
+    assert.equal(
+      win32PlatformAdapter.apps.phanthy.getDesktopAppCandidates({
+        CORTEX_PHANTHY_APP: "D:\\Apps\\PhanthyWork.exe",
+      })[0],
+      "D:\\Apps\\PhanthyWork.exe",
+    );
+  });
 });

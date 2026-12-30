@@ -384,4 +384,81 @@ describe("SQLite 13 tables, checkin CHECK constraints & real success rate", () =
     assert.deepEqual(fresh, { ok: true, v: 2 });
     assert.equal(calls, 2);
   });
+
+  it("schedules desktop_launch_only auto-checkin, runs silentAutoClose when offline, and skips when disabled", async () => {
+    const db = openCortexDatabase(":memory:");
+    const config = new ConfigStore(db);
+    const ciStore = new CheckinStore(db);
+    const nowMs = new Date("2026-12-30T10:00:00+08:00").getTime();
+    config.setCheckinSchedule({
+      time: "10:00",
+      randomWindowMinutes: 0,
+      timezone: "Asia/Shanghai",
+      autoOnStartup: true,
+    });
+    config.upsertChannelSetting("phanthy", { enabled: true, autoCheckin: false });
+
+    const seenOpts: Array<{ silentAutoClose?: boolean; confirmDesktopLaunch?: boolean }> = [];
+    const registry = {
+      get: (id: string) =>
+        id === "phanthy"
+          ? {
+              descriptor: {
+                id: "phanthy",
+                catalogId: "phanthy",
+                name: "PhanthyWork",
+                family: "Codeo" as const,
+                singleton: true,
+                supportedPresets: ["enhanced" as const],
+                toolPolicies: ["nativeHttp" as const],
+                hostExec: false,
+                nativeHttp: true,
+                checkinMode: "desktop_launch_only" as const,
+                filterSelfSkills: true,
+                icon: "",
+              },
+              execute: async function* () {},
+            }
+          : undefined,
+      getAdmin: (id: string) =>
+        id === "phanthy"
+          ? {
+              probe: async () => ({ ok: false, latencyMs: 1 }),
+              getAuthStatus: async () => ({ authenticated: false, accountLabel: "桌面端未启动" }),
+              getQuota: async () => ({ type: "usage_only" as const, label: "桌面端未启动", detail: "" }),
+              listCatalogModels: async () => [],
+              runCheckin: async (opts: { silentAutoClose?: boolean; confirmDesktopLaunch?: boolean }) => {
+                seenOpts.push(opts);
+                return { status: "desktop_started" as const, final: false, earnedPoints: 0 };
+              },
+            }
+          : undefined,
+      list: () => [],
+    };
+
+    const svc = new CheckinService(registry, config, ciStore, {
+      now: () => nowMs,
+      random: () => 0,
+    });
+    assert.equal(svc.getStatusForChannel("phanthy").nextCheckinAt, null);
+    assert.equal(svc.getStatusForChannel("phanthy").autoCheckin, false);
+
+    config.upsertChannelSetting("phanthy", { enabled: true, autoCheckin: true });
+    svc.startScheduler();
+    try {
+      const scheduled = svc.getStatusForChannel("phanthy").nextCheckinAt;
+      assert.ok(scheduled !== null);
+      await new Promise((r) => setTimeout(r, 1700));
+      assert.equal(seenOpts.length, 1);
+      assert.equal(seenOpts[0].silentAutoClose, true);
+      assert.equal(seenOpts[0].confirmDesktopLaunch, true);
+
+      const status = svc.getStatusForChannel("phanthy");
+      assert.equal(status.checkinStatus, "launched");
+      assert.ok((status.nextCheckinAt ?? 0) > nowMs, "should roll nextCheckinAt to tomorrow");
+    } finally {
+      svc.stopScheduler();
+      db.close();
+    }
+  });
 });

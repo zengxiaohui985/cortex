@@ -2035,4 +2035,55 @@ describe("real TRAE, PhanthyWork, LobsterAI adapters & zero fake metrics", () =>
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it("PhanthyBackend silentAutoClose check-in maps already_running, started, and missing cleanly", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cortex-phanthy-silent-"));
+    try {
+      let mode: "already_running" | "started_and_scheduled_close" | "missing" = "already_running";
+      const calls: Array<{ appName: string; closeAfterMs?: number }> = [];
+      const backend = new PhanthyBackend({
+        configDir: tmp,
+        mirrorDbPath: null,
+        silentSessionRunner: async (opts) => {
+          calls.push({ appName: opts.appName, closeAfterMs: opts.closeAfterMs });
+          return { status: mode, detail: `mock:${mode}` };
+        },
+      });
+
+      const r1 = await backend.runCheckin({
+        day: "2026-12-30",
+        action: "claim",
+        confirmDesktopLaunch: true,
+        silentAutoClose: true,
+      });
+      assert.equal(r1.status, "already_running_desktop");
+      assert.equal(r1.final, false);
+      assert.equal(r1.earnedPoints, 0);
+
+      mode = "started_and_scheduled_close";
+      const r2 = await backend.runCheckin({
+        day: "2026-12-30",
+        action: "claim",
+        confirmDesktopLaunch: true,
+        silentAutoClose: true,
+      });
+      assert.equal(r2.status, "desktop_started");
+      assert.equal(r2.final, false);
+      assert.equal(r2.earnedPoints, 0);
+      assert.equal(calls[1].closeAfterMs, 60_000);
+
+      mode = "missing";
+      const r3 = await backend.runCheckin({
+        day: "2026-12-30",
+        action: "claim",
+        confirmDesktopLaunch: true,
+        silentAutoClose: true,
+      });
+      assert.equal(r3.status, "failed");
+      assert.equal(r3.final, false);
+      assert.equal(calls.length, 3);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

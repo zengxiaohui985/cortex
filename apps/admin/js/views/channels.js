@@ -36,8 +36,15 @@ export async function mount(root, ctx, refreshTry = 0) {
             : "";
           ci = `<div class="ch-checkin"><div class="ch-checkin-row">${tag}<div class="ch-checkin-right"><label class="check-inline" style="font-size:11.5px;gap:5px;"><button class="switch sm ${c.autoCheckin ? "on" : ""}" data-aci="${escHtml(c.id)}"></button>自动</label><button class="btn btn-sm" data-ci="${escHtml(c.id)}">${c.checkinStatus === "done" ? "复查" : "立即签到"}</button></div></div>${nextLine}</div>`;
         } else if (c.checkinMode === "desktop_launch_only") {
-          const tag = c.checkinStatus === "launched" ? `<span class="tag blue">已唤起桌面端</span>` : `<span class="tag">桌面端签到</span>`;
-          ci = `<div class="ch-checkin"><div class="ch-checkin-row">${tag}<div class="ch-checkin-right"><button class="btn btn-sm" data-launch="${escHtml(c.id)}">唤起桌面端</button></div></div></div>`;
+          const tag = c.checkinStatus === "launched"
+            ? `<span class="tag blue">${escHtml(c.checkinReward || "已唤起桌面端")}</span>`
+            : c.checkinStatus === "failed"
+              ? `<span class="tag amber">唤起失败</span>`
+              : `<span class="tag">桌面端签到</span>`;
+          const nextLine = c.enabled && c.autoCheckin && c.nextCheckinAt
+            ? `<div class="ch-checkin-next">下次自动唤起 · ${escHtml(formatNextCheckin(c.nextCheckinAt))}</div>`
+            : "";
+          ci = `<div class="ch-checkin"><div class="ch-checkin-row">${tag}<div class="ch-checkin-right"><label class="check-inline" style="font-size:11.5px;gap:5px;"><button class="switch sm ${c.autoCheckin ? "on" : ""}" data-aci="${escHtml(c.id)}"></button>自动</label><button class="btn btn-sm" data-launch="${escHtml(c.id)}">唤起桌面端</button></div></div>${nextLine}</div>`;
         }
         return `<div class="card ch-card">
           <div><div class="ch-top"><div class="ch-title-wrap">${brandIcon(c.catalogId, true)}<span class="ch-title">${escHtml(c.name)}</span><span class="dot ${dot}"></span></div><button class="switch ${c.enabled ? "on" : ""}" data-tg="${escHtml(c.id)}"></button></div><div class="ch-account" style="margin-top:4px;padding-left:28px;">${escHtml(c.account)}</div></div>
@@ -93,7 +100,7 @@ export async function mount(root, ctx, refreshTry = 0) {
   });
   root.querySelectorAll("[data-launch]").forEach((b) => b.onclick = () => {
     const id = b.dataset.launch;
-    ctx.openModal("唤起 PhanthyWork 桌面端", `<div class="notice-strip amber"><span>仅协助打开 PhanthyWork 桌面端，不会核验积分到账、不会标记为「已签到」，也不会自动关闭桌面应用。</span></div>`, `<button class="btn" id="ph-no">取消</button><button class="btn btn-primary" id="ph-ok">确认唤起</button>`);
+    ctx.openModal("唤起 PhanthyWork 桌面端", `<div class="notice-strip amber"><span>手动唤起仅打开 PhanthyWork 桌面端，不会自动关闭；若开启卡片上的「自动」开关，则每天定时在未运行时后台静默拉起 60 秒后自动关闭（已在运行时自动跳过，不影响正在使用的窗口）。</span></div>`, `<button class="btn" id="ph-no">取消</button><button class="btn btn-primary" id="ph-ok">确认唤起</button>`);
     document.getElementById("ph-no").onclick = ctx.closeModal;
     document.getElementById("ph-ok").onclick = async () => {
       await apiPost(`/channels/${encodeURIComponent(id)}/checkin`, { action: "claim", confirmDesktopLaunch: true });

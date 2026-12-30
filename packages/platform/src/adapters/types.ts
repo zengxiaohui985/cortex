@@ -88,11 +88,27 @@ export interface PlatformProcessAdapter {
   setProcessWindowVisibility(pid: number, visibility: "hidden" | "visible"): Promise<boolean>;
 }
 
+export interface SilentDesktopSessionOptions {
+  appName: string;
+  bundleId?: string;
+  processNames?: string[];
+  candidatePaths?: string[];
+  closeAfterMs?: number;
+}
+
+export interface SilentDesktopSessionResult {
+  status: "already_running" | "started_and_scheduled_close" | "missing" | "failed";
+  detail: string;
+}
+
 export interface PlatformDesktopAdapter {
   launchApp(
     appName: string,
     candidatePaths?: string[],
   ): Promise<{ launched: boolean; detail: string }>;
+  runSilentDesktopSession(
+    opts: SilentDesktopSessionOptions,
+  ): Promise<SilentDesktopSessionResult>;
 }
 
 export interface PlatformTraeAppAdapter {

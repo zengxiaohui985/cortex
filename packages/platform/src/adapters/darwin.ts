@@ -16,7 +16,13 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import type { ListeningProcessPort, PlatformAdapter, ServiceContext } from "./types.ts";
+import type {
+  ListeningProcessPort,
+  PlatformAdapter,
+  ServiceContext,
+  SilentDesktopSessionOptions,
+  SilentDesktopSessionResult,
+} from "./types.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -559,6 +565,98 @@ export const darwinPlatformAdapter: PlatformAdapter = {
         };
       }
     },
+    async runSilentDesktopSession(
+      opts: SilentDesktopSessionOptions,
+    ): Promise<SilentDesktopSessionResult> {
+      const appPath = opts.candidatePaths?.find((p) => existsSync(p));
+      if (!appPath) {
+        return { status: "missing", detail: `未找到 ${opts.appName} 安装路径` };
+      }
+      const closeAfterSec = Math.max(1, Math.round((opts.closeAfterMs ?? 60_000) / 1000));
+      const jxa = [
+        'ObjC.import("AppKit");',
+        "function run(argv) {",
+        "  var appPath = argv[0];",
+        '  var expectedId = argv[1] || "";',
+        "  var waitSec = Math.max(1, Number(argv[2]) || 60);",
+        "  var url = $.NSURL.fileURLWithPath(appPath);",
+        "  var bundle = $.NSBundle.bundleWithURL(url);",
+        '  var actualId = bundle && !bundle.isNil() ? ObjC.unwrap(bundle.bundleIdentifier) : "";',
+        "  var checkId = expectedId || actualId;",
+        "  if (expectedId && actualId && actualId !== expectedId) {",
+        '    $.NSFileHandle.fileHandleWithStandardOutput.writeData($("failed:bundle_mismatch\\n").dataUsingEncoding($.NSUTF8StringEncoding));',
+        "    return;",
+        "  }",
+        "  if (checkId && Number($.NSRunningApplication.runningApplicationsWithBundleIdentifier(checkId).count) > 0) {",
+        '    $.NSFileHandle.fileHandleWithStandardOutput.writeData($("already_running\\n").dataUsingEncoding($.NSUTF8StringEncoding));',
+        "    return;",
+        "  }",
+        "  var before = Date.now();",
+        "  var app = $.NSWorkspace.sharedWorkspace.launchApplicationAtURLOptionsConfigurationError(",
+        "    url,",
+        "    $.NSWorkspaceLaunchWithoutActivation | $.NSWorkspaceLaunchAndHide,",
+        "    $.NSDictionary.dictionary,",
+        "    Ref()",
+        "  );",
+        "  if (!app || app.isNil() || !Number(app.processIdentifier)) {",
+        '    $.NSFileHandle.fileHandleWithStandardOutput.writeData($("failed:launch\\n").dataUsingEncoding($.NSUTF8StringEncoding));',
+        "    return;",
+        "  }",
+        "  var startedMs = Number(app.launchDate.timeIntervalSince1970) * 1000;",
+        '  var launchedPath = app.bundleURL && !app.bundleURL.isNil() ? ObjC.unwrap(app.bundleURL.path) : "";',
+        "  if (!(startedMs >= before - 2000) || (launchedPath && launchedPath !== appPath)) {",
+        '    $.NSFileHandle.fileHandleWithStandardOutput.writeData($("already_running\\n").dataUsingEncoding($.NSUTF8StringEncoding));',
+        "    return;",
+        "  }",
+        '  $.NSFileHandle.fileHandleWithStandardOutput.writeData($("started\\n").dataUsingEncoding($.NSUTF8StringEncoding));',
+        "  delay(waitSec);",
+        "  if (!app.terminated) {",
+        "    var t = app.terminate;",
+        '    if (typeof t === "function") t.call(app);',
+        "  }",
+        "}",
+      ].join("\n");
+      return new Promise<SilentDesktopSessionResult>((resolve) => {
+        const child = spawn(
+          "/usr/bin/osascript",
+          ["-l", "JavaScript", "-e", jxa, appPath, opts.bundleId ?? "", String(closeAfterSec)],
+          {
+            detached: true,
+            stdio: ["ignore", "pipe", "ignore"],
+          },
+        );
+        let output = "";
+        let settled = false;
+        const finish = (fallbackErr?: string) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          child.stdout?.destroy();
+          child.unref();
+          const line = output.split(/\r?\n/)[0]?.trim() ?? "";
+          if (line === "already_running") {
+            resolve({ status: "already_running", detail: "桌面端已在运行，已跳过" });
+          } else if (line === "started") {
+            resolve({
+              status: "started_and_scheduled_close",
+              detail: `已后台静默唤起 ${opts.appName}，${closeAfterSec} 秒后自动关闭`,
+            });
+          } else {
+            resolve({
+              status: "failed",
+              detail: line || fallbackErr || "静默唤起失败",
+            });
+          }
+        };
+        const timer = setTimeout(() => finish("timeout"), 15_000);
+        child.once("error", (err) => finish(err.message));
+        child.stdout?.on("data", (chunk: Buffer | string) => {
+          output += String(chunk);
+          if (output.includes("\n")) finish();
+        });
+        child.once("close", () => finish());
+      });
+    },
   },
 
   apps: {
@@ -636,9 +734,10 @@ export const darwinPlatformAdapter: PlatformAdapter = {
       getDesktopAppCandidates(env: NodeJS.ProcessEnv = process.env): string[] {
         const home = getHome(env);
         return [
+          env.CORTEX_PHANTHY_APP?.trim() || "",
           "/Applications/PhanthyWork.app",
           path.posix.join(home, "Applications", "PhanthyWork.app"),
-        ];
+        ].filter(Boolean);
       },
       defaultMirrorDbPath(env: NodeJS.ProcessEnv = process.env): string {
         const custom = env.CORTEX_PHANTHY_CODEO_DB?.trim();

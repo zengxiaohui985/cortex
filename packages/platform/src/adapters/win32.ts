@@ -15,7 +15,13 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import type { ListeningProcessPort, PlatformAdapter, ServiceContext } from "./types.ts";
+import type {
+  ListeningProcessPort,
+  PlatformAdapter,
+  ServiceContext,
+  SilentDesktopSessionOptions,
+  SilentDesktopSessionResult,
+} from "./types.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -712,6 +718,84 @@ export const win32PlatformAdapter: PlatformAdapter = {
         };
       }
     },
+    async runSilentDesktopSession(
+      opts: SilentDesktopSessionOptions,
+    ): Promise<SilentDesktopSessionResult> {
+      const exePath = opts.candidatePaths?.find((p) => existsSync(p));
+      if (!exePath) {
+        return { status: "missing", detail: `未找到 ${opts.appName} 安装路径` };
+      }
+      const closeAfterMs = Math.max(1000, Math.round(opts.closeAfterMs ?? 60_000));
+      const closeAfterSec = Math.max(1, Math.round(closeAfterMs / 1000));
+      const procNames = (opts.processNames?.length ? opts.processNames : [opts.appName])
+        .map((n) => `'${n.replaceAll("'", "''")}'`)
+        .join(",");
+      const psScript = [
+        "$ErrorActionPreference='Stop'",
+        `if(Get-Process -Name ${procNames} -ErrorAction SilentlyContinue){[Console]::WriteLine('already_running');[Console]::Out.Flush();exit}`,
+        "$app=Start-Process -FilePath $env:CORTEX_APP_PATH -WindowStyle Minimized -PassThru",
+        "if(-not $app -or $app.HasExited){[Console]::WriteLine('failed:launch');[Console]::Out.Flush();exit}",
+        "[Console]::WriteLine('started')",
+        "[Console]::Out.Flush()",
+        `if(-not $app.WaitForExit(${closeAfterMs})){`,
+        "  $app.Refresh()",
+        "  if(-not $app.HasExited){[void]$app.CloseMainWindow()}",
+        "}",
+      ].join("\n");
+      const encoded = Buffer.from(psScript, "utf16le").toString("base64");
+      return new Promise<SilentDesktopSessionResult>((resolve) => {
+        const child = spawn(
+          "powershell.exe",
+          ["-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+          {
+            // On Windows, libuv detached:true + windowsHide:true drops PowerShell stdout.
+            detached: false,
+            windowsHide: true,
+            stdio: ["ignore", "pipe", "ignore"],
+            env: {
+              SystemRoot: process.env.SystemRoot,
+              PATH: process.env.PATH,
+              TEMP: process.env.TEMP,
+              TMP: process.env.TMP,
+              USERPROFILE: process.env.USERPROFILE,
+              APPDATA: process.env.APPDATA,
+              LOCALAPPDATA: process.env.LOCALAPPDATA,
+              CORTEX_APP_PATH: exePath,
+            },
+          },
+        );
+        let output = "";
+        let settled = false;
+        const finish = (fallbackErr?: string) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          child.stdout?.destroy();
+          child.unref();
+          const line = output.split(/\r?\n/)[0]?.trim() ?? "";
+          if (line === "already_running") {
+            resolve({ status: "already_running", detail: "桌面端已在运行，已跳过" });
+          } else if (line === "started") {
+            resolve({
+              status: "started_and_scheduled_close",
+              detail: `已后台静默唤起 ${opts.appName}，${closeAfterSec} 秒后自动关闭`,
+            });
+          } else {
+            resolve({
+              status: "failed",
+              detail: line || fallbackErr || "静默唤起失败",
+            });
+          }
+        };
+        const timer = setTimeout(() => finish("timeout"), 15_000);
+        child.once("error", (err) => finish(err.message));
+        child.stdout?.on("data", (chunk: Buffer | string) => {
+          output += String(chunk);
+          if (output.includes("\n")) finish();
+        });
+        child.once("close", () => finish());
+      });
+    },
   },
 
   apps: {
@@ -826,6 +910,7 @@ export const win32PlatformAdapter: PlatformAdapter = {
           ? [path.win32.join(lastKnownPhanthyDir, "PhanthyWork.exe")]
           : [];
         return [
+          env.CORTEX_PHANTHY_APP?.trim() || "",
           ...discovered,
           path.win32.join(localApp, "Programs", "PhanthyWork", "PhanthyWork.exe"),
           env.ProgramFiles

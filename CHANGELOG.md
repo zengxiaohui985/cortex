@@ -1,5 +1,19 @@
 # Changelog
 
+## 2026-12-30 — PhanthyWork 支持定时静默拉起签到并在 60 秒后仅关闭自启句柄
+
+1. **平台适配层新增 `runSilentDesktopSession`**（`packages/platform/src/adapters/{types,darwin,win32}.ts`、`packages/platform/src/desktop-launch.ts`）：
+   - 先检测进程/Bundle ID 是否已在运行；**已运行则直接跳过**（`already_running`），绝不干扰或关闭用户正在使用的桌面端。
+   - **未运行时静默拉起**：macOS 通过 AppKit `NSWorkspaceLaunchWithoutActivation | NSWorkspaceLaunchAndHide` 无焦点隐藏启动，Windows 通过 `Start-Process -WindowStyle Minimized` 最小化启动；等待 60 秒后仅关闭本次拉起的句柄，不按进程名强杀。
+   - `getDesktopAppCandidates` 支持 `CORTEX_PHANTHY_APP` 覆盖安装路径。
+2. **调度与后端接入**（`packages/contracts/src/channel.ts`、`packages/backends/src/families/phanthy/index.ts`、`packages/control-plane/src/checkin.ts`）：
+   - `CheckinService` 将 `desktop_launch_only` 纳入每日独立随机调度（受各渠道「自动」开关控制，默认关闭）；定时触发时不要求桌面端已连接，记录 `desktop_started` / `already_running_desktop`（保持 `final = 0, earned_points = 0`）并自动顺延到次日。
+   - 手动点击「唤起桌面端」维持原行为（正常打开且不自动关闭）。
+3. **管理台卡片**（`apps/admin/js/views/channels.js`）：
+   - PhanthyWork 卡片新增「自动」开关与下次自动唤起时间，区分展示「已唤起桌面端」「桌面端运行中（已跳过）」「唤起失败」。
+
+---
+
 ## 2026-12-30 — 强化 `<cortex_tool>` 防原生调用反射提示词与历史消息 Few-Shot
 
 1. **去 OpenAI 工具包装与明确禁止原生调用提示**（`packages/protocol/src/tool-envelope.ts`）：

@@ -14,7 +14,7 @@ import {
   type ProbeResult,
   type ResolvedBackendRequest,
 } from "@cortex/contracts";
-import { getPlatformAdapter, launchDesktopApp } from "@cortex/platform";
+import { getPlatformAdapter, launchDesktopApp, runSilentDesktopSession } from "@cortex/platform";
 import { SwrCache } from "@cortex/contracts";
 import { appendDebugTrace, createFrameCollector } from "../../shared/debug-trace.ts";
 import { streamOpenAIChatResponse, throwUpstreamHttpError } from "../../shared/sse-chat.ts";
@@ -62,6 +62,8 @@ export interface PhanthyBackendOptions {
   sessionIdProvider?: (ctx: { conversationKey: string; workDir: string; model: string }) => Promise<string>;
   /** Optional SQLite path for Codeo sidebar mirror; pass null to disable mirroring. */
   mirrorDbPath?: string | null;
+  /** Optional silent desktop launch-and-close hook for tests. */
+  silentSessionRunner?: typeof runSilentDesktopSession;
 }
 
 function extractSystemText(messages: CanonicalMessage[]): string {
@@ -129,6 +131,8 @@ export class PhanthyBackend implements Backend, BackendAdmin {
   private readonly clientVersionOverride?: string;
   private readonly traceFile?: string;
   private readonly sessionIdProvider?: PhanthyBackendOptions["sessionIdProvider"];
+  private readonly silentSessionRunner: typeof runSilentDesktopSession;
+  private silentLaunchInFlight: Promise<CheckinOutcome> | null = null;
   private readonly authCache = new SwrCache<AuthStatus>(15_000);
   private readonly quotaCache = new SwrCache<ChannelQuota>(60_000);
   private readonly modelCache = new SwrCache<ModelDescriptor[]>(60_000);
@@ -150,6 +154,7 @@ export class PhanthyBackend implements Backend, BackendAdmin {
     this.clientVersionOverride = opts?.clientVersion;
     this.traceFile = opts?.traceFile;
     this.sessionIdProvider = opts?.sessionIdProvider;
+    this.silentSessionRunner = opts?.silentSessionRunner ?? runSilentDesktopSession;
     this.mirrorStore =
       opts?.mirrorDbPath === null
         ? null
@@ -279,9 +284,49 @@ export class PhanthyBackend implements Backend, BackendAdmin {
     day: string;
     action: "status" | "claim";
     confirmDesktopLaunch?: boolean;
+    silentAutoClose?: boolean;
   }): Promise<CheckinOutcome> {
     if (opts.action === "status") {
       return { status: "available", final: false, detail: { reason: "desktop_launch_only" } };
+    }
+    if (opts.silentAutoClose) {
+      if (this.silentLaunchInFlight) {
+        return this.silentLaunchInFlight;
+      }
+      this.silentLaunchInFlight = (async (): Promise<CheckinOutcome> => {
+        const res = await this.silentSessionRunner({
+          appName: "PhanthyWork",
+          bundleId: "com.phanthy.work.desktop",
+          processNames: ["PhanthyWork", "Aether"],
+          candidatePaths: getPlatformAdapter().apps.phanthy.getDesktopAppCandidates(),
+          closeAfterMs: 60_000,
+        });
+        if (res.status === "already_running") {
+          return {
+            status: "already_running_desktop",
+            final: false,
+            earnedPoints: 0,
+            detail: { alreadyRunning: true, message: res.detail },
+          };
+        }
+        if (res.status === "started_and_scheduled_close") {
+          return {
+            status: "desktop_started",
+            final: false, // NEVER final = 1 / claimed
+            earnedPoints: 0,
+            detail: { launched: true, autoCloseAfterMs: 60_000, message: res.detail },
+          };
+        }
+        return {
+          status: "failed",
+          final: false,
+          earnedPoints: 0,
+          detail: { reason: res.status, message: res.detail },
+        };
+      })().finally(() => {
+        this.silentLaunchInFlight = null;
+      });
+      return this.silentLaunchInFlight;
     }
     const res = await launchDesktopApp(
       "PhanthyWork",

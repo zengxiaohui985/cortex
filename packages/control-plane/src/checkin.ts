@@ -12,6 +12,10 @@ import {
 
 const MAX_TIMEOUT_MS = 2_147_483_000;
 
+function isSchedulableCheckinMode(mode: string): boolean {
+  return mode === "auto" || mode === "desktop_launch_only";
+}
+
 export function addDaysInTz(day: string, deltaDays: number): string {
   const base = new Date(`${day}T12:00:00Z`).getTime();
   const next = new Date(base + deltaDays * 86_400_000);
@@ -77,13 +81,17 @@ export class CheckinService {
     const today = formatDayInTz(nowMs, sched.timezone || "Asia/Shanghai");
     const tomorrow = addDaysInTz(today, 1);
     const rec = this.store.get(today, channelId);
-    const claimedToday = Boolean(rec?.status === "claimed" && rec.final);
+    const doneToday = Boolean(
+      (rec?.status === "claimed" && rec.final) ||
+        rec?.status === "desktop_started" ||
+        rec?.status === "already_running_desktop",
+    );
     const existing = this.config.getCheckinChannelPlan(channelId);
 
     let day: string;
     if (opts?.targetDay) {
       day = opts.targetDay;
-    } else if (claimedToday) {
+    } else if (doneToday) {
       if (!opts?.forceReroll && existing && existing.day >= tomorrow && !existing.fired) {
         return existing;
       }
@@ -140,12 +148,21 @@ export class CheckinService {
     const day = this.getTodayDay();
     const rec = this.store.get(day, channelId);
     if (ch.descriptor.checkinMode === "desktop_launch_only") {
-      const launched = rec && (rec.status === "desktop_started" || rec.status === "already_running_desktop");
+      const autoOn = Boolean(setting?.enabled && setting?.autoCheckin);
+      const nextCheckinAt = autoOn ? this.ensureChannelPlan(channelId).scheduledAtMs : null;
+      const alreadyRunning = rec?.status === "already_running_desktop";
+      const launched = rec?.status === "desktop_started" || alreadyRunning;
       return {
-        checkinStatus: launched ? "launched" : "not_launched",
-        checkinReward: launched ? "已唤起桌面端" : "未唤起",
-        autoCheckin: false,
-        nextCheckinAt: null,
+        checkinStatus: launched ? "launched" : rec?.status === "failed" ? "failed" : "not_launched",
+        checkinReward: alreadyRunning
+          ? "桌面端运行中（已跳过）"
+          : rec?.status === "desktop_started"
+            ? "已唤起桌面端"
+            : rec?.status === "failed"
+              ? "唤起失败"
+              : "未唤起",
+        autoCheckin: setting?.autoCheckin ?? false,
+        nextCheckinAt,
       };
     }
     const autoOn = Boolean(setting?.enabled && setting?.autoCheckin);
@@ -177,7 +194,7 @@ export class CheckinService {
 
   async runForChannel(
     channelId: string,
-    opts?: { action?: "status" | "claim"; confirmDesktopLaunch?: boolean },
+    opts?: { action?: "status" | "claim"; confirmDesktopLaunch?: boolean; silentAutoClose?: boolean },
   ): Promise<CheckinOutcome> {
     const ch = this.registry.get(channelId);
     const admin = this.registry.getAdmin(channelId);
@@ -185,7 +202,12 @@ export class CheckinService {
       throw new CortexError("not_found", `渠道不支持签到: ${channelId}`);
     }
     const action = opts?.action ?? "claim";
-    if (ch.descriptor.checkinMode === "desktop_launch_only" && action === "claim" && !opts?.confirmDesktopLaunch) {
+    if (
+      ch.descriptor.checkinMode === "desktop_launch_only" &&
+      action === "claim" &&
+      !opts?.confirmDesktopLaunch &&
+      !opts?.silentAutoClose
+    ) {
       throw new CortexError(
         "desktop_launch_unconfirmed",
         "PhanthyWork 仅协助唤起桌面端，需要 confirmDesktopLaunch: true 确认",
@@ -197,14 +219,15 @@ export class CheckinService {
       day,
       action,
       confirmDesktopLaunch: opts?.confirmDesktopLaunch,
+      silentAutoClose: opts?.silentAutoClose,
     });
     this.store.record(day, channelId, "default", outcome);
 
-    if (
-      outcome.status === "claimed" &&
-      outcome.final &&
-      ch.descriptor.checkinMode === "auto"
-    ) {
+    const shouldRoll =
+      (outcome.status === "claimed" && outcome.final && ch.descriptor.checkinMode === "auto") ||
+      ((outcome.status === "desktop_started" || outcome.status === "already_running_desktop") &&
+        ch.descriptor.checkinMode === "desktop_launch_only");
+    if (shouldRoll) {
       const setting = this.config.getChannelSetting(channelId);
       if (setting?.enabled && setting?.autoCheckin) {
         const tomorrow = addDaysInTz(day, 1);
@@ -240,7 +263,7 @@ export class CheckinService {
     for (const row of this.config.listAddedChannels()) {
       if (!row.enabled || !row.autoCheckin) continue;
       const ch = this.registry.get(row.channelId);
-      if (!ch || ch.descriptor.checkinMode !== "auto") continue;
+      if (!ch || !isSchedulableCheckinMode(ch.descriptor.checkinMode)) continue;
       const plan = this.ensureChannelPlan(row.channelId, { forceReroll: opts?.rerollUnfired });
       if (this.schedulerActive) {
         this.armTimerForChannel(row.channelId, plan);
@@ -256,7 +279,7 @@ export class CheckinService {
     }
     const setting = this.config.getChannelSetting(channelId);
     const ch = this.registry.get(channelId);
-    if (!setting || !setting.enabled || !setting.autoCheckin || !ch || ch.descriptor.checkinMode !== "auto") {
+    if (!setting || !setting.enabled || !setting.autoCheckin || !ch || !isSchedulableCheckinMode(ch.descriptor.checkinMode)) {
       return;
     }
     const plan = this.ensureChannelPlan(channelId, { forceReroll: opts?.rerollUnfired });
@@ -286,7 +309,7 @@ export class CheckinService {
     const setting = this.config.getChannelSetting(channelId);
     const ch = this.registry.get(channelId);
     const admin = this.registry.getAdmin(channelId);
-    if (!setting || !setting.enabled || !setting.autoCheckin || !ch || !admin || ch.descriptor.checkinMode !== "auto") {
+    if (!setting || !setting.enabled || !setting.autoCheckin || !ch || !admin || !isSchedulableCheckinMode(ch.descriptor.checkinMode)) {
       return;
     }
     if (this.now() < plan.scheduledAtMs - 1_000) {
@@ -297,26 +320,43 @@ export class CheckinService {
     const today = this.getTodayDay();
     const tomorrow = addDaysInTz(today, 1);
     const rec = this.store.get(today, channelId);
-    if (rec?.status === "claimed" && rec.final) {
-      const nextPlan = this.ensureChannelPlan(channelId, { targetDay: tomorrow, forceReroll: true });
-      this.armTimerForChannel(channelId, nextPlan);
-      return;
-    }
+    if (ch.descriptor.checkinMode === "desktop_launch_only") {
+      if (rec?.status === "desktop_started" || rec?.status === "already_running_desktop") {
+        const nextPlan = this.ensureChannelPlan(channelId, { targetDay: tomorrow, forceReroll: true });
+        this.armTimerForChannel(channelId, nextPlan);
+        return;
+      }
+      try {
+        await this.runForChannel(channelId, {
+          action: "claim",
+          confirmDesktopLaunch: true,
+          silentAutoClose: true,
+        });
+      } catch {
+        // Handled below by advancing plan if runForChannel didn't roll past plan.day
+      }
+    } else {
+      if (rec?.status === "claimed" && rec.final) {
+        const nextPlan = this.ensureChannelPlan(channelId, { targetDay: tomorrow, forceReroll: true });
+        this.armTimerForChannel(channelId, nextPlan);
+        return;
+      }
 
-    const auth = await admin
-      .getAuthStatus()
-      .catch(() => ({ authenticated: false, accountLabel: "" }));
-    if (!auth.authenticated) {
-      // Unadapted or logged-out channel: advance silently to tomorrow without recording bogus failure
-      const nextPlan = this.ensureChannelPlan(channelId, { targetDay: tomorrow, forceReroll: true });
-      this.armTimerForChannel(channelId, nextPlan);
-      return;
-    }
+      const auth = await admin
+        .getAuthStatus()
+        .catch(() => ({ authenticated: false, accountLabel: "" }));
+      if (!auth.authenticated) {
+        // Unadapted or logged-out channel: advance silently to tomorrow without recording bogus failure
+        const nextPlan = this.ensureChannelPlan(channelId, { targetDay: tomorrow, forceReroll: true });
+        this.armTimerForChannel(channelId, nextPlan);
+        return;
+      }
 
-    try {
-      await this.runForChannel(channelId, { action: "claim" });
-    } catch {
-      // Handled below by advancing plan if runForChannel didn't roll past plan.day
+      try {
+        await this.runForChannel(channelId, { action: "claim" });
+      } catch {
+        // Handled below by advancing plan if runForChannel didn't roll past plan.day
+      }
     }
     const afterPlan = this.config.getCheckinChannelPlan(channelId);
     if (!afterPlan || (afterPlan.day <= plan.day && !afterPlan.fired)) {

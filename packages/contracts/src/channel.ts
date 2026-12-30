@@ -81,6 +81,7 @@ export interface BackendAdmin {
     day: string;
     action: "status" | "claim";
     confirmDesktopLaunch?: boolean;
+    silentAutoClose?: boolean;
   }): Promise<CheckinOutcome>;
   getExtraStatus?(): Promise<Record<string, unknown>>;
   runAction?(action: string, params?: Record<string, unknown>): Promise<Record<string, unknown>>;

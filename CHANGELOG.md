@@ -1,5 +1,16 @@
 # Changelog
 
+## 2026-12-30 — 修复 TRAE Bridge 双端后台隐藏失效与启动弹窗守卫
+
+1. **macOS JXA 窗口隐藏修复**（`packages/platform/src/adapters/darwin.ts`）：
+   - 修复 JXA 中 `NSRunningApplication.hide` / `unhide` 被暴露为属性 getter 导致 `app.hide()` 静默抛错的问题，改为兼容 getter/函数的调用，并在隐藏前检查 `app.isHidden`；`findProcessPidByArg` 额外排除 `/usr/bin/open` 与 `crashpad` 子进程。
+2. **Windows Win32 窗口过滤修复**（`packages/platform/src/adapters/win32.ts`）：
+   - `setProcessWindowVisibility` 新增 `IsWindowVisible`、`GetWindowTextLength`、`GetClassName` 过滤：隐藏时处理所有可见顶层窗口（含启动闪屏与主窗口 `Chrome_WidgetWin_1`），唤出时仅恢复真实 UI 窗口，避免误弹隐藏的 `Chrome_WidgetWin_0` 空白窗；`findProcessPidByArg` 同步排除 `crashpad` 子进程。
+3. **启动隐藏守卫串行化与覆盖加宽**（`packages/backends/src/families/trae/bridge-runtime/bridge.mjs`）：
+   - 新增 `hideInFlight` 互斥与 `lastLoggedHiddenPid` 日志去重，启动后台模式时覆盖 `0.5s ~ 12.5s` 并在 CDP 注入后额外补一次 `1.5s` 隐藏检查；用户点击「打开窗口」切到 `visible` 后立即清除守卫定时器。
+
+---
+
 ## 2026-12-30 — 直连 `<tool_call>` 工具协议、兼容多思考参数路径与 GUI 客户端参数展示
 
 1. **工具信封改为直连 `<tool_call>` 并完整支持原生 XML/JSON 变体**（`packages/protocol/src/tool-envelope.ts`、`packages/backends/src/families/{workbuddy,antigravity,trae}/index.ts`）：

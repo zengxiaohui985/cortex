@@ -600,7 +600,7 @@ export const win32PlatformAdapter: PlatformAdapter = {
         "  $c = [string]$_.CommandLine;",
         "  if (-not $c) { return $false }",
         "  $cl = $c.ToLowerInvariant();",
-        "  return $cl.Contains($req) -and ($exc -eq '' -or -not $cl.Contains($exc));",
+        "  return $cl.Contains($req) -and ($exc -eq '' -or -not $cl.Contains($exc)) -and -not $cl.Contains('crashpad');",
         "} | Select-Object -First 1 -ExpandProperty ProcessId;",
         "if ($p) { Write-Output $p }",
       ].join(" ");
@@ -621,11 +621,33 @@ export const win32PlatformAdapter: PlatformAdapter = {
       visibility: "hidden" | "visible",
     ): Promise<boolean> {
       if (!Number.isInteger(pid) || pid <= 0) return false;
-      const swCode = visibility === "hidden" ? 0 : 9;
-      const fgLine = visibility === "visible" ? "[void][CortexWin]::SetForegroundWindow($h);" : "";
+      const bodyLines =
+        visibility === "hidden"
+          ? [
+              "    if ([CortexWin]::IsWindowVisible($h)) {",
+              "      [void][CortexWin]::ShowWindow($h, 0);",
+              "      $script:hits++;",
+              "    } elseif ($cls -eq 'Chrome_WidgetWin_1') {",
+              "      $script:alreadyHidden++;",
+              "    }",
+            ]
+          : [
+              "    $isUiWindow = ($cls -eq 'Chrome_WidgetWin_1') -or ([CortexWin]::GetWindowTextLength($h) -gt 0);",
+              "    if ($isUiWindow) {",
+              "      [void][CortexWin]::ShowWindow($h, 9);",
+              "      [void][CortexWin]::ShowWindow($h, 5);",
+              "      [void][CortexWin]::SetForegroundWindow($h);",
+              "      $script:hits++;",
+              "    }",
+            ];
+      const resultLine =
+        visibility === "hidden"
+          ? "if ($script:hits -gt 0 -or $script:alreadyHidden -gt 0) { 'ok' } else { 'miss' }"
+          : "if ($script:hits -gt 0) { 'ok' } else { 'miss' }";
       const ps = [
         "Add-Type -TypeDefinition @'",
         "using System;",
+        "using System.Text;",
         "using System.Runtime.InteropServices;",
         "public class CortexWin {",
         "  public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);",
@@ -634,21 +656,27 @@ export const win32PlatformAdapter: PlatformAdapter = {
         '  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);',
         '  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);',
         '  [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);',
+        '  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);',
+        '  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowTextLength(IntPtr hWnd);',
+        '  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);',
         "}",
         "'@;",
         `$target = [uint32]${pid};`,
         "$script:hits = 0;",
+        "$script:alreadyHidden = 0;",
+        "$sb = New-Object System.Text.StringBuilder 256;",
         "[CortexWin]::EnumWindows({ param($h, $l)",
         "  [uint32]$p = 0;",
         "  [void][CortexWin]::GetWindowThreadProcessId($h, [ref]$p);",
         "  if ($p -eq $target -and [CortexWin]::GetWindow($h, 4) -eq [IntPtr]::Zero) {",
-        `    [void][CortexWin]::ShowWindow($h, ${swCode});`,
-        `    ${fgLine}`,
-        "    $script:hits++;",
+        "    [void]$sb.Clear();",
+        "    [void][CortexWin]::GetClassName($h, $sb, $sb.Capacity);",
+        "    $cls = $sb.ToString();",
+        ...bodyLines,
         "  }",
         "  return $true;",
         "}, [IntPtr]::Zero) | Out-Null;",
-        "if ($script:hits -gt 0) { 'ok' } else { 'miss' }",
+        resultLine,
       ].join("\n");
       try {
         const { stdout } = await execFileAsync(

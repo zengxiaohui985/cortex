@@ -258,4 +258,12 @@ describe("platform adapters registry and dual-platform isolation", () => {
       "C:\\Users\\alice\\AppData\\Roaming\\npm\\codex.cmd",
     );
   });
+
+  it("rejects invalid PIDs in setProcessWindowVisibility on both platforms", async () => {
+    for (const adapter of [darwinPlatformAdapter, win32PlatformAdapter]) {
+      assert.equal(await adapter.process.setProcessWindowVisibility(0, "hidden"), false);
+      assert.equal(await adapter.process.setProcessWindowVisibility(-10, "visible"), false);
+      assert.equal(await adapter.process.setProcessWindowVisibility(1.5, "hidden"), false);
+    }
+  });
 });

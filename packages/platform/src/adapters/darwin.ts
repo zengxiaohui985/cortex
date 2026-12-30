@@ -460,6 +460,7 @@ export const darwinPlatformAdapter: PlatformAdapter = {
         const trimmed = line.trim();
         if (!trimmed || !trimmed.includes(requiredArg)) continue;
         if (excludeArg && trimmed.includes(excludeArg)) continue;
+        if (/\/usr\/bin\/open\s/.test(trimmed) || /crashpad/i.test(trimmed)) continue;
         const m = /^(\d+)\s+/.exec(trimmed);
         if (!m) continue;
         const pid = Number(m[1]);
@@ -472,23 +473,31 @@ export const darwinPlatformAdapter: PlatformAdapter = {
       visibility: "hidden" | "visible",
     ): Promise<boolean> {
       if (!Number.isInteger(pid) || pid <= 0) return false;
-      const actionJs =
-        visibility === "hidden" ? "app.hide();" : "app.unhide(); app.activateWithOptions(3);";
-      const script = [
-        'ObjC.import("AppKit");',
-        `var app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(${pid});`,
-        "if (app && !app.isNil()) {",
-        `  ${actionJs}`,
-        '  "ok";',
-        "} else {",
-        '  "miss";',
-        "}",
-      ].join(" ");
+      const script =
+        visibility === "hidden"
+          ? [
+              'ObjC.import("AppKit");',
+              `var app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(${pid});`,
+              "if (app && !app.isNil()) {",
+              '  if (app.isHidden) { "already"; }',
+              '  else { var h = app.hide; var r = (typeof h === "function") ? Boolean(h.call(app)) : Boolean(h); r ? "ok" : (app.isHidden ? "ok" : "fail"); }',
+              '} else { "miss"; }',
+            ].join(" ")
+          : [
+              'ObjC.import("AppKit");',
+              `var app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(${pid});`,
+              "if (app && !app.isNil()) {",
+              '  var u = app.unhide; if (typeof u === "function") u.call(app);',
+              "  app.activateWithOptions(3);",
+              '  "ok";',
+              '} else { "miss"; }',
+            ].join(" ");
       try {
         const { stdout } = await execFileAsync("/usr/bin/osascript", ["-l", "JavaScript", "-e", script], {
           timeout: 4_000,
         });
-        return stdout.trim() === "ok";
+        const out = stdout.trim();
+        return out === "ok" || out === "already";
       } catch {
         return false;
       }

@@ -34,6 +34,25 @@ let adoptedElectron = false;
 let directElectronPid = false;
 let realElectronPid = null;
 let windowMode = process.env.TRAE_BRIDGE_WINDOW_MODE === "visible" ? "visible" : "background";
+let hideInFlight = false;
+let lastLoggedHiddenPid = null;
+let hideGuardTimers = [];
+
+function clearHideGuard() {
+  for (const t of hideGuardTimers) clearTimeout(t);
+  hideGuardTimers = [];
+}
+
+function scheduleHideGuard(delays) {
+  for (const delay of delays) {
+    const t = setTimeout(() => {
+      hideGuardTimers = hideGuardTimers.filter((x) => x !== t);
+      void enforceHiddenIfBackground();
+    }, delay);
+    t.unref?.();
+    hideGuardTimers.push(t);
+  }
+}
 
 function isPidAlive(pid) {
   if (!pid || !Number.isInteger(pid) || pid <= 0) return false;
@@ -57,11 +76,19 @@ async function resolveElectronPid() {
 }
 
 async function enforceHiddenIfBackground() {
-  if (windowMode !== "background") return;
-  const pid = await resolveElectronPid();
-  if (pid) {
-    const ok = await pf.process.setProcessWindowVisibility(pid, "hidden");
-    if (ok) log(`hid isolated Electron window pid=${pid}`);
+  if (windowMode !== "background" || hideInFlight || shuttingDown) return;
+  hideInFlight = true;
+  try {
+    const pid = await resolveElectronPid();
+    if (pid && windowMode === "background" && !shuttingDown) {
+      const ok = await pf.process.setProcessWindowVisibility(pid, "hidden");
+      if (ok && lastLoggedHiddenPid !== pid) {
+        lastLoggedHiddenPid = pid;
+        log(`hid isolated Electron window pid=${pid}`);
+      }
+    }
+  } finally {
+    hideInFlight = false;
   }
 }
 
@@ -140,9 +167,7 @@ async function startElectron() {
   });
   log(`electron spawned mode=${windowMode} directPid=${directElectronPid} pid=${electronChild.pid} bin=${ELECTRON_BIN}`);
   if (windowMode === "background") {
-    for (const delay of [1500, 4000]) {
-      setTimeout(() => { void enforceHiddenIfBackground(); }, delay).unref();
-    }
+    scheduleHideGuard([500, 1200, 2200, 3500, 5000, 7000, 9500, 12500]);
   }
 }
 
@@ -150,6 +175,7 @@ let shuttingDown = false;
 function shutdownBridge(reason) {
   if (shuttingDown) return;
   shuttingDown = true;
+  clearHideGuard();
   log("shutting down bridge:", reason);
   try { server?.close(); } catch {}
   try { cdp?.close(); } catch {}
@@ -378,7 +404,10 @@ async function connectCdpSinglePass() {
       if (r === "ok" || r === "already") {
         pageBridgeReady = true;
         log("bridge injected on target", t.url, r);
-        void enforceHiddenIfBackground();
+        if (windowMode === "background") {
+          void enforceHiddenIfBackground();
+          scheduleHideGuard([1500]);
+        }
         return c;
       }
     } catch (e) {
@@ -486,10 +515,17 @@ server = http.createServer(async (req, res) => {
       const body = await readBody(req);
       const action = body.action === "show" ? "show" : "hide";
       windowMode = action === "show" ? "visible" : "background";
+      if (action === "show") {
+        clearHideGuard();
+        lastLoggedHiddenPid = null;
+      }
       const pid = await resolveElectronPid();
       const ok = pid
         ? await pf.process.setProcessWindowVisibility(pid, action === "show" ? "visible" : "hidden")
         : false;
+      if (action === "hide" && ok && pid) {
+        lastLoggedHiddenPid = pid;
+      }
       log(`window action=${action} pid=${pid} ok=${ok}`);
       return sendJson(res, 200, { ok, windowMode, pid });
     }

@@ -147,6 +147,18 @@ describe("platform adapters registry and dual-platform isolation", () => {
       win32PlatformAdapter.apps.trae.findElectronBin(wEnv, wExists),
       "C:\\Users\\alice\\AppData\\Local\\Programs\\Trae CN\\Trae CN.exe",
     );
+
+    const wCustomEnv = {
+      ...wEnv,
+      CORTEX_TRAE_APP: "D:\\Trae CN",
+    };
+    assert.equal(
+      win32PlatformAdapter.apps.trae.findElectronBin(
+        wCustomEnv,
+        makeExists(["D:\\Trae CN\\resources\\app\\product.json", "D:\\Trae CN\\Trae.exe"]),
+      ),
+      "D:\\Trae CN\\Trae.exe",
+    );
   });
 
   it("locates PhanthyWork, LobsterAI, WorkBuddy, Antigravity, and Codex cleanly on both platforms", () => {

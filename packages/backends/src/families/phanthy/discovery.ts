@@ -12,6 +12,17 @@ const execFileAsync = promisify(execFile);
 const GATEWAY_URL_RE = /^http:\/\/127\.0\.0\.1:(\d+)\/v1$/;
 const CONTROL_URL_RE = /^http:\/\/127\.0\.0\.1:(\d+)$/;
 
+function isLocalOrWildcardAddress(addr: string): boolean {
+  return (
+    addr === "127.0.0.1" ||
+    addr === "::1" ||
+    addr === "[::1]" ||
+    addr === "*" ||
+    addr === "0.0.0.0" ||
+    addr === "[::]"
+  );
+}
+
 export function getPhanthyConfigDir(override?: string): string {
   const dir = override || process.env.PHANTHY_CONFIG_DIR || path.join(os.homedir(), ".phanthy-code");
   return dir.normalize("NFC");
@@ -206,9 +217,7 @@ export class PhanthyGatewayDiscovery {
 
     const controlPorts = await readDesktopControlPorts(this.configDir);
     const listeners = await getPlatformAdapter().apps.phanthy.listSidecarListeningPorts();
-    const localListeners = listeners.filter(
-      (l) => l.address === "127.0.0.1" || l.address === "*",
-    );
+    const localListeners = listeners.filter((l) => isLocalOrWildcardAddress(l.address));
     const preferredPorts: number[] = [];
     const fallbackPorts: number[] = [];
     for (const l of localListeners) {
@@ -245,7 +254,7 @@ export class PhanthyGatewayDiscovery {
     const listeners = await getPlatformAdapter().apps.phanthy.listSidecarListeningPorts();
     const candidates = listeners
       .filter((l) => {
-        if (l.address !== "127.0.0.1" && l.address !== "*") return false;
+        if (!isLocalOrWildcardAddress(l.address)) return false;
         const ctrlPort = controlPorts.get(l.pid);
         if (ctrlPort && ctrlPort === l.port) return false;
         return true;

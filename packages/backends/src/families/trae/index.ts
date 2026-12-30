@@ -347,8 +347,8 @@ export class TraeBackend implements Backend, BackendAdmin {
       );
     }
     const cfg = this.ensureBridgeConfig();
-    if (await this.checkBridgeHealth(cfg.baseUrl)) {
-      return { ok: true, alreadyRunning: true, bridgeRoot: this.bridgeRoot, message: "隔离 Bridge 已在运行中" };
+    if (await this.isBridgeProcessAlive(cfg.baseUrl)) {
+      return { ok: true, alreadyRunning: true, bridgeRoot: this.bridgeRoot, message: "隔离 Bridge 已在运行或启动中" };
     }
     const scriptPath = path.join(
       path.dirname(fileURLToPath(import.meta.url)),
@@ -401,6 +401,19 @@ export class TraeBackend implements Backend, BackendAdmin {
       };
     } catch {
       return null;
+    }
+  }
+
+  private async isBridgeProcessAlive(baseUrl: string): Promise<boolean> {
+    try {
+      const res = await this.fetchImpl(`${baseUrl}/health`, {
+        signal: AbortSignal.timeout(1_500),
+      });
+      if (!res.ok) return false;
+      const json = (await res.json()) as { ok?: boolean };
+      return Boolean(json.ok);
+    } catch {
+      return false;
     }
   }
 

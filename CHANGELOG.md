@@ -1,5 +1,20 @@
 # Changelog
 
+## 2026-12-30 — Windows 实机联调修复（PhanthyWork 桌面端识别与 TRAE 隔离 Bridge）
+
+1. **修复 Windows 进程端口扫描返回空列表**（`packages/platform/src/adapters/win32.ts`）：
+   - 将无效的 `(Get-CimInstance Win32_Process ...).GetOwnerSid().Sid` 改为 `Invoke-CimMethod -InputObject $cim -MethodName GetOwnerSid`，恢复 PhanthyWork 与 LobsterAI 的本机监听端口探测。
+   - 记住 `listSidecarListeningPorts()` 命中的 `claude-sidecar.exe` 安装目录，自动优先探测非默认盘符安装（如 `D:\PhanthyWork`）下的 `phanthy-codeo.exe` 与 `PhanthyWork.exe`。
+2. **兼容 Windows `netstat` 通配监听地址**（`packages/backends/src/families/phanthy/discovery.ts`）：
+   - 监听地址过滤放行 `127.0.0.1`、`::1`、`[::1]`、`*`、`0.0.0.0`、`[::]`。
+3. **修复 TRAE 隔离 Bridge 登录窗口隐藏、缺少 AppData 目录与重复拉起**（`packages/backends/src/families/trae/bridge-runtime/bridge.mjs`、`packages/backends/src/families/trae/index.ts`、`packages/platform/src/adapters/win32.ts`）：
+   - 启动 Electron 前自动创建隔离 `APPDATA` / `LOCALAPPDATA` 目录，将 `windowsHide` 改为 `false` 以正常显示登录窗口。
+   - 非零退出时把 `electron-stderr.log` 最后 20 行摘要写入 `bridge.log` 并记录 `ELECTRON_BIN` 路径，方便定位退出原因。
+   - `runAction("bootstrap_bridge_login")` 改用 `isBridgeProcessAlive()` 判断，避免重复点击拉起第二个进程触发 `EADDRINUSE`。
+   - `findElectronBin()` 优先从 `findResourcesDir()` 命中的安装根目录匹配 `Trae CN.exe` / `Trae.exe` / `TRAE CN.exe` / `TRAE.exe`。
+
+---
+
 ## 2026-12-30 — Windows 实机测试修复
 
 针对首次在 Windows 实机运行 `npm run verify` 与 `npm run service:install` 时暴露的 5 项问题完成修复：

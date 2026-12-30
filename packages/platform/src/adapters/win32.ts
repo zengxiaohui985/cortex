@@ -10,6 +10,7 @@ const execFileAsync = promisify(execFile);
 
 const WIN_TASK_NAME = "CortexGateway";
 const WIN_STOP_FLAG = "cortex-service.stop";
+let lastKnownPhanthyDir: string | null = null;
 
 function getWinHome(env: NodeJS.ProcessEnv = process.env): string {
   return env.USERPROFILE || env.HOME || os.homedir();
@@ -116,8 +117,9 @@ async function listWinListeningPortsByProcessNames(
     $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     Get-Process -Name ${namesExpr} -ErrorAction SilentlyContinue | ForEach-Object {
       try {
-        $o = (Get-CimInstance Win32_Process -Filter "ProcessId=$($_.Id)" -ErrorAction Stop).GetOwnerSid().Sid
-        if ($o -eq $me) { "$($_.Id)|$($_.Path)" }
+        $cim = Get-CimInstance Win32_Process -Filter "ProcessId=$($_.Id)" -ErrorAction Stop
+        $owner = Invoke-CimMethod -InputObject $cim -MethodName GetOwnerSid -ErrorAction Stop
+        if ($owner.Sid -eq $me) { "$($_.Id)|$($_.Path)" }
       } catch {}
     }
   `;
@@ -512,24 +514,27 @@ export const win32PlatformAdapter: PlatformAdapter = {
           return env.CORTEX_TRAE_ELECTRON_BIN;
         }
         const candidates: string[] = [];
-        if (env.CORTEX_TRAE_APP) {
+        const addDir = (dir: string) => {
           candidates.push(
-            path.win32.join(env.CORTEX_TRAE_APP, "Trae CN.exe"),
-            path.win32.join(env.CORTEX_TRAE_APP, "Trae.exe"),
+            path.win32.join(dir, "Trae CN.exe"),
+            path.win32.join(dir, "Trae.exe"),
+            path.win32.join(dir, "TRAE CN.exe"),
+            path.win32.join(dir, "TRAE.exe"),
           );
-        }
+        };
+        if (env.CORTEX_TRAE_APP) addDir(env.CORTEX_TRAE_APP);
+        const resDir = win32PlatformAdapter.apps.trae.findResourcesDir(env, exists);
+        if (resDir) addDir(path.win32.dirname(resDir));
         const roots = [
           path.win32.join(getLocalAppData(env), "Programs"),
           env.ProgramFiles || "",
           env["ProgramFiles(x86)"] || "",
         ].filter(Boolean);
         for (const r of roots) {
-          candidates.push(
-            path.win32.join(r, "Trae CN", "Trae CN.exe"),
-            path.win32.join(r, "Trae", "Trae.exe"),
-          );
+          addDir(path.win32.join(r, "Trae CN"));
+          addDir(path.win32.join(r, "Trae"));
         }
-        return candidates.find((p) => exists(p)) ?? null;
+        return [...new Set(candidates)].find((p) => exists(p)) ?? null;
       },
     },
 
@@ -538,7 +543,14 @@ export const win32PlatformAdapter: PlatformAdapter = {
         const home = getWinHome(env);
         const localApp = getLocalAppData(env);
         const appData = getAppData(env);
+        const discovered = lastKnownPhanthyDir
+          ? [
+              path.win32.join(lastKnownPhanthyDir, "phanthy-codeo.exe"),
+              path.win32.join(lastKnownPhanthyDir, "resources", "phanthy-codeo.exe"),
+            ]
+          : [];
         const candidates = [
+          ...discovered,
           path.win32.join(localApp, "Programs", "PhanthyWork", "phanthy-codeo.exe"),
           env.ProgramFiles
             ? path.win32.join(env.ProgramFiles, "PhanthyWork", "phanthy-codeo.exe")
@@ -555,14 +567,18 @@ export const win32PlatformAdapter: PlatformAdapter = {
           existsSync,
         );
         if (inPath && !candidates.includes(inPath)) candidates.unshift(inPath);
-        return candidates;
+        return [...new Set(candidates)];
       },
       resolveCodeoInApp(appRoot: string): string {
         return path.win32.join(appRoot, "phanthy-codeo.exe");
       },
       getDesktopAppCandidates(env: NodeJS.ProcessEnv = process.env): string[] {
         const localApp = getLocalAppData(env);
+        const discovered = lastKnownPhanthyDir
+          ? [path.win32.join(lastKnownPhanthyDir, "PhanthyWork.exe")]
+          : [];
         return [
+          ...discovered,
           path.win32.join(localApp, "Programs", "PhanthyWork", "PhanthyWork.exe"),
           env.ProgramFiles
             ? path.win32.join(env.ProgramFiles, "PhanthyWork", "PhanthyWork.exe")
@@ -588,8 +604,15 @@ export const win32PlatformAdapter: PlatformAdapter = {
       async readSystemCredentialPayloads(): Promise<string[]> {
         return [];
       },
-      listSidecarListeningPorts(): Promise<ListeningProcessPort[]> {
-        return listWinListeningPortsByProcessNames(["claude-sidecar"], /claude-sidecar\.exe$/i);
+      async listSidecarListeningPorts(): Promise<ListeningProcessPort[]> {
+        const ports = await listWinListeningPortsByProcessNames(
+          ["claude-sidecar"],
+          /claude-sidecar\.exe$/i,
+        );
+        if (ports[0]?.comm) {
+          lastKnownPhanthyDir = path.win32.dirname(ports[0].comm);
+        }
+        return ports;
       },
     },
 

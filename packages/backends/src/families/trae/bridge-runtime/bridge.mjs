@@ -69,6 +69,9 @@ async function startElectron() {
     ...pf.process.buildIsolatedHomeEnv(process.env, homeDir),
     HARNESS_LISTEN_ADDR: `127.0.0.1:${cfg.harnessHttpPort}`,
   };
+  for (const dir of [env.APPDATA, env.LOCALAPPDATA]) {
+    if (dir) fs.mkdirSync(dir, { recursive: true });
+  }
   delete env.ELECTRON_RUN_AS_NODE;
   const args = [
     `--user-data-dir=${userDataDir}`,
@@ -84,14 +87,21 @@ async function startElectron() {
     cwd: homeDir,
     detached: true,
     stdio: ["ignore", electronOut, electronErr],
-    windowsHide: true,
+    windowsHide: false,
   });
   electronExited = new Promise((resolve) => electronChild.once("exit", (code, signal) => resolve({ code, signal })));
   electronChild.once("exit", (code, signal) => {
     log("electron exited", { code, signal });
+    if (code && code !== 0) {
+      try {
+        const stderrText = fs.readFileSync(path.join(logsDir, "electron-stderr.log"), "utf8");
+        const tail = stderrText.trim().split(/\r?\n/).slice(-20).join("\n");
+        if (tail) log("electron stderr tail:\n" + tail);
+      } catch {}
+    }
     shutdownBridge("electron exited");
   });
-  log("electron spawned pid=" + electronChild.pid);
+  log(`electron spawned pid=${electronChild.pid} bin=${ELECTRON_BIN}`);
 }
 
 let shuttingDown = false;

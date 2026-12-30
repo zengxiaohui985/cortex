@@ -788,16 +788,52 @@ export async function handleAdminApi(
       return true;
     }
 
+    const buildChannelNameMap = (): Map<string, string> => {
+      const channelNames = new Map<string, string>();
+      for (const c of deps.channelCatalog) channelNames.set(c.id, c.name);
+      for (const b of deps.registry.list()) channelNames.set(b.descriptor.id, b.descriptor.name);
+      for (const inst of deps.config.listOpenAIInstances()) channelNames.set(inst.id, inst.name);
+      return channelNames;
+    };
+
+    const formatRequestEntry = <
+      T extends { channel: string | null; decision: Record<string, unknown> },
+    >(
+      entry: T,
+      channelNames: Map<string, string>,
+    ) => {
+      const decision = { ...entry.decision };
+      if (Array.isArray(decision.attempts)) {
+        decision.attempts = decision.attempts.map((item) => {
+          if (!item || typeof item !== "object") return item;
+          const rec = item as Record<string, unknown>;
+          const cid = typeof rec.channelId === "string" ? rec.channelId : null;
+          return cid ? { ...rec, channelName: channelNames.get(cid) ?? cid } : rec;
+        });
+      }
+      if (Array.isArray(decision.rejections)) {
+        decision.rejections = decision.rejections.map((item) => {
+          if (!item || typeof item !== "object") return item;
+          const rec = item as Record<string, unknown>;
+          const cid = typeof rec.channelId === "string" ? rec.channelId : null;
+          return cid ? { ...rec, channelName: channelNames.get(cid) ?? cid } : rec;
+        });
+      }
+      return {
+        ...entry,
+        channelId: entry.channel,
+        channel: entry.channel ? (channelNames.get(entry.channel) ?? entry.channel) : null,
+        decision,
+      };
+    };
+
     // ---- Usage ----
     if (method === "GET" && sub === "/usage") {
       const rParam = searchParams.get("range");
       const range: "1d" | "7d" | "30d" = rParam === "7d" || rParam === "30d" ? rParam : "1d";
       const gParam = searchParams.get("group");
       const group: "channel" | "model" = gParam === "model" ? "model" : "channel";
-      const channelNames = new Map<string, string>();
-      for (const c of deps.channelCatalog) channelNames.set(c.id, c.name);
-      for (const b of deps.registry.list()) channelNames.set(b.descriptor.id, b.descriptor.name);
-      for (const inst of deps.config.listOpenAIInstances()) channelNames.set(inst.id, inst.name);
+      const channelNames = buildChannelNameMap();
       sendJson(res, 200, {
         ...deps.requests.getUsageReport(range, group, channelNames),
         activity: deps.requests.getDailyActivity(365),
@@ -807,10 +843,7 @@ export async function handleAdminApi(
     if (method === "GET" && sub === "/usage/export") {
       const rParam = searchParams.get("range");
       const range: "1d" | "7d" | "30d" = rParam === "7d" || rParam === "30d" ? rParam : "1d";
-      const channelNames = new Map<string, string>();
-      for (const c of deps.channelCatalog) channelNames.set(c.id, c.name);
-      for (const b of deps.registry.list()) channelNames.set(b.descriptor.id, b.descriptor.name);
-      for (const inst of deps.config.listOpenAIInstances()) channelNames.set(inst.id, inst.name);
+      const channelNames = buildChannelNameMap();
       const report = deps.requests.getUsageReport(range, "model", channelNames);
       const csv = [
         "name,requests,input_tokens,output_tokens,cached_tokens,cache_pct,estimated_cost_cny",
@@ -831,14 +864,19 @@ export async function handleAdminApi(
       const limit = Number(searchParams.get("limit") || 50);
       const search = searchParams.get("search") || undefined;
       const mode = searchParams.get("mode") || undefined;
-      sendJson(res, 200, deps.requests.list({ search, mode, limit }));
+      const channelNames = buildChannelNameMap();
+      const page = deps.requests.list({ search, mode, limit });
+      sendJson(res, 200, {
+        ...page,
+        items: page.items.map((entry) => formatRequestEntry(entry, channelNames)),
+      });
       return true;
     }
     const reqDetailMatch = /^\/requests\/([^/]+)$/.exec(sub);
     if (method === "GET" && reqDetailMatch) {
       const entry = deps.requests.getById(decodeURIComponent(reqDetailMatch[1]));
       if (!entry) throw new CortexError("not_found", "请求记录不存在");
-      sendJson(res, 200, entry);
+      sendJson(res, 200, formatRequestEntry(entry, buildChannelNameMap()));
       return true;
     }
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-30 — 统一请求日志渠道名称为品牌显示名
+
+1. **提取渠道名称映射工具**（`apps/gateway/src/admin-api.ts`）：抽取 `buildChannelNameMap()` 与 `formatRequestEntry()`，`GET /requests` 与 `GET /requests/:id` 返回品牌显示名（如 `TRAE`、`PhanthyWork`、`WorkBuddy 国内版`、`WorkBuddy 国际版`、`LobsterAI`、`Antigravity`），保留 `channelId`，并为 `decision.attempts` / `decision.rejections` 补充 `channelName`。
+2. **详情抽屉展示品牌名**（`apps/admin/js/views/requests.js`）：「尝试链路」与「路由拒绝」优先显示 `channelName || channelId || "—"`。
+
+---
+
 ## 2026-12-30 — 修复 Windows `service:restart` 卡住与 WorkBuddy 国际版模型刷新
 
 1. **防止 Windows `npm run service:restart` 卡住**（`packages/platform/src/adapters/win32.ts`、`scripts/service.ts`）：

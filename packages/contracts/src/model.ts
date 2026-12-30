@@ -40,6 +40,12 @@ export interface ModelDescriptor {
   toolsHttp: boolean;
   /** True when the upstream catalog explicitly restricts this model to paid/member tiers. */
   paidOnly?: boolean;
+  /** Short badge label such as "付费", "订阅", "Pro", "Ultra". */
+  paidLabel?: string;
+  /** Upstream access restriction hint when provided. */
+  paidHint?: string;
+  /** Upstream credit multiplier or free badge such as "免费", "x0.69", "x4.34". */
+  creditBadge?: string;
   effort: {
     mode: EffortMode;
     nativeWords: string[];

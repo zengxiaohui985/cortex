@@ -27,9 +27,11 @@ import {
 } from "../../packages/backends/src/families/lobsterai/dsh-rpc.ts";
 import { readPhanthyAccessTokenReadOnly } from "../../packages/backends/src/families/phanthy/discovery.ts";
 import {
+  fetchPhanthyModels,
   fetchPhanthyQuota,
   fetchPhanthySidecarAuth,
 } from "../../packages/backends/src/families/phanthy/credits-and-catalog.ts";
+import { fetchLobsterAIModels } from "../../packages/backends/src/families/lobsterai/catalog.ts";
 import { runLobsterAICheckin } from "../../packages/backends/src/families/lobsterai/credits-and-checkin.ts";
 import {
   CodeoMirrorStore,
@@ -1794,5 +1796,66 @@ describe("real TRAE, PhanthyWork, LobsterAI adapters & zero fake metrics", () =>
       Boolean(parsed.find((m) => m.descriptor.id === "custom-paid-but-free-allowed")?.descriptor.paidOnly),
       false,
     );
+    assert.equal(parsed.find((m) => m.descriptor.id === "glm-5.4")?.descriptor.paidLabel, "付费");
+  });
+
+  it("LobsterAI and PhanthyWork mark subscription/tier-restricted models from upstream fields", async () => {
+    const lbModels = await fetchLobsterAIModels(
+      {
+        accessToken: "mock",
+        subjectLabel: "u",
+        accountMode: "personal",
+        enterpriseId: null,
+        coworkSessionId: null,
+        dshSessionId: null,
+        nickname: null,
+        userId: null,
+        phoneMasked: null,
+      },
+      "1.0.0",
+      async () =>
+        new Response(
+          JSON.stringify({
+            code: 0,
+            data: [
+              {
+                modelId: "glm-5.4",
+                accessible: false,
+                subscriptionPriority: true,
+                restrictionHint: "该模型仅限有效订阅用户使用",
+              },
+              { modelId: "deepseek-flash", accessible: true, subscriptionPriority: false },
+            ],
+          }),
+          { status: 200 },
+        ),
+      "http://mock.lobster.local",
+    );
+    const lbPaid = lbModels.find((m) => m.descriptor.id === "glm-5.4")?.descriptor;
+    assert.equal(lbPaid?.paidOnly, true);
+    assert.equal(lbPaid?.paidLabel, "订阅");
+    assert.equal(lbPaid?.paidHint, "该模型仅限有效订阅用户使用");
+    assert.equal(Boolean(lbModels.find((m) => m.descriptor.id === "deepseek-flash")?.descriptor.paidOnly), false);
+
+    const phModels = await fetchPhanthyModels(
+      "http://127.0.0.1:2",
+      "/nonexistent-dir",
+      async () =>
+        new Response(
+          JSON.stringify({
+            models: [
+              { id: "Phana-5.6o", tier: "pro", context_window: 200000 },
+              { id: "Phano-6.3a", tier: "ultra", context_window: 200000 },
+              { id: "glm-5.3-flash", tier: "air", context_window: 200000 },
+            ],
+          }),
+          { status: 200 },
+        ),
+    );
+    assert.equal(phModels.find((m) => m.id === "Phana-5.6o")?.paidOnly, true);
+    assert.equal(phModels.find((m) => m.id === "Phana-5.6o")?.paidLabel, "Pro");
+    assert.equal(phModels.find((m) => m.id === "Phano-6.3a")?.paidOnly, true);
+    assert.equal(phModels.find((m) => m.id === "Phano-6.3a")?.paidLabel, "Ultra");
+    assert.equal(Boolean(phModels.find((m) => m.id === "glm-5.3-flash")?.paidOnly), false);
   });
 });

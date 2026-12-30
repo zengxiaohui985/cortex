@@ -80,6 +80,11 @@ export async function fetchLobsterAIModels(
           .filter(Boolean)
       : [];
     const effortMode: EffortMode = levels.length > 0 ? "mapped" : tc ? "fixed" : "none";
+    const isSubscriptionOnly = raw.accessible === false || raw.subscriptionPriority === true;
+    const restrictionHint =
+      typeof raw.restrictionHint === "string" && raw.restrictionHint.trim()
+        ? raw.restrictionHint.trim()
+        : "该模型仅限有效订阅用户使用";
 
     out.push({
       descriptor: {
@@ -88,6 +93,9 @@ export async function fetchLobsterAIModels(
         context: { contextTokens, maxOutputTokens, source: contextTokens ? "catalog" : "unknown" },
         // Preserve unknown (null) as usable rather than coercing to false
         toolsHttp: raw.supportsToolCalling !== false,
+        ...(isSubscriptionOnly
+          ? { paidOnly: true, paidLabel: "订阅", paidHint: restrictionHint }
+          : {}),
         effort: {
           mode: effortMode,
           nativeWords: levels,

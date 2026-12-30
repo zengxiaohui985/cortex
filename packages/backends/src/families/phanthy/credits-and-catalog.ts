@@ -136,6 +136,7 @@ export async function fetchPhanthyQuota(
 
 interface RawPhanthyModel {
   id?: string;
+  tier?: string;
   contextWindow?: number;
   context_window?: number;
   maxOutputTokens?: number;
@@ -205,12 +206,21 @@ function convertCatalog(rawModels: RawPhanthyModel[]): ModelDescriptor[] {
         caps.max_effort,
     );
     const effortMode: EffortMode = nativeWords.length > 0 ? "mapped" : isReasoning ? "fixed" : "none";
+    const tierNorm = typeof m.tier === "string" ? m.tier.trim().toLowerCase() : "";
+    const tierLabel = tierNorm === "ultra" ? "Ultra" : tierNorm === "pro" ? "Pro" : null;
 
     out.push({
       id,
       backendId: "phanthy",
       context: { contextTokens, maxOutputTokens, source: contextTokens ? "catalog" : "unknown" },
       toolsHttp: true,
+      ...(tierLabel
+        ? {
+            paidOnly: true,
+            paidLabel: tierLabel,
+            paidHint: `需要 PhanthyWork ${tierLabel} 会员权限`,
+          }
+        : {}),
       effort: {
         mode: effortMode,
         nativeWords,

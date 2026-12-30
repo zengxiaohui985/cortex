@@ -805,6 +805,21 @@ export function parseCodeBuddyAcpCatalog(
       }
     }
     const mode: EffortMode = nativeWords.length > 0 ? "mapped" : isReasoning ? "fixed" : "none";
+    const rawCredits =
+      typeof meta.credits === "string"
+        ? meta.credits
+        : typeof m.description === "string"
+          ? m.description
+          : "";
+    const creditsMatch = /x\s*(\d+(?:\.\d+)?)/i.exec(rawCredits);
+    let creditBadge: string | undefined;
+    if (creditsMatch) {
+      const rate = Number(creditsMatch[1]);
+      if (Number.isFinite(rate)) {
+        creditBadge = rate === 0 ? "免费" : `x${creditsMatch[1]}`;
+      }
+    }
+    const isPaidVariant = /-paid$/i.test(id);
 
     out.push({
       id,
@@ -815,6 +830,14 @@ export function parseCodeBuddyAcpCatalog(
         source: contextTokens ? "catalog" : "unknown",
       },
       toolsHttp: false,
+      ...(isPaidVariant
+        ? {
+            paidOnly: true,
+            paidLabel: "付费",
+            paidHint: "WorkBuddy 付费积分版模型",
+          }
+        : {}),
+      ...(creditBadge ? { creditBadge } : {}),
       effort: {
         mode,
         nativeWords,

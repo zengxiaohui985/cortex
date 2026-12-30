@@ -1,5 +1,20 @@
 # Changelog
 
+## 2026-12-30 — 全渠道付费 / 订阅 / 档位 / 积分倍率标识（TRAE、LobsterAI、PhanthyWork、WorkBuddy）
+
+基于实测上游目录返回值扩展统一 `ModelDescriptor` 标识字段（零臆造）：
+
+1. **契约扩展**（`packages/contracts/src/model.ts`）：在 `paidOnly?: boolean` 基础上新增 `paidLabel?: string`、`paidHint?: string`、`creditBadge?: string`。
+2. **各渠道解析**：
+   - **TRAE**（`packages/backends/src/families/trae/catalog.ts`）：`features.access.enable === true` 且 `identity_list` 不含 `0` → `paidOnly: true`、`paidLabel: "付费"`。
+   - **LobsterAI**（`packages/backends/src/families/lobsterai/catalog.ts`）：`accessible === false || subscriptionPriority === true`（命中 `kimi-k3.1-pro-highspeed`、`qwen4-max`、`glm-5.4` 等）→ `paidOnly: true`、`paidLabel: "订阅"`、`paidHint` 取上游 `restrictionHint`。
+   - **PhanthyWork**（`packages/backends/src/families/phanthy/credits-and-catalog.ts`）：`tier === "pro" | "ultra"` → `paidOnly: true`、`paidLabel: "Pro" | "Ultra"`。
+   - **WorkBuddy 国内/国际**（`packages/backends/src/families/workbuddy/acp-runtime.ts`）：实测上游未下发订阅锁定字段，仅下发积分倍率 `_meta.credits` 及 `-paid` 变体后缀；据此标注 `creditBadge`（`x0.00` → 绿色 `免费`，非零 → `x0.69` / `x6.67` 等）并将 `-paid` 变体（如 `hy4.1-flash-paid`）标记为 `paidOnly: true`、`paidLabel: "付费"`。
+3. **网关与后台展示**（`apps/gateway/src/admin-api.ts`、`apps/admin/js/views/models.js`）：透传并在下拉框、模型列表和编辑抽屉统一渲染付费/订阅/档位标签、`免费`/倍率徽章及 `paidHint` 提示条。
+4. **测试覆盖**：在 `trae-phanthy-lobsterai-adapters.test.ts` 与 `workbuddy-cn-adapter.test.ts` 补充全部 4 个渠道的标识解析测试。
+
+---
+
 ## 2026-12-30 — 模型列表付费标识（TRAE 官方权限字段）
 
 1. **模型契约扩展**（`packages/contracts/src/model.ts`）：在 `ModelDescriptor` 新增可选字段 `paidOnly?: boolean`。

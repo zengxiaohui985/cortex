@@ -396,6 +396,9 @@ export async function handleAdminApi(
           nativeWords: m.effort.nativeWords,
           toolsHttp: m.toolsHttp,
           paidOnly: Boolean(m.paidOnly),
+          ...(m.paidLabel ? { paidLabel: m.paidLabel } : {}),
+          ...(m.paidHint ? { paidHint: m.paidHint } : {}),
+          ...(m.creditBadge ? { creditBadge: m.creditBadge } : {}),
         })),
       });
       return true;
@@ -505,6 +508,9 @@ export async function handleAdminApi(
           cells: m.effort.cells,
           toolsHttp: m.toolsHttp,
           paidOnly: Boolean(m.paidOnly),
+          ...(m.paidLabel ? { paidLabel: m.paidLabel } : {}),
+          ...(m.paidHint ? { paidHint: m.paidHint } : {}),
+          ...(m.creditBadge ? { creditBadge: m.creditBadge } : {}),
         })),
       });
       return true;

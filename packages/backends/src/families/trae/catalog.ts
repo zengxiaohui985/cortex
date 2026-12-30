@@ -88,7 +88,13 @@ export function parseTraeBridgeModelList(rawList: unknown[]): ParsedTraeModel[] 
         backendId: "trae-bridge",
         context: { contextTokens: ctx, maxOutputTokens: maxOut, source: "catalog" },
         toolsHttp: false,
-        ...(paidOnly ? { paidOnly: true } : {}),
+        ...(paidOnly
+          ? {
+              paidOnly: true,
+              paidLabel: "付费",
+              paidHint: "TRAE 付费会员专享，Free 账号调用可能失败",
+            }
+          : {}),
         effort: {
           mode: effortMode,
           nativeWords,

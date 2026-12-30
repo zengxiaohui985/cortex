@@ -960,4 +960,29 @@ describe("WorkBuddy CN cloud + standalone codebuddy CLI ACP adapter", () => {
       rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it("parseCodeBuddyAcpCatalog extracts free/multiplier creditBadge and paid-variant flag", () => {
+    const models = parseCodeBuddyAcpCatalog(
+      {
+        models: {
+          availableModels: [
+            { modelId: "hy4.1-flash", description: "x0.00 credits", _meta: { credits: "x0.00 credits" } },
+            { modelId: "hy4.1-flash-paid", description: "x0.03 credits", _meta: { credits: "x0.03 credits" } },
+            { modelId: "gpt-6-astra", description: "x6.67", _meta: { credits: "x6.67" } },
+          ],
+        },
+      },
+      "workbuddy-cn",
+    );
+    const freeM = models.find((m) => m.id === "hy4.1-flash");
+    const paidM = models.find((m) => m.id === "hy4.1-flash-paid");
+    const highM = models.find((m) => m.id === "gpt-6-astra");
+    assert.equal(freeM?.creditBadge, "免费");
+    assert.equal(Boolean(freeM?.paidOnly), false);
+    assert.equal(paidM?.paidOnly, true);
+    assert.equal(paidM?.paidLabel, "付费");
+    assert.equal(paidM?.creditBadge, "x0.03");
+    assert.equal(highM?.creditBadge, "x6.67");
+    assert.equal(Boolean(highM?.paidOnly), false);
+  });
 });

@@ -357,6 +357,7 @@ export class AntigravityBackend implements Backend, BackendAdmin {
       this.authCache.getOrFetch("login", () => this.checkLoginFn(this.cliPath)),
     ]);
     return {
+      kind: "antigravity_cli",
       cliInstalled: Boolean(discovered),
       cliPath: discovered?.cli ?? null,
       cliVersion: discovered?.version ?? null,

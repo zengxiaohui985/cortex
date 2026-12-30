@@ -87,6 +87,20 @@ describe("platform adapters registry and dual-platform isolation", () => {
   it("builds isolated HOME environments for both platforms", () => {
     assert.equal(darwinPlatformAdapter.process.guiSpawnOptions.detached, true);
     assert.equal(win32PlatformAdapter.process.guiSpawnOptions.detached, false);
+    assert.ok(darwinPlatformAdapter.process.baseSystemEnvKeys.includes("HOME"));
+    assert.ok(!darwinPlatformAdapter.process.baseSystemEnvKeys.includes("USERPROFILE"));
+    assert.ok(win32PlatformAdapter.process.baseSystemEnvKeys.includes("USERPROFILE"));
+    assert.ok(win32PlatformAdapter.process.baseSystemEnvKeys.includes("APPDATA"));
+    assert.ok(
+      darwinPlatformAdapter.apps.workbuddy
+        .getProductJsonCandidates("/opt/homebrew/bin/codebuddy")
+        .some((p) => p.endsWith("/product.json")),
+    );
+    assert.ok(
+      win32PlatformAdapter.apps.workbuddy
+        .getProductJsonCandidates("C:\\Users\\alice\\AppData\\Roaming\\npm\\codebuddy.cmd")
+        .some((p) => p.endsWith("\\product.json")),
+    );
 
     const dEnv = darwinPlatformAdapter.process.buildIsolatedHomeEnv(
       { FOO: "bar", HOME: "/Users/real" },

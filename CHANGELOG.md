@@ -1,5 +1,20 @@
 # Changelog
 
+## 2026-12-30 — 彻底收口残留耦合、强化门禁并拆分 `admin-api.ts`
+
+1. **收口剩余 4 处平台/渠道残留**：
+   - `packages/platform/src/adapters/*`：新增 `fs.replaceFileAtomicSync`、`apps.workbuddy.getProductJsonCandidates`、`process.baseSystemEnvKeys`、`process.buildIsolatedHomeEnv(..., { ensureDirs })`。
+   - `packages/backends/src/families/workbuddy/acp-runtime.ts`：移除 `.cmd`/`.bat` shim 解析与 Windows 覆盖兜底，统一委派 `@cortex/platform`。
+   - `packages/backends/src/families/trae/bridge-runtime/bridge.mjs`：移除 `APPDATA`/`LOCALAPPDATA` 创建逻辑，统一传 `{ ensureDirs: true }` 给平台适配层。
+   - `packages/backends/src/families/antigravity/acp-runtime.ts`：系统环境变量白名单改读 `pf.process.baseSystemEnvKeys`，移除 `USERPROFILE` 引用。
+   - `packages/control-plane/src/checkin.ts`：删除未使用的硬编码 `SUPPORTED_CHECKIN_CHANNELS`。
+   - `packages/control-plane/src/model-catalog.ts`：`toolsHttp` 改读渠道 `descriptor.nativeHttp`（不再写死 `!== "codex"`）。
+   - `apps/admin/js/views/channels.js` + `trae`/`workbuddy`/`antigravity`：在 `getExtraStatus()` 返回 `kind`，前端改用声明式 `EXTRA_SECTION_HANDLERS[c.extra?.kind]`，移除按渠道 ID 写死的渲染与 action URL 分支。
+2. **加强静态架构门禁**（`scripts/check-deps.ts`）：在 `WIN32_SPECIFIC_RE` 中新增禁止 `.cmd`/`.bat`、`USERPROFILE`、`APPDATA`、`LOCALAPPDATA`、`COMSPEC`、`ComSpec` 出现在 `win32.ts` 之外。
+3. **拆分 `apps/gateway/src/admin-api.ts`**：从 1005 行巨型函数拆为 `apps/gateway/src/admin/{context,overview,channels,models,routes,clients,usage-requests,system}.ts` 8 个职责单一的模块，`admin-api.ts` 精简为 ~90 行统一调度入口。
+
+---
+
 ## 2026-12-30 — 统一请求日志渠道名称为品牌显示名
 
 1. **提取渠道名称映射工具**（`apps/gateway/src/admin-api.ts`）：抽取 `buildChannelNameMap()` 与 `formatRequestEntry()`，`GET /requests` 与 `GET /requests/:id` 返回品牌显示名（如 `TRAE`、`PhanthyWork`、`WorkBuddy 国内版`、`WorkBuddy 国际版`、`LobsterAI`、`Antigravity`），保留 `channelId`，并为 `decision.attempts` / `decision.rejections` 补充 `channelName`。

@@ -1,6 +1,6 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -132,24 +132,8 @@ function writeOverlayFileAtomic(outDir: string, outPath: string, patched: string
   mkdirSync(outDir, { recursive: true });
   const tmpPath = `${outPath}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
   writeFileSync(tmpPath, patched, "utf8");
-  try {
-    renameSync(tmpPath, outPath);
-    return outPath;
-  } catch {
-    try {
-      rmSync(outPath, { force: true });
-      renameSync(tmpPath, outPath);
-      return outPath;
-    } catch {
-      try {
-        rmSync(tmpPath, { force: true });
-      } catch {
-        // ignore
-      }
-      writeFileSync(outPath, patched, "utf8");
-      return outPath;
-    }
-  }
+  getPlatformAdapter().fs.replaceFileAtomicSync(tmpPath, outPath, patched);
+  return outPath;
 }
 
 export function ensureCodeBuddyIntlProductConfig(
@@ -157,32 +141,7 @@ export function ensureCodeBuddyIntlProductConfig(
   outDir: string = path.join(os.homedir(), ".codebuddy-intl"),
 ): string | null {
   const outPath = path.join(outDir, "product-intl.json");
-  const candidates: string[] = [];
-  if (/\.(?:cmd|bat)$/i.test(cliPath) && existsSync(cliPath)) {
-    try {
-      const shim = readFileSync(cliPath, "utf8");
-      const m = /([^"'\s]*@tencent-ai[/\\]codebuddy-code[/\\][^"'\s]*)/i.exec(shim);
-      if (m?.[1]) {
-        const cleaned = m[1].replaceAll("%dp0%", "").replaceAll("%~dp0", "");
-        const resolved = path.resolve(path.dirname(cliPath), cleaned);
-        candidates.push(path.join(path.dirname(resolved), "..", "product.json"));
-        candidates.push(path.join(path.dirname(resolved), "product.json"));
-      }
-    } catch {
-      // ignore unreadable shim
-    }
-  }
-  try {
-    const real = realpathSync(cliPath);
-    candidates.push(path.join(path.dirname(real), "..", "product.json"));
-    candidates.push(path.join(path.dirname(real), "product.json"));
-  } catch {
-    // ignore
-  }
-  candidates.push(
-    path.join(path.dirname(cliPath), "..", "product.json"),
-    path.join(path.dirname(cliPath), "node_modules", "@tencent-ai", "codebuddy-code", "product.json"),
-  );
+  const candidates = getPlatformAdapter().apps.workbuddy.getProductJsonCandidates(cliPath);
   const patchDomain = (val: unknown): unknown =>
     JSON.parse(JSON.stringify(val).replace(/www\.codebuddy\.ai/g, "www.workbuddy.ai"));
 

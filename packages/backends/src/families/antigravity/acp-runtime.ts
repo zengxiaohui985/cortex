@@ -154,30 +154,7 @@ export function locateAgyBinary(
 export function buildAgyEnv(baseEnv: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   const allow = [
-    "PATH",
-    "Path",
-    "HOME",
-    "USERPROFILE",
-    "HOMEDRIVE",
-    "HOMEPATH",
-    "APPDATA",
-    "LOCALAPPDATA",
-    "TMPDIR",
-    "TEMP",
-    "TMP",
-    "LANG",
-    "LC_ALL",
-    "LC_CTYPE",
-    "TERM",
-    "SYSTEMROOT",
-    "SystemRoot",
-    "WINDIR",
-    "COMSPEC",
-    "ComSpec",
-    "PATHEXT",
-    "XDG_CONFIG_HOME",
-    "XDG_DATA_HOME",
-    "XDG_CACHE_HOME",
+    ...getPlatformAdapter().process.baseSystemEnvKeys,
     "HTTP_PROXY",
     "HTTPS_PROXY",
     "ALL_PROXY",
@@ -812,7 +789,7 @@ export class AgyAcpSession implements AgyAcpSessionLike {
       );
     }
 
-    const homeDir = process.env.HOME || process.env.USERPROFILE || os.homedir();
+    const homeDir = os.homedir();
     const cliSub = `cortex-acp-${process.pid}-${randomBytes(6).toString("hex")}`;
     const cliDirPath = path.join(homeDir, ".gemini", "antigravity-cli", cliSub);
     const cwd = await mkdtemp(path.join(os.tmpdir(), "cortex-agy-acp-"));

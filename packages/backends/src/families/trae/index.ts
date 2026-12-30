@@ -324,6 +324,7 @@ export class TraeBackend implements Backend, BackendAdmin {
         : Promise.resolve(false),
     ]);
     return {
+      kind: "trae_bridge",
       bridgeInitialized: Boolean(cfg),
       bridgeLoggedIn,
       bridgeRunning,

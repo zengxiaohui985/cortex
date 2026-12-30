@@ -1,5 +1,14 @@
 import { execFile, execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -333,6 +342,30 @@ export const win32PlatformAdapter: PlatformAdapter = {
         await fs.rename(tmpPath, targetPath);
       }
     },
+    replaceFileAtomicSync(tmpPath: string, targetPath: string, fallbackContent?: string): void {
+      try {
+        renameSync(tmpPath, targetPath);
+        return;
+      } catch {
+        // Windows rename can fail over an existing file
+      }
+      try {
+        rmSync(targetPath, { force: true });
+        renameSync(tmpPath, targetPath);
+        return;
+      } catch (err) {
+        try {
+          rmSync(tmpPath, { force: true });
+        } catch {
+          // ignore
+        }
+        if (fallbackContent !== undefined) {
+          writeFileSync(targetPath, fallbackContent, "utf8");
+          return;
+        }
+        throw err;
+      }
+    },
   },
 
   workspace: {
@@ -447,6 +480,27 @@ export const win32PlatformAdapter: PlatformAdapter = {
 
   process: {
     guiSpawnOptions: { detached: false, windowsHide: false },
+    baseSystemEnvKeys: [
+      "PATH",
+      "Path",
+      "HOME",
+      "USERPROFILE",
+      "HOMEDRIVE",
+      "HOMEPATH",
+      "APPDATA",
+      "LOCALAPPDATA",
+      "TEMP",
+      "TMP",
+      "SYSTEMROOT",
+      "SystemRoot",
+      "WINDIR",
+      "COMSPEC",
+      "ComSpec",
+      "PATHEXT",
+      "XDG_CONFIG_HOME",
+      "XDG_DATA_HOME",
+      "XDG_CACHE_HOME",
+    ],
     async listLoopbackListeningPorts(): Promise<number[]> {
       let netOut = "";
       try {
@@ -484,13 +538,23 @@ export const win32PlatformAdapter: PlatformAdapter = {
         }
       }
     },
-    buildIsolatedHomeEnv(baseEnv: NodeJS.ProcessEnv, homeDir: string): NodeJS.ProcessEnv {
+    buildIsolatedHomeEnv(
+      baseEnv: NodeJS.ProcessEnv,
+      homeDir: string,
+      opts?: { ensureDirs?: boolean },
+    ): NodeJS.ProcessEnv {
+      const appData = path.win32.join(homeDir, "AppData", "Roaming");
+      const localAppData = path.win32.join(homeDir, "AppData", "Local");
+      if (opts?.ensureDirs) {
+        mkdirSync(appData, { recursive: true });
+        mkdirSync(localAppData, { recursive: true });
+      }
       return {
         ...baseEnv,
         HOME: homeDir,
         USERPROFILE: homeDir,
-        APPDATA: path.win32.join(homeDir, "AppData", "Roaming"),
-        LOCALAPPDATA: path.win32.join(homeDir, "AppData", "Local"),
+        APPDATA: appData,
+        LOCALAPPDATA: localAppData,
       };
     },
   },
@@ -704,6 +768,41 @@ export const win32PlatformAdapter: PlatformAdapter = {
         }
         add(path.win32.join(getAppData(env), "npm", "codebuddy.cmd"));
         return [...candidates];
+      },
+      getProductJsonCandidates(cliPath: string): string[] {
+        const candidates: string[] = [];
+        if (/\.(?:cmd|bat)$/i.test(cliPath) && existsSync(cliPath)) {
+          try {
+            const shim = readFileSync(cliPath, "utf8");
+            const m = /([^"'\s]*@tencent-ai[/\\]codebuddy-code[/\\][^"'\s]*)/i.exec(shim);
+            if (m?.[1]) {
+              const cleaned = m[1].replaceAll("%dp0%", "").replaceAll("%~dp0", "");
+              const resolved = path.win32.resolve(path.win32.dirname(cliPath), cleaned);
+              candidates.push(path.win32.join(path.win32.dirname(resolved), "..", "product.json"));
+              candidates.push(path.win32.join(path.win32.dirname(resolved), "product.json"));
+            }
+          } catch {
+            // ignore unreadable shim
+          }
+        }
+        try {
+          const real = realpathSync(cliPath);
+          candidates.push(path.win32.join(path.win32.dirname(real), "..", "product.json"));
+          candidates.push(path.win32.join(path.win32.dirname(real), "product.json"));
+        } catch {
+          // ignore
+        }
+        candidates.push(
+          path.win32.join(path.win32.dirname(cliPath), "..", "product.json"),
+          path.win32.join(
+            path.win32.dirname(cliPath),
+            "node_modules",
+            "@tencent-ai",
+            "codebuddy-code",
+            "product.json",
+          ),
+        );
+        return candidates;
       },
     },
 

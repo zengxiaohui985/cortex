@@ -83,7 +83,9 @@ export class ModelCatalogService implements ModelCatalogReader {
           maxOutputTokens: override.maxOutputTokens,
           source: override.contextTokens ? "manual" : "unknown",
         },
-        toolsHttp: override.backendId.startsWith("openai:") || override.backendId !== "codex",
+        toolsHttp:
+          this.registry.get(override.backendId)?.descriptor.nativeHttp ??
+          override.backendId.startsWith("openai:"),
         effort: {
           mode:
             override.effortMapping?.mode ??

@@ -29,6 +29,7 @@ export interface PlatformFsAdapter {
   pathsEqual(a: string, b: string): boolean;
   assertFileOwner(stat: { uid?: number }, filePath: string): void;
   replaceFileAtomic(tmpPath: string, targetPath: string): Promise<void>;
+  replaceFileAtomicSync(tmpPath: string, targetPath: string, fallbackContent?: string): void;
 }
 
 export interface PlatformWorkspaceAdapter {
@@ -60,9 +61,14 @@ export interface PlatformCliAdapter {
 
 export interface PlatformProcessAdapter {
   readonly guiSpawnOptions: { detached: boolean; windowsHide: boolean };
+  readonly baseSystemEnvKeys: readonly string[];
   listLoopbackListeningPorts(): Promise<number[]>;
   killProcessTree(pid: number, signal?: NodeJS.Signals): void;
-  buildIsolatedHomeEnv(baseEnv: NodeJS.ProcessEnv, homeDir: string): NodeJS.ProcessEnv;
+  buildIsolatedHomeEnv(
+    baseEnv: NodeJS.ProcessEnv,
+    homeDir: string,
+    opts?: { ensureDirs?: boolean },
+  ): NodeJS.ProcessEnv;
 }
 
 export interface PlatformDesktopAdapter {
@@ -102,6 +108,7 @@ export interface PlatformLobsterAIAppAdapter {
 
 export interface PlatformWorkBuddyAppAdapter {
   getCliCandidates(overridePath?: string, env?: NodeJS.ProcessEnv): string[];
+  getProductJsonCandidates(cliPath: string): string[];
 }
 
 export interface PlatformAntigravityAppAdapter {

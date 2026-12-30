@@ -66,12 +66,9 @@ async function startElectron() {
     return;
   }
   const env = {
-    ...pf.process.buildIsolatedHomeEnv(process.env, homeDir),
+    ...pf.process.buildIsolatedHomeEnv(process.env, homeDir, { ensureDirs: true }),
     HARNESS_LISTEN_ADDR: `127.0.0.1:${cfg.harnessHttpPort}`,
   };
-  for (const dir of [env.APPDATA, env.LOCALAPPDATA]) {
-    if (dir) fs.mkdirSync(dir, { recursive: true });
-  }
   delete env.ELECTRON_RUN_AS_NODE;
   const args = [
     `--user-data-dir=${userDataDir}`,

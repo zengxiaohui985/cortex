@@ -1,6 +1,15 @@
 import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -205,6 +214,22 @@ export const darwinPlatformAdapter: PlatformAdapter = {
         throw err;
       }
     },
+    replaceFileAtomicSync(tmpPath: string, targetPath: string, fallbackContent?: string): void {
+      try {
+        renameSync(tmpPath, targetPath);
+      } catch (err) {
+        try {
+          rmSync(tmpPath, { force: true });
+        } catch {
+          // ignore
+        }
+        if (fallbackContent !== undefined) {
+          writeFileSync(targetPath, fallbackContent, "utf8");
+          return;
+        }
+        throw err;
+      }
+    },
   },
 
   workspace: {
@@ -321,6 +346,18 @@ export const darwinPlatformAdapter: PlatformAdapter = {
 
   process: {
     guiSpawnOptions: { detached: true, windowsHide: false },
+    baseSystemEnvKeys: [
+      "PATH",
+      "HOME",
+      "TMPDIR",
+      "LANG",
+      "LC_ALL",
+      "LC_CTYPE",
+      "TERM",
+      "XDG_CONFIG_HOME",
+      "XDG_DATA_HOME",
+      "XDG_CACHE_HOME",
+    ],
     async listLoopbackListeningPorts(): Promise<number[]> {
       const tryLsof = (cmd: string) =>
         new Promise<string>((resolve) => {
@@ -557,6 +594,27 @@ export const darwinPlatformAdapter: PlatformAdapter = {
           add(path.posix.join(dir, "codebuddy"));
         }
         return [...candidates];
+      },
+      getProductJsonCandidates(cliPath: string): string[] {
+        const candidates: string[] = [];
+        try {
+          const real = realpathSync(cliPath);
+          candidates.push(path.posix.join(path.posix.dirname(real), "..", "product.json"));
+          candidates.push(path.posix.join(path.posix.dirname(real), "product.json"));
+        } catch {
+          // ignore
+        }
+        candidates.push(
+          path.posix.join(path.posix.dirname(cliPath), "..", "product.json"),
+          path.posix.join(
+            path.posix.dirname(cliPath),
+            "node_modules",
+            "@tencent-ai",
+            "codebuddy-code",
+            "product.json",
+          ),
+        );
+        return candidates;
       },
     },
 

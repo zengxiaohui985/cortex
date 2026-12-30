@@ -10,15 +10,6 @@ import {
   type ConfigStore,
 } from "@cortex/storage";
 
-export const SUPPORTED_CHECKIN_CHANNELS = new Set([
-  "trae-bridge",
-  "qoder",
-  "workbuddy-cn",
-  "workbuddy-intl",
-  "lobsterai",
-  "phanthy",
-]);
-
 const MAX_TIMEOUT_MS = 2_147_483_000;
 
 export function addDaysInTz(day: string, deltaDays: number): string {

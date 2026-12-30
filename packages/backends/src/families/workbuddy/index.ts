@@ -437,6 +437,7 @@ export class WorkBuddyBackend implements Backend, BackendAdmin {
       getCodeBuddyOAuthStatus(this.secrets, this.region),
     ]);
     return {
+      kind: "workbuddy_oauth",
       cliInstalled: Boolean(cli),
       cliPath: cli?.cli ?? null,
       cliVersion: cli?.version ?? null,

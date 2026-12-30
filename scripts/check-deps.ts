@@ -40,7 +40,7 @@ const PLATFORM_BRANCH_RE = /\b(?:process|os)\.platform\b/;
 const DARWIN_SPECIFIC_RE =
   /\/Applications\/|\/opt\/homebrew|\/usr\/bin\/security|\/usr\/sbin\/lsof|\/bin\/ps|Library\/Application Support|\blaunchctl\b|\bLaunchAgents\b|\.app\//;
 const WIN32_SPECIFIC_RE =
-  /\bschtasks\b|\bwscript\.exe\b|\bnetstat\.exe\b|\bpowershell\.exe\b|\btaskkill\b|C:\\\\Windows|AppData\\\\Roaming|\bProtectedData\b/;
+  /\bschtasks\b|\bwscript\.exe\b|\bnetstat\.exe\b|\bpowershell\.exe\b|\btaskkill\b|C:\\\\Windows|AppData\\\\Roaming|\bProtectedData\b|\.(?:cmd|bat)\b|\bUSERPROFILE\b|\bAPPDATA\b|\bLOCALAPPDATA\b|\bCOMSPEC\b|\bComSpec\b/;
 
 function checkPlatformIsolation(rel: string, src: string): void {
   if (!PLATFORM_CHECK_ALLOWLIST.has(rel) && PLATFORM_BRANCH_RE.test(src)) {

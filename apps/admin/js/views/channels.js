@@ -108,91 +108,97 @@ export async function mount(root, ctx, refreshTry = 0) {
   });
   root.querySelectorAll("[data-cfg]").forEach((b) => b.onclick = () => {
     const c = channels.find((x) => x.id === b.dataset.cfg);
-    const traeBlock = c.id === "trae-bridge" && c.extra
-      ? `<div class="kv-row"><span class="kv-k">隔离 Bridge</span><span class="kv-v">${c.extra.bridgeLoggedIn ? (c.extra.bridgeRunning ? "已登录 · 运行中" : "已登录（按需拉起）") : "未登录（请点击下方按钮启动隔离窗口扫码登录）"}</span></div>
-         <div class="kv-row"><span class="kv-k">Bridge 目录</span><span class="kv-v mono" style="font-size:11px;">${escHtml(c.extra.bridgeRoot || "")}</span></div>
-         <div style="margin-top:12px;"><button class="btn" id="cd-trae-boot" style="width:100%;">${c.extra.bridgeLoggedIn ? "重启 / 打开隔离 Bridge" : "启动隔离 Bridge 登录"}</button></div>`
-      : "";
-    const isWb = c.id === "workbuddy-cn" || c.id === "workbuddy-intl";
-    const wbBlock = isWb && c.extra
-      ? `<div class="kv-row"><span class="kv-k">CodeBuddy CLI</span><span class="kv-v">${c.extra.cliInstalled ? escHtml(`${c.extra.cliPath || ""} (${c.extra.cliVersion || "cli"})`) : "未检测到 codebuddy CLI"}</span></div>
-         <div class="kv-row"><span class="kv-k">云端授权（额度/签到）</span><span class="kv-v" id="cd-wb-status">${c.extra.cloudAuthorized ? `已授权 · ${escHtml(c.extra.cloudNickname || "已连接")}` : c.extra.cloudPending ? "等待浏览器完成授权…" : c.extra.cloudExpired ? "已过期，请重新授权" : "未授权"}</span></div>
-         <div id="cd-wb-url" style="margin-top:8px;font-size:11.5px;word-break:break-all;">${c.extra.cloudAuthUrl ? `<a href="${escHtml(c.extra.cloudAuthUrl)}" target="_blank" rel="noopener">点击打开官方授权页面</a>` : ""}</div>
-         <div style="margin-top:10px;display:flex;gap:8px;">
-           <button class="btn" id="cd-wb-oauth" style="flex:1;">${c.extra.cloudAuthorized ? "重新授权登录" : "云端 OAuth 授权登录"}</button>
-           ${c.extra.cloudAuthorized ? `<button class="btn btn-danger" id="cd-wb-revoke">撤销云端授权</button>` : ""}
-         </div>`
-      : "";
-    const agyBlock = c.id === "antigravity" && c.extra
-      ? `<div class="kv-row"><span class="kv-k">Antigravity CLI</span><span class="kv-v mono" style="font-size:11px;">${c.extra.cliInstalled ? escHtml(`${c.extra.cliPath || "agy"} (v${c.extra.cliVersion || "unknown"})`) : "未检测到 agy CLI"}</span></div>
-         <div class="kv-row"><span class="kv-k">登录态</span><span class="kv-v">${c.extra.authenticated ? `已登录 · ${escHtml(c.extra.accountLabel || "")}` : "未登录（请在终端运行 agy login）"}</span></div>
-         <div class="notice-strip" style="margin-top:10px;"><span>复用本机 agy login 登录态与配额，无需在 Cortex 维护凭证。</span></div>`
-      : "";
-    let wbPoll = null;
-    const stopWbPoll = () => { if (wbPoll) { clearInterval(wbPoll); wbPoll = null; } };
+    let pollTimer = null;
+    const stopPoll = () => { if (pollTimer) { clearInterval(pollTimer); pollTimer = null; } };
+    const EXTRA_SECTION_HANDLERS = {
+      trae_bridge: {
+        render: (ch) => `<div class="kv-row"><span class="kv-k">隔离 Bridge</span><span class="kv-v">${ch.extra.bridgeLoggedIn ? (ch.extra.bridgeRunning ? "已登录 · 运行中" : "已登录（按需拉起）") : "未登录（请点击下方按钮启动隔离窗口扫码登录）"}</span></div>
+          <div class="kv-row"><span class="kv-k">Bridge 目录</span><span class="kv-v mono" style="font-size:11px;">${escHtml(ch.extra.bridgeRoot || "")}</span></div>
+          <div style="margin-top:12px;"><button class="btn" id="cd-trae-boot" style="width:100%;">${ch.extra.bridgeLoggedIn ? "重启 / 打开隔离 Bridge" : "启动隔离 Bridge 登录"}</button></div>`,
+        bind: (ch) => {
+          document.getElementById("cd-trae-boot")?.addEventListener("click", async () => {
+            try {
+              const r = await apiPost(`/channels/${encodeURIComponent(ch.id)}/action`, { action: "bootstrap_bridge_login" });
+              ctx.toast(r.message || "已启动隔离 Bridge");
+            } catch (err) { ctx.toast(err.message); }
+          });
+        },
+      },
+      workbuddy_oauth: {
+        render: (ch) => `<div class="kv-row"><span class="kv-k">CodeBuddy CLI</span><span class="kv-v">${ch.extra.cliInstalled ? escHtml(`${ch.extra.cliPath || ""} (${ch.extra.cliVersion || "cli"})`) : "未检测到 codebuddy CLI"}</span></div>
+          <div class="kv-row"><span class="kv-k">云端授权（额度/签到）</span><span class="kv-v" id="cd-wb-status">${ch.extra.cloudAuthorized ? `已授权 · ${escHtml(ch.extra.cloudNickname || "已连接")}` : ch.extra.cloudPending ? "等待浏览器完成授权…" : ch.extra.cloudExpired ? "已过期，请重新授权" : "未授权"}</span></div>
+          <div id="cd-wb-url" style="margin-top:8px;font-size:11.5px;word-break:break-all;">${ch.extra.cloudAuthUrl ? `<a href="${escHtml(ch.extra.cloudAuthUrl)}" target="_blank" rel="noopener">点击打开官方授权页面</a>` : ""}</div>
+          <div style="margin-top:10px;display:flex;gap:8px;">
+            <button class="btn" id="cd-wb-oauth" style="flex:1;">${ch.extra.cloudAuthorized ? "重新授权登录" : "云端 OAuth 授权登录"}</button>
+            ${ch.extra.cloudAuthorized ? `<button class="btn btn-danger" id="cd-wb-revoke">撤销云端授权</button>` : ""}
+          </div>`,
+        bind: (ch) => {
+          const startPolling = () => {
+            stopPoll();
+            pollTimer = setInterval(async () => {
+              if (!document.getElementById("cd-wb-status")) { stopPoll(); return; }
+              try {
+                const st = await apiPost(`/channels/${encodeURIComponent(ch.id)}/action`, { action: "oauth_status" });
+                const el = document.getElementById("cd-wb-status");
+                if (st.authorized) {
+                  stopPoll();
+                  ctx.toast("WorkBuddy 云端授权成功");
+                  ctx.closeDrawer();
+                  mount(root, ctx);
+                } else if (st.error) {
+                  stopPoll();
+                  if (el) el.textContent = `授权失败: ${st.error}`;
+                }
+              } catch {
+                stopPoll();
+              }
+            }, 2000);
+          };
+          if (ch.extra?.cloudPending) startPolling();
+          document.getElementById("cd-wb-oauth")?.addEventListener("click", async () => {
+            try {
+              const r = await apiPost(`/channels/${encodeURIComponent(ch.id)}/action`, { action: "start_oauth" });
+              const urlBox = document.getElementById("cd-wb-url");
+              if (r.authUrl && urlBox) {
+                urlBox.innerHTML = `<a href="${escHtml(r.authUrl)}" target="_blank" rel="noopener">点击打开官方授权页面</a>`;
+                window.open(r.authUrl, "_blank", "noopener");
+              }
+              const el = document.getElementById("cd-wb-status");
+              if (el) el.textContent = "等待浏览器完成授权…";
+              ctx.toast(r.message || "请在浏览器完成授权");
+              startPolling();
+            } catch (err) { ctx.toast(err.message); }
+          });
+          document.getElementById("cd-wb-revoke")?.addEventListener("click", async () => {
+            try {
+              stopPoll();
+              await apiPost(`/channels/${encodeURIComponent(ch.id)}/action`, { action: "revoke_oauth" });
+              ctx.toast("已撤销云端授权");
+              ctx.closeDrawer();
+              mount(root, ctx);
+            } catch (err) { ctx.toast(err.message); }
+          });
+        },
+      },
+      antigravity_cli: {
+        render: (ch) => `<div class="kv-row"><span class="kv-k">Antigravity CLI</span><span class="kv-v mono" style="font-size:11px;">${ch.extra.cliInstalled ? escHtml(`${ch.extra.cliPath || "agy"} (v${ch.extra.cliVersion || "unknown"})`) : "未检测到 agy CLI"}</span></div>
+          <div class="kv-row"><span class="kv-k">登录态</span><span class="kv-v">${ch.extra.authenticated ? `已登录 · ${escHtml(ch.extra.accountLabel || "")}` : "未登录（请在终端运行 agy login）"}</span></div>
+          <div class="notice-strip" style="margin-top:10px;"><span>复用本机 agy login 登录态与配额，无需在 Cortex 维护凭证。</span></div>`,
+        bind: () => {},
+      },
+    };
+    const extraHandler = c.extra?.kind ? EXTRA_SECTION_HANDLERS[c.extra.kind] : null;
     ctx.openDrawer(`渠道配置 · ${c.name}`, `<div class="kv-list">
       <div class="kv-row"><span class="kv-k">接入类型</span><span class="kv-v">${escHtml(c.family)}</span></div>
       <div class="kv-row"><span class="kv-k">账号信息</span><span class="kv-v">${escHtml(c.account)}</span></div>
       <div class="kv-row"><span class="kv-k">支持托管执行</span><span class="kv-v">${c.hostExec ? "是" : "否"}</span></div>
       <div class="kv-row"><span class="kv-k">支持原生 HTTP 工具</span><span class="kv-v">${c.nativeHttp ? "是" : "否"}</span></div>
       ${c.baseUrl ? `<div class="kv-row"><span class="kv-k">Base URL</span><span class="kv-v">${escHtml(c.baseUrl)}</span></div>` : ""}
-      ${traeBlock}
-      ${wbBlock}
-      ${agyBlock}
+      ${extraHandler ? extraHandler.render(c) : ""}
     </div>`, `<button class="btn btn-danger" id="cd-rm" style="margin-right:auto;">移除渠道</button><button class="btn btn-primary" id="cd-ok">完成</button>`);
-    document.getElementById("cd-ok").onclick = () => { stopWbPoll(); ctx.closeDrawer(); };
-    document.getElementById("cd-trae-boot")?.addEventListener("click", async () => {
-      try {
-        const r = await apiPost("/channels/trae-bridge/action", { action: "bootstrap_bridge_login" });
-        ctx.toast(r.message || "已启动隔离 Bridge");
-      } catch (err) { ctx.toast(err.message); }
-    });
-    const startWbPolling = () => {
-      stopWbPoll();
-      wbPoll = setInterval(async () => {
-        if (!document.getElementById("cd-wb-status")) { stopWbPoll(); return; }
-        try {
-          const st = await apiPost(`/channels/${encodeURIComponent(c.id)}/action`, { action: "oauth_status" });
-          const el = document.getElementById("cd-wb-status");
-          if (st.authorized) {
-            stopWbPoll();
-            ctx.toast("WorkBuddy 云端授权成功");
-            ctx.closeDrawer();
-            mount(root, ctx);
-          } else if (st.error) {
-            stopWbPoll();
-            if (el) el.textContent = `授权失败: ${st.error}`;
-          }
-        } catch {
-          stopWbPoll();
-        }
-      }, 2000);
-    };
-    if (isWb && c.extra?.cloudPending) startWbPolling();
-    document.getElementById("cd-wb-oauth")?.addEventListener("click", async () => {
-      try {
-        const r = await apiPost(`/channels/${encodeURIComponent(c.id)}/action`, { action: "start_oauth" });
-        const urlBox = document.getElementById("cd-wb-url");
-        if (r.authUrl && urlBox) {
-          urlBox.innerHTML = `<a href="${escHtml(r.authUrl)}" target="_blank" rel="noopener">点击打开官方授权页面</a>`;
-          window.open(r.authUrl, "_blank", "noopener");
-        }
-        const el = document.getElementById("cd-wb-status");
-        if (el) el.textContent = "等待浏览器完成授权…";
-        ctx.toast(r.message || "请在浏览器完成授权");
-        startWbPolling();
-      } catch (err) { ctx.toast(err.message); }
-    });
-    document.getElementById("cd-wb-revoke")?.addEventListener("click", async () => {
-      try {
-        stopWbPoll();
-        await apiPost(`/channels/${encodeURIComponent(c.id)}/action`, { action: "revoke_oauth" });
-        ctx.toast("已撤销云端授权");
-        ctx.closeDrawer();
-        mount(root, ctx);
-      } catch (err) { ctx.toast(err.message); }
-    });
-    document.getElementById("cd-rm").onclick = async () => { stopWbPoll(); await apiDelete(`/channels/${encodeURIComponent(c.id)}`); ctx.closeDrawer(); ctx.toast("已移除渠道"); mount(root, ctx); };
+    document.getElementById("cd-ok").onclick = () => { stopPoll(); ctx.closeDrawer(); };
+    extraHandler?.bind(c);
+    document.getElementById("cd-rm").onclick = async () => { stopPoll(); await apiDelete(`/channels/${encodeURIComponent(c.id)}`); ctx.closeDrawer(); ctx.toast("已移除渠道"); mount(root, ctx); };
   });
 
   if (data.pendingRefresh && refreshTry < 3) {

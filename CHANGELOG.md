@@ -1,5 +1,25 @@
 # Changelog
 
+## 2026-12-30 — Windows 实机测试修复
+
+针对首次在 Windows 实机运行 `npm run verify` 与 `npm run service:install` 时暴露的 5 项问题完成修复：
+
+1. **Windows 自启服务免管理员权限**（`packages/platform/src/adapters/win32.ts`）：
+   - `schtasks /Create /SC ONLOGON` 在普通 PowerShell 下报“拒绝访问”。
+   - 改为写入用户级启动目录 `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\CortexGateway.vbs`，配合 `spawn("wscript.exe", ..., { detached: true, windowsHide: true }).unref()` 后台无黑框启动；`data/cortex-service.cmd` 仍保留异常退出 3s 自动重启循环与 `cortex-service.stop` 停止标记。
+   - `uninstall` 会同时删除启动项 VBS 并静默清理可能遗留的 `CortexGateway` 计划任务。
+2. **PhanthyWork Prompt 资产 CRLF 换行兼容**（`.gitattributes`、`packages/backends/src/families/phanthy/codeo-protocol.ts`）：
+   - 新增 `.gitattributes` 锁定 `packages/backends/src/families/phanthy/codeo-prompts/*.txt` 为 `LF`。
+   - `loadCodeoPromptBase()` 计算 SHA-256 前统一将 `\r\n` 归一化为 `\n`，避免 Windows `core.autocrlf=true` 触发完整性校验失败。
+3. **macOS 适配器路径拼接跨平台隔离**（`packages/platform/src/adapters/darwin.ts`）：
+   - 将所有 `path.join` / `path.dirname` 统一改为 `path.posix.join` / `path.posix.dirname`，确保在 Windows 宿主上执行 `darwinPlatformAdapter` 单元测试也输出标准 `/` 路径。
+4. **Codex 子进程关闭等待防 `EBUSY`**（`packages/backends/src/families/codex/index.ts`）：
+   - `execute()` 的 `finally` 块发送 `SIGTERM` 后等待 `child.once("close")`（最多 1500ms，超时兜底 `SIGKILL`），避免 Windows 下释放 `cwd` 目录锁不及时导致临时目录删除报 `EBUSY`。
+5. **跨平台契约测试修正**（`tests/contract/codex-host-security.test.ts`）：
+   - 不再硬编码 `/etc`，改为从当前平台适配器的 `getBlockedPrefixes(os.homedir())` 中选取首个真实存在的系统目录，软链使用 `"junction"` 类型（Windows 免管理员），并在 `rm()` 清理时增加 `maxRetries: 5, retryDelay: 100`。
+
+---
+
 ## 2026-12-30 — 平台适配层解耦与 macOS / Windows 双平台对齐
 
 ### 1. 变更概览

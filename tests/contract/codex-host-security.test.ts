@@ -1,24 +1,30 @@
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { CodexBackend } from "@cortex/backends";
-import { assertSafeHostCwd } from "@cortex/platform";
+import { assertSafeHostCwd, getPlatformAdapter } from "@cortex/platform";
 
 describe("Codex host mode security contract", () => {
-  it("blocks OS system paths, $HOME root, and symlink escapes into /etc", async () => {
+  it("blocks OS system paths, $HOME root, and symlink escapes into blocked system dir", async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), "cortex-cwd-"));
     try {
-      await assert.rejects(() => assertSafeHostCwd("/etc"), /workspace_not_allowed|禁止/);
+      const blockedDir = getPlatformAdapter()
+        .workspace.getBlockedPrefixes(os.homedir())
+        .find((p) => existsSync(p));
+      assert.ok(blockedDir, "expected at least one existing OS-blocked directory");
+
+      await assert.rejects(() => assertSafeHostCwd(blockedDir), /workspace_not_allowed|禁止/);
       await assert.rejects(() => assertSafeHostCwd(os.homedir()), /禁止/);
-      const escLink = path.join(dir, "etc-link");
-      await symlink("/etc", escLink);
+      const escLink = path.join(dir, "sys-link");
+      await symlink(blockedDir, escLink, "junction");
       await assert.rejects(() => assertSafeHostCwd(escLink), /禁止/);
       const okPath = await assertSafeHostCwd(dir);
       assert.ok(okPath.length > 0);
     } finally {
-      await rm(dir, { recursive: true, force: true });
+      await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
   });
 
@@ -84,7 +90,7 @@ describe("Codex host mode security contract", () => {
       assert.equal(report.approvalPolicy, "never");
       assert.equal(report.sawApprovalDecline, true);
     } finally {
-      await rm(dir, { recursive: true, force: true });
+      await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
   });
 });

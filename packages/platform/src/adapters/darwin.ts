@@ -14,7 +14,7 @@ const KEYCHAIN_ACCOUNT = "vault-master-key";
 const DARWIN_LABEL = "com.cortex.gateway";
 
 function darwinPlistPath(): string {
-  return path.join(os.homedir(), "Library", "LaunchAgents", `${DARWIN_LABEL}.plist`);
+  return path.posix.join(os.homedir(), "Library", "LaunchAgents", `${DARWIN_LABEL}.plist`);
 }
 
 function xmlEscape(s: string): string {
@@ -61,7 +61,7 @@ function findExecutableInPosixPath(
   const pathVal = env.PATH || env.Path || "";
   for (const dir of pathVal.split(":").filter(Boolean)) {
     for (const name of baseNames) {
-      const full = path.join(dir, name);
+      const full = path.posix.join(dir, name);
       if (exists(full)) return full;
     }
   }
@@ -301,12 +301,12 @@ export const darwinPlatformAdapter: PlatformAdapter = {
       const add = (p: string | undefined) => {
         if (p && !parts.includes(p)) parts.push(p);
       };
-      add(path.dirname(nodeBin));
+      add(path.posix.dirname(nodeBin));
       add("/opt/homebrew/opt/node@22/bin");
       add("/opt/homebrew/bin");
       add("/usr/local/bin");
       add("/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS");
-      add(path.join(getHome(env), ".local", "bin"));
+      add(path.posix.join(getHome(env), ".local", "bin"));
       for (const p of (env.PATH || "").split(":")) {
         if (!p || isTransientPath(p)) continue;
         add(p);
@@ -386,13 +386,13 @@ export const darwinPlatformAdapter: PlatformAdapter = {
         candidates.push(
           "/Applications/Trae CN.app",
           "/Applications/Trae.app",
-          path.join(home, "Applications", "Trae CN.app"),
-          path.join(home, "Applications", "Trae.app"),
+          path.posix.join(home, "Applications", "Trae CN.app"),
+          path.posix.join(home, "Applications", "Trae.app"),
         );
         for (const c of candidates) {
-          const resDir = path.join(c, "Contents", "Resources");
-          if (exists(path.join(resDir, "app", "product.json"))) return resDir;
-          if (exists(path.join(c, "app", "product.json"))) return c;
+          const resDir = path.posix.join(c, "Contents", "Resources");
+          if (exists(path.posix.join(resDir, "app", "product.json"))) return resDir;
+          if (exists(path.posix.join(c, "app", "product.json"))) return c;
         }
         return null;
       },
@@ -405,11 +405,11 @@ export const darwinPlatformAdapter: PlatformAdapter = {
         }
         const home = getHome(env);
         const candidates = [
-          path.join(home, "Library", "Application Support", "Trae CN"),
-          path.join(home, "Library", "Application Support", "Trae"),
+          path.posix.join(home, "Library", "Application Support", "Trae CN"),
+          path.posix.join(home, "Library", "Application Support", "Trae"),
         ];
         for (const dir of candidates) {
-          if (exists(path.join(dir, "User", "globalStorage", "storage.json"))) return dir;
+          if (exists(path.posix.join(dir, "User", "globalStorage", "storage.json"))) return dir;
         }
         return candidates.find((d) => exists(d)) ?? null;
       },
@@ -424,8 +424,8 @@ export const darwinPlatformAdapter: PlatformAdapter = {
         const candidates = [
           "/Applications/Trae CN.app/Contents/MacOS/Electron",
           "/Applications/Trae.app/Contents/MacOS/Electron",
-          path.join(home, "Applications", "Trae CN.app", "Contents", "MacOS", "Electron"),
-          path.join(home, "Applications", "Trae.app", "Contents", "MacOS", "Electron"),
+          path.posix.join(home, "Applications", "Trae CN.app", "Contents", "MacOS", "Electron"),
+          path.posix.join(home, "Applications", "Trae.app", "Contents", "MacOS", "Electron"),
         ];
         return candidates.find((p) => exists(p)) ?? null;
       },
@@ -436,28 +436,28 @@ export const darwinPlatformAdapter: PlatformAdapter = {
         const home = getHome(env);
         return [
           "/Applications/PhanthyWork.app/Contents/MacOS/phanthy-codeo",
-          path.join(home, "Applications", "PhanthyWork.app", "Contents", "MacOS", "phanthy-codeo"),
-          path.join(home, ".bun", "bin", "phanthy-codeo"),
+          path.posix.join(home, "Applications", "PhanthyWork.app", "Contents", "MacOS", "phanthy-codeo"),
+          path.posix.join(home, ".bun", "bin", "phanthy-codeo"),
           "/opt/homebrew/bin/phanthy-codeo",
           "/usr/local/bin/phanthy-codeo",
           "phanthy-codeo",
         ];
       },
       resolveCodeoInApp(appRoot: string): string {
-        return path.join(appRoot, "Contents", "MacOS", "phanthy-codeo");
+        return path.posix.join(appRoot, "Contents", "MacOS", "phanthy-codeo");
       },
       getDesktopAppCandidates(env: NodeJS.ProcessEnv = process.env): string[] {
         const home = getHome(env);
         return [
           "/Applications/PhanthyWork.app",
-          path.join(home, "Applications", "PhanthyWork.app"),
+          path.posix.join(home, "Applications", "PhanthyWork.app"),
         ];
       },
       defaultMirrorDbPath(env: NodeJS.ProcessEnv = process.env): string {
         const custom = env.CORTEX_PHANTHY_CODEO_DB?.trim();
         if (custom) return custom;
-        const dataHome = env.XDG_DATA_HOME?.trim() || path.join(getHome(env), ".local", "share");
-        return path.join(dataHome, "phanthy-codeo", "opencode.db");
+        const dataHome = env.XDG_DATA_HOME?.trim() || path.posix.join(getHome(env), ".local", "share");
+        return path.posix.join(dataHome, "phanthy-codeo", "opencode.db");
       },
       async readSystemCredentialPayloads(
         configDir: string,
@@ -502,7 +502,7 @@ export const darwinPlatformAdapter: PlatformAdapter = {
     lobsterai: {
       getDataDir(env: NodeJS.ProcessEnv = process.env): string | null {
         if (env.CORTEX_LOBSTERAI_DATA_DIR) return env.CORTEX_LOBSTERAI_DATA_DIR;
-        return path.join(getHome(env), "Library", "Application Support", "LobsterAI");
+        return path.posix.join(getHome(env), "Library", "Application Support", "LobsterAI");
       },
       readDesktopVersion(
         loopbackAppVersion?: string,
@@ -513,9 +513,9 @@ export const darwinPlatformAdapter: PlatformAdapter = {
         }
         for (const app of [
           "/Applications/LobsterAI.app",
-          path.join(os.homedir(), "Applications", "LobsterAI.app"),
+          path.posix.join(os.homedir(), "Applications", "LobsterAI.app"),
         ]) {
-          const plist = path.join(app, "Contents", "Info.plist");
+          const plist = path.posix.join(app, "Contents", "Info.plist");
           if (!exists(plist)) continue;
           try {
             const xml = readFileSync(plist, "utf8");
@@ -549,11 +549,11 @@ export const darwinPlatformAdapter: PlatformAdapter = {
         add(env.CORTEX_CODEBUDDY_CLI);
         add("/opt/homebrew/bin/codebuddy");
         add("/usr/local/bin/codebuddy");
-        add(path.join(home, ".npm-global", "bin", "codebuddy"));
-        add(path.join(home, ".local", "bin", "codebuddy"));
+        add(path.posix.join(home, ".npm-global", "bin", "codebuddy"));
+        add(path.posix.join(home, ".local", "bin", "codebuddy"));
         for (const dir of (env.PATH || "").split(":")) {
           if (!dir) continue;
-          add(path.join(dir, "codebuddy"));
+          add(path.posix.join(dir, "codebuddy"));
         }
         return [...candidates];
       },
@@ -571,7 +571,7 @@ export const darwinPlatformAdapter: PlatformAdapter = {
         if (fromPath) return fromPath;
         const home = getHome(env);
         const candidates = [
-          home ? path.join(home, ".local", "bin", "agy") : "",
+          home ? path.posix.join(home, ".local", "bin", "agy") : "",
           "/opt/homebrew/bin/agy",
           "/usr/local/bin/agy",
           "/usr/bin/agy",
@@ -602,7 +602,7 @@ export const darwinPlatformAdapter: PlatformAdapter = {
   service: {
     async install(ctx: ServiceContext): Promise<void> {
       const plistPath = darwinPlistPath();
-      mkdirSync(path.dirname(plistPath), { recursive: true });
+      mkdirSync(path.posix.dirname(plistPath), { recursive: true });
       writeFileSync(plistPath, renderDarwinPlist(ctx), "utf8");
       const domain = `gui/${darwinUid()}`;
       runCmd("launchctl", ["bootout", `${domain}/${DARWIN_LABEL}`], true);

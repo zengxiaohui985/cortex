@@ -172,13 +172,36 @@ async function listWinListeningPortsByProcessNames(
   return out;
 }
 
+function getWinStartupVbsPath(env: NodeJS.ProcessEnv = process.env): string {
+  return path.win32.join(
+    getAppData(env),
+    "Microsoft",
+    "Windows",
+    "Start Menu",
+    "Programs",
+    "Startup",
+    `${WIN_TASK_NAME}.vbs`,
+  );
+}
+
+function launchWindowsServiceHidden(vbsPath: string): void {
+  const child = spawn("wscript.exe", [vbsPath], {
+    detached: true,
+    stdio: "ignore",
+    windowsHide: true,
+  });
+  child.unref();
+}
+
 function renderWindowsServiceScripts(ctx: ServiceContext): {
   cmdPath: string;
   vbsPath: string;
+  startupVbsPath: string;
   stopFlagPath: string;
 } {
   const cmdPath = path.join(ctx.dataDir, "cortex-service.cmd");
   const vbsPath = path.join(ctx.dataDir, "cortex-service.vbs");
+  const startupVbsPath = getWinStartupVbsPath();
   const stopFlagPath = path.join(ctx.dataDir, WIN_STOP_FLAG);
   const rawPort = process.env.CORTEX_PORT?.trim();
   const portLine = rawPort && /^\d+$/.test(rawPort) ? `set CORTEX_PORT=${rawPort}\r\n` : "";
@@ -203,13 +226,12 @@ function renderWindowsServiceScripts(ctx: ServiceContext): {
     .filter(Boolean)
     .join("\r\n");
 
+  const vbsContent = `Set WshShell = CreateObject("WScript.Shell")\r\nWshShell.Run "cmd.exe /d /c """ & "${cmdPath}" & """", 0, False\r\n`;
   writeFileSync(cmdPath, cmdContent + "\r\n", "utf8");
-  writeFileSync(
-    vbsPath,
-    `Set WshShell = CreateObject("WScript.Shell")\r\nWshShell.Run "cmd.exe /d /c """ & "${cmdPath}" & """", 0, False\r\n`,
-    "utf8",
-  );
-  return { cmdPath, vbsPath, stopFlagPath };
+  writeFileSync(vbsPath, vbsContent, "utf8");
+  mkdirSync(path.dirname(startupVbsPath), { recursive: true });
+  writeFileSync(startupVbsPath, vbsContent, "utf8");
+  return { cmdPath, vbsPath, startupVbsPath, stopFlagPath };
 }
 
 function stopWindowsGatewayProcesses(dataDir: string, port: number): void {
@@ -658,23 +680,12 @@ export const win32PlatformAdapter: PlatformAdapter = {
 
   service: {
     async install(ctx: ServiceContext): Promise<void> {
-      const { vbsPath, stopFlagPath } = renderWindowsServiceScripts(ctx);
-      if (existsSync(stopFlagPath)) unlinkSync(stopFlagPath);
-      runCmd("schtasks", [
-        "/Create",
-        "/F",
-        "/TN",
-        WIN_TASK_NAME,
-        "/SC",
-        "ONLOGON",
-        "/TR",
-        `wscript.exe "${vbsPath}"`,
-      ]);
+      const { vbsPath, startupVbsPath, stopFlagPath } = renderWindowsServiceScripts(ctx);
       stopWindowsGatewayProcesses(ctx.dataDir, ctx.port);
       if (existsSync(stopFlagPath)) unlinkSync(stopFlagPath);
-      runCmd("schtasks", ["/Run", "/TN", WIN_TASK_NAME], true);
+      launchWindowsServiceHidden(vbsPath);
       const ok = await ctx.waitHealthy(ctx.port);
-      console.log(`Installed Windows Scheduled Task: ${WIN_TASK_NAME}`);
+      console.log(`Installed Windows Startup launcher: ${startupVbsPath}`);
       console.log(`Log file: ${ctx.logPath}`);
       console.log(
         ok
@@ -683,32 +694,33 @@ export const win32PlatformAdapter: PlatformAdapter = {
       );
     },
     async uninstall(ctx: ServiceContext): Promise<void> {
-      runCmd("schtasks", ["/End", "/TN", WIN_TASK_NAME], true);
+      const startupVbsPath = getWinStartupVbsPath();
       stopWindowsGatewayProcesses(ctx.dataDir, ctx.port);
+      if (existsSync(startupVbsPath)) unlinkSync(startupVbsPath);
+      // Clean up legacy Scheduled Task if it was previously created with admin privileges
       runCmd("schtasks", ["/Delete", "/F", "/TN", WIN_TASK_NAME], true);
-      console.log(`Uninstalled Windows Scheduled Task: ${WIN_TASK_NAME}`);
+      console.log(`Uninstalled Windows Startup launcher: ${startupVbsPath}`);
     },
     async stop(ctx: ServiceContext): Promise<void> {
-      runCmd("schtasks", ["/End", "/TN", WIN_TASK_NAME], true);
       stopWindowsGatewayProcesses(ctx.dataDir, ctx.port);
-      console.log(`Stopped Windows Scheduled Task: ${WIN_TASK_NAME}`);
+      console.log(`Stopped Windows Cortex service (${WIN_TASK_NAME})`);
     },
     async restart(ctx: ServiceContext): Promise<void> {
-      const { stopFlagPath } = renderWindowsServiceScripts(ctx);
-      runCmd("schtasks", ["/End", "/TN", WIN_TASK_NAME], true);
+      const { vbsPath, stopFlagPath } = renderWindowsServiceScripts(ctx);
       stopWindowsGatewayProcesses(ctx.dataDir, ctx.port);
       if (existsSync(stopFlagPath)) unlinkSync(stopFlagPath);
-      runCmd("schtasks", ["/Run", "/TN", WIN_TASK_NAME]);
+      launchWindowsServiceHidden(vbsPath);
       const ok = await ctx.waitHealthy(ctx.port);
       console.log(
         ok ? `Restarted Cortex (http://127.0.0.1:${ctx.port}/admin)` : `Restarted; check ${ctx.logPath}`,
       );
     },
     async status(ctx: ServiceContext): Promise<void> {
+      const startupVbsPath = getWinStartupVbsPath();
+      const installed = existsSync(startupVbsPath);
       const healthy = await ctx.probeHealth(ctx.port);
-      const q = runCmd("schtasks", ["/Query", "/TN", WIN_TASK_NAME, "/FO", "LIST"], true);
-      console.log("Platform: Windows (Scheduled Task)");
-      console.log(`Installed: ${q.ok ? "yes" : "no"} (${WIN_TASK_NAME})`);
+      console.log("Platform: Windows (Startup folder)");
+      console.log(`Installed: ${installed ? "yes" : "no"} (${startupVbsPath})`);
       console.log(`Healthz (:${ctx.port}): ${healthy ? "ok" : "unreachable"}`);
       console.log(`Log file: ${ctx.logPath}`);
     },

@@ -353,7 +353,30 @@ export class CodexBackend implements Backend, BackendAdmin {
     } finally {
       resolved.signal.removeEventListener("abort", onAbort);
       rl.close();
-      if (!child.killed) child.kill("SIGTERM");
+      if (child.exitCode === null && child.signalCode === null) {
+        const closed = new Promise<void>((resolve) => {
+          const timer = setTimeout(() => {
+            if (child.exitCode === null && child.signalCode === null) {
+              try {
+                child.kill("SIGKILL");
+              } catch {
+                // ignore
+              }
+            }
+            resolve();
+          }, 1_500);
+          child.once("close", () => {
+            clearTimeout(timer);
+            resolve();
+          });
+        });
+        try {
+          child.kill("SIGTERM");
+        } catch {
+          // ignore
+        }
+        await closed;
+      }
     }
   }
 }

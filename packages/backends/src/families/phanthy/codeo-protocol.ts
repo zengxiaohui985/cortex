@@ -77,11 +77,12 @@ export function loadCodeoPromptBase(key: CodeoPromptKey): string {
   if (cached !== undefined) return cached;
   const meta = PROMPT_FILES[key];
   const raw = readFileSync(path.join(ASSETS_DIR, meta.file), "utf8");
-  if (sha256Hex(raw) !== meta.sha256) {
+  const normalized = raw.replace(/\r\n/g, "\n");
+  if (sha256Hex(normalized) !== meta.sha256) {
     throw new Error(`Codeo prompt asset integrity check failed: ${meta.file}`);
   }
-  promptCache.set(key, raw);
-  return raw;
+  promptCache.set(key, normalized);
+  return normalized;
 }
 
 export function codeoProtocolForModel(model: string): CodeoWireProtocol {

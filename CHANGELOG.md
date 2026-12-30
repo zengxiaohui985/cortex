@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-30 — 强化 `<cortex_tool>` 防原生调用反射提示词与历史消息 Few-Shot
+
+1. **去 OpenAI 工具包装与明确禁止原生调用提示**（`packages/protocol/src/tool-envelope.ts`）：
+   - `buildToolEnvelopeSystemPrompt` 移除 `{ type: "function", function: ... }` 包装，改为简洁 `{ name, description, parameters }`；明确说明宿主注册了 **0** 个原生工具，原生调用必定报 `'not available in given tool list'`，必须以纯文本输出 `<cortex_tool>{"name":"...","arguments":{...}}</cortex_tool>`。
+2. **历史 `assistant.toolCalls` 统一渲染为 `<cortex_tool>`**（`packages/protocol/src/tool-envelope.ts`、`packages/backends/src/families/{trae,workbuddy,antigravity}/index.ts`）：
+   - 新增 `formatToolCallsAsEnvelope`，在多轮长对话中为模型提供持续的 `<cortex_tool>` 格式示例，防止长上下文下退回原生工具调用。
+
+---
+
 ## 2026-12-30 — 修复 macOS 隔离钥匙串弹窗与 TRAE 云端 `<tool_call>` 截胡
 
 1. **消除隔离 TRAE `bundleSeedID` 钥匙串弹窗**（`packages/platform/src/adapters/darwin.ts`、`packages/backends/src/families/trae/bridge-runtime/bridge.mjs`）：

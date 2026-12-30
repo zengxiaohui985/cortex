@@ -4,6 +4,7 @@ import {
   buildToolEnvelopeReminder,
   buildToolEnvelopeSystemPrompt,
   detectDegenerateLoop,
+  formatToolCallsAsEnvelope,
   parseToolEnvelopeResponse,
 } from "@cortex/protocol";
 
@@ -13,7 +14,8 @@ describe("tool-envelope protocol helper", () => {
       { name: "read_file", description: "Read a file", parameters: { type: "object" } },
     ]);
     assert.ok(prompt.includes("<cortex_tool>"));
-    assert.ok(prompt.includes("Do NOT use native function calling or <tool_call> tags."));
+    assert.ok(prompt.includes("ZERO native tools registered"));
+    assert.ok(prompt.includes("DO NOT invoke any native function call or <tool_call>"));
     assert.ok(!prompt.includes("gateway_result_"));
     assert.ok(!prompt.includes("gateway_text_"));
     assert.ok(prompt.includes("plain text without <cortex_tool> tags"));
@@ -22,14 +24,23 @@ describe("tool-envelope protocol helper", () => {
       [{ name: "read_file", parameters: { type: "object" } }],
       "required",
     );
-    assert.ok(reqPrompt.includes("MUST invoke at least one available tool"));
+    assert.ok(reqPrompt.includes("MUST request at least one client tool"));
 
     const forcedPrompt = buildToolEnvelopeSystemPrompt(
       [{ name: "read_file", parameters: { type: "object" } }],
       { type: "function", function: { name: "read_file" } },
     );
-    assert.ok(forcedPrompt.includes('MUST invoke the tool "read_file"'));
+    assert.ok(forcedPrompt.includes('MUST request "read_file"'));
     assert.ok(buildToolEnvelopeReminder().includes("<cortex_tool>"));
+
+    const formatted = formatToolCallsAsEnvelope([
+      { id: "c1", name: "read_file", arguments: '{"path":"a.ts"}' },
+    ]);
+    assert.equal(formatted, '<cortex_tool>{"name":"read_file","arguments":{"path":"a.ts"}}</cortex_tool>');
+    const roundTrip = parseToolEnvelopeResponse(formatted, ["read_file"]);
+    assert.equal(roundTrip.calls.length, 1);
+    assert.equal(roundTrip.calls[0].name, "read_file");
+    assert.deepEqual(JSON.parse(roundTrip.calls[0].arguments), { path: "a.ts" });
   });
 
   it("parses <cortex_tool> and JSON <tool_call> blocks including fenced and parallel calls", () => {

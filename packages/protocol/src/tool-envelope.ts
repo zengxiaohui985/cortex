@@ -14,17 +14,30 @@ const EMPTY_CODE_FENCE_RE = /```(?:xml|json|text)?\s*\n\s*```/gi;
 const EMPTY_FUNCTION_CALLS_RE = /<function_calls>\s*<\/function_calls>/gi;
 const JSON_NUMBER_RE = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
 
+export function formatToolCallsAsEnvelope(calls: ToolCall[]): string {
+  return calls
+    .map((tc) => {
+      let argsObj: unknown = tc.arguments;
+      if (typeof tc.arguments === "string") {
+        try {
+          argsObj = JSON.parse(tc.arguments);
+        } catch {
+          argsObj = tc.arguments;
+        }
+      }
+      return `<cortex_tool>${JSON.stringify({ name: tc.name, arguments: argsObj })}</cortex_tool>`;
+    })
+    .join("\n");
+}
+
 export function buildToolEnvelopeSystemPrompt(
   tools: ToolSpec[],
   toolChoice?: unknown,
 ): string {
   const defs = tools.map((t) => ({
-    type: "function",
-    function: {
-      name: t.name,
-      description: t.description ?? "",
-      parameters: t.parameters ?? { type: "object", properties: {} },
-    },
+    name: t.name,
+    description: t.description ?? "",
+    parameters: t.parameters ?? { type: "object", properties: {} },
   }));
   const forcedFnName =
     typeof toolChoice === "object" &&
@@ -36,24 +49,32 @@ export function buildToolEnvelopeSystemPrompt(
   const forceTool =
     toolChoice === "required" ||
     (typeof toolChoice === "object" && toolChoice !== null && "function" in toolChoice);
+  const exampleTool = forcedFnName || tools[0]?.name || "tool_name";
 
   const lines = [
-    "These are client-owned functions. Never execute them yourself, never invoke host or native tool calls, and never fabricate results.",
-    `Definitions: ${JSON.stringify(defs)}`,
-    'To invoke a client tool, output plain text containing a <cortex_tool> block: <cortex_tool>{"name":"tool_name","arguments":{}}</cortex_tool>. You may emit multiple <cortex_tool> blocks if needed. Do NOT use native function calling or <tool_call> tags.',
+    "CRITICAL TOOL PROTOCOL: The host runtime has ZERO native tools registered. Attempting any native function/tool call will immediately fail with 'not available in given tool list'.",
+    "All tools below are executed by the external client ONLY when you print literal plain text in your normal assistant response wrapped in <cortex_tool>...</cortex_tool> tags.",
+    `Client tools: ${JSON.stringify(defs)}`,
+    `When you need a tool, DO NOT invoke any native function call or <tool_call>. Instead, end your turn with a plain-text reply containing: <cortex_tool>{"name":"${exampleTool}","arguments":{...}}</cortex_tool> (you may print multiple <cortex_tool> blocks in one reply).`,
   ];
   if (forcedFnName) {
-    lines.push(`You MUST invoke the tool "${forcedFnName}" in this turn using <cortex_tool>.`);
+    lines.push(
+      `You MUST request "${forcedFnName}" in this turn by printing a <cortex_tool> block in your final plain-text response.`,
+    );
   } else if (forceTool) {
-    lines.push("You MUST invoke at least one available tool in this turn using <cortex_tool>.");
+    lines.push(
+      "You MUST request at least one client tool in this turn by printing a <cortex_tool> block in your final plain-text response.",
+    );
   } else {
-    lines.push("If no tool is needed, reply directly in plain text without <cortex_tool> tags.");
+    lines.push(
+      "If no tool is needed, reply normally in plain text without <cortex_tool> tags.",
+    );
   }
   return lines.join("\n");
 }
 
 export function buildToolEnvelopeReminder(): string {
-  return '[Tool format] To call a client tool, output plain text <cortex_tool>{"name":"...","arguments":{}}</cortex_tool> (do NOT invoke native tools or <tool_call>). Otherwise reply directly in plain text.';
+  return '[Client tool protocol] Native function calling has 0 tools registered and will fail. Never invoke native tools — to run a client tool, finish your response by printing literal plain text: <cortex_tool>{"name":"tool_name","arguments":{...}}</cortex_tool>. If no tool is needed, reply in plain text.';
 }
 
 function isAllowedTool(name: string, declaredSet: Set<string>): boolean {

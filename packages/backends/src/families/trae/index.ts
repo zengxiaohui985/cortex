@@ -22,6 +22,7 @@ import {
   buildToolEnvelopeReminder,
   buildToolEnvelopeSystemPrompt,
   detectDegenerateLoop,
+  formatToolCallsAsEnvelope,
   parseToolEnvelopeResponse,
 } from "@cortex/protocol";
 import { SwrCache } from "@cortex/contracts";
@@ -172,8 +173,8 @@ function messagesToText(messages: CanonicalMessage[]): string {
         .join("\n");
     }
     if (m.toolCalls?.length) {
-      const tcStr = m.toolCalls.map((t) => `${t.name}(${t.arguments})`).join("; ");
-      body = body ? `${body}\n[Requested tools]: ${tcStr}` : `[Requested tools]: ${tcStr}`;
+      const tcStr = formatToolCallsAsEnvelope(m.toolCalls);
+      body = body ? `${body}\n${tcStr}` : tcStr;
     }
     if (body.trim()) parts.push(`[${label}]\n${body}`);
   }

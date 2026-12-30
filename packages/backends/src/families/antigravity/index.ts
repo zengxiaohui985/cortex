@@ -17,6 +17,7 @@ import {
   buildToolEnvelopeReminder,
   buildToolEnvelopeSystemPrompt,
   detectDegenerateLoop,
+  formatToolCallsAsEnvelope,
   parseToolEnvelopeResponse,
 } from "@cortex/protocol";
 import { SwrCache } from "@cortex/contracts";
@@ -108,9 +109,7 @@ function formatMessagesForPrompt(messages: CanonicalMessage[]): string {
     } else if (m.role === "assistant") {
       if (m.toolCalls?.length) {
         parts.push(
-          `Assistant tool calls:\n${JSON.stringify(
-            m.toolCalls.map((tc) => ({ id: tc.id, name: tc.name, arguments: tc.arguments })),
-          )}${text ? `\n${text}` : ""}`,
+          `Assistant:\n${text ? `${text}\n` : ""}${formatToolCallsAsEnvelope(m.toolCalls)}`,
         );
       } else {
         parts.push(`Assistant:\n${text}`);

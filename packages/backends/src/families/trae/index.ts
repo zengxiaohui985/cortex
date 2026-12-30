@@ -19,7 +19,6 @@ import {
   type ResolvedBackendRequest,
 } from "@cortex/contracts";
 import {
-  buildToolEnvelopeReminder,
   buildToolEnvelopeSystemPrompt,
   detectDegenerateLoop,
   formatToolCallsAsEnvelope,
@@ -71,12 +70,17 @@ export interface TraeBackendOptions {
   traceFile?: string;
 }
 
-function buildTailControlMessage(): CanonicalMessage {
+function buildTailControlMessage(toolNames: readonly string[]): CanonicalMessage {
+  const activeList = toolNames.filter(Boolean).join(", ");
+  const exampleTool = toolNames.find(Boolean) || "tool_name";
   return {
     role: "system",
     content:
-      `Response-format control: Trae host built-in tools (Read, Edit, Write, Shell, Glob, Grep, Task, Skill, etc.) are disabled stubs in this relay session. ` +
-      `NEVER invoke host tools. ${buildToolEnvelopeReminder()}`,
+      `Response-format control: In this Trae cloud_agent relay session, all host action tools (Read, Edit, Write, Shell, Glob, Grep, Task, Skill, spechub_*, new_context, etc.) are disabled stubs — NEVER invoke them or any client tool as a native Trae tool call (that will fail with 'not available in given tool list'). ` +
+      `Only Trae's \`finish\` tool hands your response back to the external caller. ` +
+      (activeList ? `Active client tools for this turn: [${activeList}]. ` : "") +
+      `To invoke any active client tool, immediately end this turn via \`finish\` (or final plain-text reply) with literal <cortex_tool>{"name":"${exampleTool}","arguments":{...}}</cortex_tool> in the response body (\`summary\`) — you may include multiple <cortex_tool> blocks in one reply so the caller executes them and returns results next turn. ` +
+      `If no client tool is needed, reply normally without <cortex_tool> tags.`,
   };
 }
 
@@ -994,6 +998,7 @@ export class TraeBackend implements Backend, BackendAdmin {
     }
 
     const hasTools = Boolean(resolved.request.tools && resolved.request.tools.length > 0);
+    const toolNames = hasTools ? resolved.request.tools!.map((t) => t.name) : [];
     const toolsFingerprint = hasTools
       ? createHash("sha256").update(JSON.stringify(resolved.request.tools)).digest("hex")
       : "";
@@ -1022,19 +1027,30 @@ export class TraeBackend implements Backend, BackendAdmin {
     }
 
     const buildFreshPayload = () => {
-      const freshMsgs = hasTools
-        ? [
-            {
-              role: "system" as const,
-              content: buildToolEnvelopeSystemPrompt(
-                resolved.request.tools!,
-                resolved.request.toolChoice,
-              ),
-            },
-            ...resolved.request.messages,
-            buildTailControlMessage(),
-          ]
-        : resolved.request.messages;
+      if (!hasTools) {
+        return {
+          messages: resolved.request.messages,
+          images: extractImageDataUrls(resolved.request.messages),
+        };
+      }
+      const firstNonSys = resolved.request.messages.findIndex(
+        (m) => m.role !== "system" && m.role !== "developer",
+      );
+      const splitIdx = firstNonSys === -1 ? resolved.request.messages.length : firstNonSys;
+      const leadingSystem = resolved.request.messages.slice(0, splitIdx);
+      const restMessages = resolved.request.messages.slice(splitIdx);
+      const freshMsgs = [
+        ...leadingSystem,
+        {
+          role: "system" as const,
+          content: buildToolEnvelopeSystemPrompt(
+            resolved.request.tools!,
+            resolved.request.toolChoice,
+          ),
+        },
+        ...restMessages,
+        buildTailControlMessage(toolNames),
+      ];
       return {
         messages: freshMsgs,
         images: extractImageDataUrls(resolved.request.messages),
@@ -1043,7 +1059,7 @@ export class TraeBackend implements Backend, BackendAdmin {
 
     if (reusable && deltaToSend) {
       const reusedMsgs = hasTools
-        ? [...deltaToSend, buildTailControlMessage()]
+        ? [...deltaToSend, buildTailControlMessage(toolNames)]
         : deltaToSend;
       const reusedImages = extractImageDataUrls(deltaToSend);
       let emittedAny = false;

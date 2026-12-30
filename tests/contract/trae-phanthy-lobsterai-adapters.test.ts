@@ -997,7 +997,10 @@ describe("real TRAE, PhanthyWork, LobsterAI adapters & zero fake metrics", () =>
             request: {
               protocol: "openai_chat",
               model: "deepseek-r1",
-              messages: [{ role: "user", content: "first question" }],
+              messages: [
+                { role: "system", content: "CLIENT_LONG_SYSTEM_PROMPT" },
+                { role: "user", content: "first question" },
+              ],
               tools,
               stream: true,
               thinkingDisabled: false,
@@ -1011,6 +1014,16 @@ describe("real TRAE, PhanthyWork, LobsterAI adapters & zero fake metrics", () =>
         );
         assert.deepEqual(createdIds, ["cs_1"]);
         assert.ok(sentPayloads[0].text.includes("<cortex_tool>"));
+        const sysIdx = sentPayloads[0].text.indexOf("CLIENT_LONG_SYSTEM_PROMPT");
+        const toolsIdx = sentPayloads[0].text.indexOf("Client tools:");
+        const userIdx = sentPayloads[0].text.indexOf("first question");
+        const tailIdx = sentPayloads[0].text.indexOf("Response-format control:");
+        assert.ok(sysIdx !== -1 && toolsIdx !== -1 && userIdx !== -1 && tailIdx !== -1);
+        assert.ok(sysIdx < toolsIdx, "Client tools must appear after leading client system prompt");
+        assert.ok(toolsIdx < userIdx, "Client tools must appear before conversation messages");
+        assert.ok(userIdx < tailIdx, "Tail control must appear after conversation messages");
+        assert.ok(sentPayloads[0].text.includes("Active client tools for this turn: [ls]"));
+        assert.ok(sentPayloads[0].text.includes("`finish`"));
 
         // Turn 2: same hint + prefix + assistant reply + follow-up -> REUSES cs_1 & nonce1 with delta only
         await collect(
@@ -1019,6 +1032,7 @@ describe("real TRAE, PhanthyWork, LobsterAI adapters & zero fake metrics", () =>
               protocol: "openai_chat",
               model: "deepseek-r1",
               messages: [
+                { role: "system", content: "CLIENT_LONG_SYSTEM_PROMPT" },
                 { role: "user", content: "first question" },
                 { role: "assistant", content: "reply_1" },
                 { role: "user", content: "second question" },
@@ -1036,8 +1050,11 @@ describe("real TRAE, PhanthyWork, LobsterAI adapters & zero fake metrics", () =>
         );
         assert.deepEqual(createdIds, ["cs_1"]);
         assert.equal(sentPayloads[1].chat_session_id, "cs_1");
+        assert.ok(!sentPayloads[1].text.includes("CLIENT_LONG_SYSTEM_PROMPT"), "Turn 2 must send delta only");
         assert.ok(!sentPayloads[1].text.includes("first question"), "Turn 2 must send delta only");
         assert.ok(sentPayloads[1].text.includes("second question"));
+        assert.ok(sentPayloads[1].text.includes("Active client tools for this turn: [ls]"));
+        assert.ok(sentPayloads[1].text.includes("`finish`"));
         assert.ok(sentPayloads[1].text.includes("<cortex_tool>"));
 
         // Turn 3: foreign assistant detour in delta -> deletes cs_1 & creates cs_2
@@ -1047,6 +1064,7 @@ describe("real TRAE, PhanthyWork, LobsterAI adapters & zero fake metrics", () =>
               protocol: "openai_chat",
               model: "deepseek-r1",
               messages: [
+                { role: "system", content: "CLIENT_LONG_SYSTEM_PROMPT" },
                 { role: "user", content: "first question" },
                 { role: "assistant", content: "reply_1" },
                 { role: "user", content: "second question" },

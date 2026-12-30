@@ -1,5 +1,17 @@
 # Changelog
 
+## 2026-12-30 — 修复 TRAE 长上下文下工具声明被淹没及 `cloud_agent` `finish` 交接提示
+
+1. **调整 `Client tools` 插入位置**（`packages/backends/src/families/trae/index.ts`）：
+   - `buildFreshPayload()` 将 `buildToolEnvelopeSystemPrompt(...)` 从最开头移至前置 `system`/`developer` 消息**之后**、对话消息**之前**，与 WorkBuddy / Antigravity 保持一致，避免长客户端系统提示词把 `Client tools` 淹没。
+2. **修正 TRAE 专属尾部控制提示**（`packages/backends/src/families/trae/index.ts`）：
+   - `buildTailControlMessage(toolNames)` 移除与 TRAE `cloud_agent` 矛盾的 “Native function calling has 0 tools registered” 表述，改为显式说明只有 `finish` 工具可将回复交回外部客户端、禁止把宿主占位工具或客户端工具当作原生 TRAE 工具调用，并在首轮与会话复用增量轮次都动态列出 `Active client tools for this turn: [...]`。
+   - 不改动 WorkBuddy、Antigravity、`pure_relay_agent.prompt`（保持空字符串）。
+3. **补充契约测试**（`tests/contract/trae-phanthy-lobsterai-adapters.test.ts`）：
+   - 验证 `CLIENT_LONG_SYSTEM_PROMPT < Client tools: < first question < Response-format control:` 顺序，以及首轮和续轮均包含 `Active client tools for this turn: [ls]` 与 `` `finish` ``。
+
+---
+
 ## 2026-12-30 — PhanthyWork 支持定时静默拉起签到并在 60 秒后仅关闭自启句柄
 
 1. **平台适配层新增 `runSilentDesktopSession`**（`packages/platform/src/adapters/{types,darwin,win32}.ts`、`packages/platform/src/desktop-launch.ts`）：

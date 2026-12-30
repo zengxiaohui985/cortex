@@ -1,5 +1,19 @@
 # Changelog
 
+## 2026-12-30 — 直连 `<tool_call>` 工具协议、兼容多思考参数路径与 GUI 客户端参数展示
+
+1. **工具信封改为直连 `<tool_call>` 并完整支持原生 XML/JSON 变体**（`packages/protocol/src/tool-envelope.ts`、`packages/backends/src/families/{workbuddy,antigravity,trae}/index.ts`）：
+   - 移除 `<gateway_result_nonce>` / `<gateway_text_nonce>` 随机码外壳及后端 session 中的 `nonce`，提示词直接要求使用标准 `<tool_call>{"name":"...","arguments":{}}</tool_call>`，无工具调用时直接输出纯文本。
+   - `parseToolEnvelopeResponse` 支持 JSON `<tool_call>`（含代码块包裹与并行多调用）、XML `<function=...><parameter=...>`（兼容省略闭合标签、自动解析 JSON 数组/对象/数字/布尔参数）、以及 Anthropic 风格 `<invoke name="...">`，并严格按本次声明工具名白名单过滤，未声明工具保持原文不误剥离。
+   - 调整 `detectDegenerateLoop`，允许单轮合法的并行 `<tool_call>`，仅拦截未闭合泛滥（≥5）、过量标签（≥20）或连续完全重复调用（≥5）/ 重复行（≥14）。
+2. **扩展 OpenAI Chat 思考强度参数兼容性**（`packages/protocol/src/{openai-chat,effort-map}.ts`）：
+   - 依次兼容 `reasoning_effort`、`reasoning.effort`、`output_config.effort` 与 `thinking`（`type: "disabled"` / `budget_tokens`）；`normalizeEffortInput` 新增 `"关闭"` → 关闭思考、`"默认"` / `"default"` → 回退路由默认档位。
+3. **GUI 客户端页展示自定义模型参考参数**（`packages/control-plane/src/model-catalog.ts`、`apps/gateway/src/admin/routes.ts`、`apps/admin/js/views/agents.js`、`apps/admin/styles/app.css`）：
+   - 新增纯内存同步方法 `computeRouteAdvertisedLimits` 并在 `GET/POST/PUT /admin/api/routes` 返回 `effectiveContext`、`maxOutputTokens`、`reasoning` 与 `reasoningEfforts`。
+   - 管理台 `Trae`、`WorkBuddy 国内版`、`WorkBuddy 国际版` 页面新增「思考参数名（`reasoning_effort`）」复制栏，并将可用模型卡片化展示输入上下文、最大输出（点击复制精确整数）与支持的思考强度档位（点击复制）。
+
+---
+
 ## 2026-12-30 — TRAE Bridge 后台静默运行、自动复用桌面登录态与只读 Token
 
 1. **平台适配层扩展后台启动与窗口显隐**（`packages/platform/src/adapters/{types,darwin,win32}.ts`）：

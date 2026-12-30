@@ -1,5 +1,5 @@
 import { apiGet, apiPost } from "../api.js";
-import { escHtml, modeLabel } from "../format.js";
+import { escHtml, formatTokens, modeLabel } from "../format.js";
 import { brandIcon } from "../icons.js";
 
 let selectedId = "opencode";
@@ -14,6 +14,39 @@ export async function mount(root, ctx) {
   const renderRight = () => {
     if (!agent) return "";
     if (agent.mode === "gui") {
+      const renderGuiRouteCard = (r) => {
+        const ctxChip = r.effectiveContext
+          ? `<button class="gui-meta-pill" data-copy="${escHtml(String(r.effectiveContext))}" title="点击复制精确值 ${escHtml(String(r.effectiveContext))}">${escHtml(formatTokens(r.effectiveContext))}</button>`
+          : `<span class="subtle">—</span>`;
+        const outChip = r.maxOutputTokens
+          ? `<button class="gui-meta-pill" data-copy="${escHtml(String(r.maxOutputTokens))}" title="点击复制精确值 ${escHtml(String(r.maxOutputTokens))}">${escHtml(formatTokens(r.maxOutputTokens))}</button>`
+          : `<span class="subtle">—</span>`;
+        let effortHtml = `<span class="subtle">不支持思考</span>`;
+        if (r.reasoning && Array.isArray(r.reasoningEfforts) && r.reasoningEfforts.length > 0) {
+          const gears = [...r.reasoningEfforts, "off"];
+          effortHtml = gears
+            .map(
+              (g) =>
+                `<button class="gui-meta-pill" data-copy="${escHtml(g)}" title="点击复制思考档位 ${escHtml(g)}">${escHtml(g)}</button>`,
+            )
+            .join("");
+        } else if (r.reasoning) {
+          effortHtml = `<span class="subtle">固定思考</span>`;
+        }
+        return `
+          <div class="gui-route-card">
+            <div class="gui-route-head">
+              <button class="route-chip" data-copy="${escHtml(r.name)}" title="点击复制模型 ID"><span class="mono" style="color:var(--text);font-weight:500;">${escHtml(r.name)}</span></button>
+              <span class="subtle" style="font-size:11px;">${modeLabel(r.toolPolicy)}</span>
+            </div>
+            <div class="gui-route-meta">
+              <span class="gui-meta-item"><span class="subtle">输入上下文</span>${ctxChip}</span>
+              <span class="gui-meta-item"><span class="subtle">最大输出</span>${outChip}</span>
+              <span class="gui-meta-item"><span class="subtle">思考强度</span>${effortHtml}</span>
+            </div>
+          </div>`;
+      };
+
       return `
         <div style="display:flex;align-items:center;gap:10px;">
           ${brandIcon(agent.id)}
@@ -25,8 +58,12 @@ export async function mount(root, ctx) {
         <div class="field" style="margin:0;"><label class="field-label">API Key</label>
           <div class="copy-field-row"><span class="copy-field-val">${escHtml(agent.keyPrefix)}</span><button class="btn btn-sm" id="btn-copy-real">复制真实密钥</button></div>
         </div>
-        <div class="field" style="margin:0;"><label class="field-label">可用模型 ID（点击复制）</label>
-          <div class="route-chips">${routes.map((r) => `<button class="route-chip" data-copy="${escHtml(r.name)}"><span class="mono" style="color:var(--text);font-weight:500;">${escHtml(r.name)}</span><span class="subtle" style="font-size:11px;">${modeLabel(r.toolPolicy)}</span></button>`).join("") || '<span class="subtle">请先在「路由」页新建路由</span>'}</div>
+        <div class="field" style="margin:0;"><label class="field-label">思考参数名</label>
+          <div class="copy-field-row"><span class="copy-field-val">reasoning_effort</span><button class="btn btn-sm" data-copy="reasoning_effort">复制</button></div>
+          <div class="subtle" style="font-size:11.5px;margin-top:4px;">同时兼容 reasoning.effort 与 output_config.effort</div>
+        </div>
+        <div class="field" style="margin:0;"><label class="field-label">可用模型 ID 与自定义模型参数（点击任意值复制）</label>
+          <div class="gui-route-list">${routes.map(renderGuiRouteCard).join("") || '<span class="subtle">请先在「路由」页新建路由</span>'}</div>
         </div>`;
     }
 

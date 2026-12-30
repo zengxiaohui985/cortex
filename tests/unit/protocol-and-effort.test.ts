@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import {
   assertSafeEffortFieldPath,
   autoMapCellsFromWords,
+  decodeOpenAIChatRequest,
   deriveSessionHint,
   encodeOpenAIChatCompletion,
   encodeOpenAIChatSseChunk,
@@ -22,6 +23,29 @@ describe("protocol effort & negotiation", () => {
     assert.deepEqual(normalizeEffortInput(0), { thinkingDisabled: true });
     assert.deepEqual(normalizeEffortInput(16000), { effort: "high", thinkingDisabled: false });
     assert.deepEqual(normalizeEffortInput(undefined), { thinkingDisabled: false });
+  });
+
+  it("decodes reasoning.effort, output_config.effort, thinking, and Chinese effort aliases", () => {
+    const msgs = [{ role: "user", content: "hi" }];
+    const r1 = decodeOpenAIChatRequest({ model: "m", messages: msgs, reasoning: { effort: "high" } });
+    assert.equal(r1.effort, "high");
+    assert.equal(r1.thinkingDisabled, false);
+
+    const r2 = decodeOpenAIChatRequest({ model: "m", messages: msgs, output_config: { effort: "max" } });
+    assert.equal(r2.effort, "max");
+    assert.equal(r2.thinkingDisabled, false);
+
+    const r3 = decodeOpenAIChatRequest({ model: "m", messages: msgs, thinking: { type: "disabled" } });
+    assert.equal(r3.effort, undefined);
+    assert.equal(r3.thinkingDisabled, true);
+
+    const r4 = decodeOpenAIChatRequest({ model: "m", messages: msgs, thinking: { type: "enabled", budget_tokens: 16000 } });
+    assert.equal(r4.effort, "high");
+    assert.equal(r4.thinkingDisabled, false);
+
+    assert.deepEqual(normalizeEffortInput("关闭"), { thinkingDisabled: true });
+    assert.deepEqual(normalizeEffortInput("默认"), { thinkingDisabled: false });
+    assert.deepEqual(normalizeEffortInput("default"), { thinkingDisabled: false });
   });
 
   it("blocks prototype pollution in effortFieldPath", () => {

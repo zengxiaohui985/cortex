@@ -287,15 +287,13 @@ describe("WorkBuddy CN cloud + standalone codebuddy CLI ACP adapter", () => {
             throw new CortexError("upstream_error", "session expired", { httpStatus: 409, retryable: true });
           }
 
-          if (text.includes("<gateway_result_")) {
-            const nonceMatch = /<gateway_result_([a-f0-9]+)>/.exec(text);
-            const nonce = nonceMatch?.[1] ?? "deadbeef";
+          if (text.includes("<tool_call>")) {
             onUpdate?.({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "planning tool" } });
             onUpdate?.({
               sessionUpdate: "agent_message_chunk",
               content: {
                 type: "text",
-                text: `<gateway_result_${nonce}>{"text":"checking","calls":[{"name":"read_file","arguments":{"path":"a.txt"}}]}</gateway_result_${nonce}>`,
+                text: 'checking<tool_call>{"name":"read_file","arguments":{"path":"a.txt"}}</tool_call>',
               },
             });
             onUpdate?.({
@@ -512,7 +510,7 @@ describe("WorkBuddy CN cloud + standalone codebuddy CLI ACP adapter", () => {
         }
         if (method === "session/prompt") {
           const text = ((params.prompt as Array<{ text?: string }>) ?? []).map((b) => b.text ?? "").join("");
-          const nonce = /<gateway_result_([a-f0-9]+)>/.exec(text)?.[1] ?? "abcd1234";
+          assert.ok(text.includes("<tool_call>"));
           // Push thinking chunk immediately while prompt is still in-flight
           onUpdate?.({
             sessionUpdate: "agent_thought_chunk",
@@ -523,7 +521,7 @@ describe("WorkBuddy CN cloud + standalone codebuddy CLI ACP adapter", () => {
             sessionUpdate: "agent_message_chunk",
             content: {
               type: "text",
-              text: `<gateway_result_${nonce}>{"text":"ok","calls":[{"name":"read_file","arguments":{"path":"b.txt"}}]}</gateway_result_${nonce}>`,
+              text: 'ok<tool_call>{"name":"read_file","arguments":{"path":"b.txt"}}</tool_call>',
             },
           });
           promptResolved = true;
@@ -767,13 +765,12 @@ describe("WorkBuddy CN cloud + standalone codebuddy CLI ACP adapter", () => {
               });
               // Force real overlap between the two concurrent child processes
               await new Promise((r) => setTimeout(r, isTitle ? 30 : 60));
-              if (text.includes("<gateway_result_")) {
-                const nonce = /<gateway_result_([a-f0-9]+)>/.exec(text)?.[1] ?? "deadbeef";
+              if (text.includes("<tool_call>")) {
                 onUpdate?.({
                   sessionUpdate: "agent_message_chunk",
                   content: {
                     type: "text",
-                    text: `<gateway_text_${nonce}>MAIN_REPLY</gateway_text_${nonce}>`,
+                    text: "MAIN_REPLY",
                   },
                 });
               } else {

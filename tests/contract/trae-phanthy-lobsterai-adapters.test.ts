@@ -90,7 +90,7 @@ describe("real TRAE, PhanthyWork, LobsterAI adapters & zero fake metrics", () =>
 
     let checkedIn = false;
     const bridgeActions: string[] = [];
-    let nonceSeen = "";
+    let toolsSeen = false;
 
     await withMockServer(
       async (req, res) => {
@@ -144,8 +144,7 @@ describe("real TRAE, PhanthyWork, LobsterAI adapters & zero fake metrics", () =>
           else if (p.method === "create_chat_session") data = { chat_session_id: "sess-1" };
           else if (p.method === "send_message") {
             const txt = JSON.stringify(p.data.content);
-            const m = /gateway_result_([a-f0-9]+)/.exec(txt);
-            nonceSeen = m?.[1] || "";
+            toolsSeen = txt.includes("<tool_call>");
             data = { message_id: "reply-1" };
           }
           res.writeHead(200, { "content-type": "application/json" });
@@ -154,8 +153,8 @@ describe("real TRAE, PhanthyWork, LobsterAI adapters & zero fake metrics", () =>
         }
         if (url === "/stream") {
           res.writeHead(200, { "content-type": "text/event-stream" });
-          const ans = nonceSeen
-            ? `<gateway_result_${nonceSeen}>{"text":"Calling","calls":[{"name":"ls","arguments":{}}]}</gateway_result_${nonceSeen}>`
+          const ans = toolsSeen
+            ? 'Calling<tool_call>{"name":"ls","arguments":{}}</tool_call>'
             : "Hello from TRAE";
           // Emit the real nested harness envelope: params.data.data.{event, payload}
           const wrap = (event: string, payload: Record<string, unknown>) =>
@@ -951,11 +950,7 @@ describe("real TRAE, PhanthyWork, LobsterAI adapters & zero fake metrics", () =>
         }
         if (req.url === "/stream") {
           const sent = sentPayloads[sentPayloads.length - 1]?.text ?? "";
-          const m = /gateway_result_([a-f0-9]+)/.exec(sent);
-          const nonce = m ? m[1] : "";
-          const reply = nonce
-            ? `<gateway_text_${nonce}>reply_${sentPayloads.length}</gateway_text_${nonce}>`
-            : `reply_${sentPayloads.length}`;
+          const reply = `reply_${sentPayloads.length}`;
           res.writeHead(200, { "content-type": "text/event-stream" });
           const pkt = (event: string, payload: Record<string, unknown>) =>
             `event: data\ndata: ${JSON.stringify({ params: { code: 0, data: { code: 0, data: { event, payload } } } })}\n\n`;
@@ -1015,8 +1010,7 @@ describe("real TRAE, PhanthyWork, LobsterAI adapters & zero fake metrics", () =>
           }),
         );
         assert.deepEqual(createdIds, ["cs_1"]);
-        const nonce1 = /gateway_result_([a-f0-9]+)/.exec(sentPayloads[0].text)?.[1];
-        assert.ok(nonce1);
+        assert.ok(sentPayloads[0].text.includes("<tool_call>"));
 
         // Turn 2: same hint + prefix + assistant reply + follow-up -> REUSES cs_1 & nonce1 with delta only
         await collect(
@@ -1044,7 +1038,7 @@ describe("real TRAE, PhanthyWork, LobsterAI adapters & zero fake metrics", () =>
         assert.equal(sentPayloads[1].chat_session_id, "cs_1");
         assert.ok(!sentPayloads[1].text.includes("first question"), "Turn 2 must send delta only");
         assert.ok(sentPayloads[1].text.includes("second question"));
-        assert.equal(/gateway_result_([a-f0-9]+)/.exec(sentPayloads[1].text)?.[1], nonce1);
+        assert.ok(sentPayloads[1].text.includes("<tool_call>"));
 
         // Turn 3: foreign assistant detour in delta -> deletes cs_1 & creates cs_2
         await collect(

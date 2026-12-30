@@ -166,13 +166,16 @@ export class ModelCatalogService implements ModelCatalogReader {
     });
   }
 
-  async computeRouteEffectiveContext(route: RouteAlias): Promise<number | null> {
+  computeRouteAdvertisedLimits(route: RouteAlias): AdvertisedModelLimits {
     const models: ModelDescriptor[] = [];
     for (const t of route.targets) {
       const m = this.peekModel(t.channelId, t.model);
       if (m) models.push(m);
     }
-    const limits = computeAdvertisedLimits(models);
-    return limits.context_window ?? null;
+    return computeAdvertisedLimits(models);
+  }
+
+  async computeRouteEffectiveContext(route: RouteAlias): Promise<number | null> {
+    return this.computeRouteAdvertisedLimits(route).context_window ?? null;
   }
 }

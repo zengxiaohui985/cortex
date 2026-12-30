@@ -81,7 +81,28 @@ export function decodeOpenAIChatRequest(
       })
     : undefined;
 
-  const eff = normalizeEffortInput(body.reasoning_effort);
+  const reasoningObj =
+    body.reasoning && typeof body.reasoning === "object"
+      ? (body.reasoning as Record<string, unknown>)
+      : undefined;
+  const outputConfigObj =
+    body.output_config && typeof body.output_config === "object"
+      ? (body.output_config as Record<string, unknown>)
+      : undefined;
+  const thinkingObj =
+    body.thinking && typeof body.thinking === "object"
+      ? (body.thinking as Record<string, unknown>)
+      : undefined;
+  const rawEffort =
+    body.reasoning_effort ??
+    reasoningObj?.effort ??
+    outputConfigObj?.effort ??
+    (thinkingObj?.type === "disabled"
+      ? "off"
+      : thinkingObj?.type === "enabled" && typeof thinkingObj.budget_tokens === "number"
+        ? thinkingObj.budget_tokens
+        : undefined);
+  const eff = normalizeEffortInput(rawEffort);
   const maxTokensRaw = body.max_completion_tokens ?? body.max_tokens;
   const maxTokens =
     typeof maxTokensRaw === "number" && Number.isFinite(maxTokensRaw) && maxTokensRaw > 0

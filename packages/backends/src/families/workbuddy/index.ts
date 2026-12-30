@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash } from "node:crypto";
 import {
   CortexError,
   type AuthStatus,
@@ -16,6 +16,7 @@ import {
   type UsageInfo,
 } from "@cortex/contracts";
 import {
+  buildToolEnvelopeReminder,
   buildToolEnvelopeSystemPrompt,
   detectDegenerateLoop,
   parseToolEnvelopeResponse,
@@ -59,7 +60,6 @@ interface WorkBuddySessionEntry {
   model: string;
   systemHash: string;
   msgHashes: string[];
-  nonce: string;
   effortWord: string | null;
   runtime: CodeBuddyAcpLike;
 }
@@ -124,7 +124,6 @@ function buildPromptText(opts: {
   messages: CanonicalMessage[];
   incremental: boolean;
   toolEnvelopePrompt?: string;
-  nonce?: string;
   hasTools?: boolean;
 }): string {
   const sections: string[] = [];
@@ -134,10 +133,8 @@ function buildPromptText(opts: {
   }
   const conv = formatMessagesForPrompt(opts.messages);
   if (conv.trim()) sections.push(conv);
-  if (opts.hasTools && opts.nonce) {
-    sections.push(
-      `[Format control] Reply ONLY using <gateway_result_${opts.nonce}>...</gateway_result_${opts.nonce}> or <gateway_text_${opts.nonce}>...</gateway_text_${opts.nonce}>.`,
-    );
+  if (opts.hasTools) {
+    sections.push(buildToolEnvelopeReminder());
   }
   return sections.join("\n\n");
 }
@@ -672,7 +669,6 @@ export class WorkBuddyBackend implements Backend, BackendAdmin {
             model: resolved.actualModel,
             systemHash,
             msgHashes: [],
-            nonce: randomBytes(6).toString("hex"),
             effortWord: appliedEffort ? requestedEffort : null,
             runtime: rt,
           };
@@ -697,14 +693,13 @@ export class WorkBuddyBackend implements Backend, BackendAdmin {
         : nonSystemMessages;
       const toolEnvelopePrompt =
         useEnvelope && !isIncremental
-          ? buildToolEnvelopeSystemPrompt(req.tools!, current.nonce, req.toolChoice)
+          ? buildToolEnvelopeSystemPrompt(req.tools!, req.toolChoice)
           : undefined;
       turnPrompt = buildPromptText({
         systemText,
         messages: sliceMessages,
         incremental: isIncremental,
         toolEnvelopePrompt,
-        nonce: current.nonce,
         hasTools: useEnvelope,
       });
 
@@ -778,7 +773,7 @@ export class WorkBuddyBackend implements Backend, BackendAdmin {
               );
               return;
             }
-            const parsed = parseToolEnvelopeResponse(text, activeSession.nonce, declaredToolNames);
+            const parsed = parseToolEnvelopeResponse(text, declaredToolNames);
             frameCollector.push(text);
             if (parsed.text) {
               queue.push({ type: "text_delta", text: parsed.text });

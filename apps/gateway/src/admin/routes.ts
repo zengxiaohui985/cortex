@@ -59,13 +59,17 @@ function validateTargets(raw: unknown): RouteTarget[] {
 export const handleRouteAliasRoutes: AdminRouteHandler = async ({ req, res, deps, method, sub }) => {
   if (method === "GET" && sub === "/routes") {
     const routes = deps.config.listRoutes();
-    const items = await Promise.all(
-      routes.map(async (r) => ({
+    const items = routes.map((r) => {
+      const limits = deps.catalog.computeRouteAdvertisedLimits(r);
+      return {
         ...r,
-        effectiveContext: await deps.catalog.computeRouteEffectiveContext(r),
+        effectiveContext: limits.context_window ?? null,
+        maxOutputTokens: limits.max_output_tokens ?? null,
+        reasoning: limits.reasoning,
+        reasoningEfforts: limits.reasoning_efforts,
         hits: deps.requests.list({ search: r.name, limit: 1 }).total,
-      })),
-    );
+      };
+    });
     sendJson(res, 200, { items });
     return true;
   }
@@ -93,9 +97,13 @@ export const handleRouteAliasRoutes: AdminRouteHandler = async ({ req, res, deps
       targets,
       enabled: body.enabled !== false,
     });
+    const limits = deps.catalog.computeRouteAdvertisedLimits(saved);
     sendJson(res, 201, {
       ...saved,
-      effectiveContext: await deps.catalog.computeRouteEffectiveContext(saved),
+      effectiveContext: limits.context_window ?? null,
+      maxOutputTokens: limits.max_output_tokens ?? null,
+      reasoning: limits.reasoning,
+      reasoningEfforts: limits.reasoning_efforts,
     });
     return true;
   }
@@ -126,9 +134,13 @@ export const handleRouteAliasRoutes: AdminRouteHandler = async ({ req, res, deps
       targets,
       enabled: typeof body.enabled === "boolean" ? body.enabled : existing.enabled,
     });
+    const limits = deps.catalog.computeRouteAdvertisedLimits(saved);
     sendJson(res, 200, {
       ...saved,
-      effectiveContext: await deps.catalog.computeRouteEffectiveContext(saved),
+      effectiveContext: limits.context_window ?? null,
+      maxOutputTokens: limits.max_output_tokens ?? null,
+      reasoning: limits.reasoning,
+      reasoningEfforts: limits.reasoning_efforts,
     });
     return true;
   }

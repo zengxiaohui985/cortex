@@ -19,6 +19,7 @@ import {
   type ResolvedBackendRequest,
 } from "@cortex/contracts";
 import {
+  buildToolEnvelopeReminder,
   buildToolEnvelopeSystemPrompt,
   detectDegenerateLoop,
   parseToolEnvelopeResponse,
@@ -49,7 +50,6 @@ interface TraeSessionEntry {
   uid: string;
   model: string;
   hasTools: boolean;
-  nonce: string;
   toolsFingerprint: string;
   sentMessageHashes: string[];
   cfg: { baseUrl: string; token: string; connectSessionId: string };
@@ -70,13 +70,12 @@ export interface TraeBackendOptions {
   traceFile?: string;
 }
 
-function buildTailControlMessage(nonce: string): CanonicalMessage {
+function buildTailControlMessage(): CanonicalMessage {
   return {
     role: "system",
     content:
       `Response-format control: Trae host built-in tools (Read, Edit, Write, Shell, Glob, Grep, Task, Skill, etc.) are disabled stubs in this relay session. ` +
-      `NEVER invoke host tools. Reply ONLY with <gateway_result_${nonce}>{"text":"...","calls":[{"name":"...","arguments":{}}]}</gateway_result_${nonce}> ` +
-      `or <gateway_text_${nonce}>your plain reply</gateway_text_${nonce}>.`,
+      `NEVER invoke host tools. ${buildToolEnvelopeReminder()}`,
   };
 }
 
@@ -1022,23 +1021,20 @@ export class TraeBackend implements Backend, BackendAdmin {
     }
 
     const buildFreshPayload = () => {
-      const freshNonce = hasTools ? randomBytes(6).toString("hex") : "";
       const freshMsgs = hasTools
         ? [
             {
               role: "system" as const,
               content: buildToolEnvelopeSystemPrompt(
                 resolved.request.tools!,
-                freshNonce,
                 resolved.request.toolChoice,
               ),
             },
             ...resolved.request.messages,
-            buildTailControlMessage(freshNonce),
+            buildTailControlMessage(),
           ]
         : resolved.request.messages;
       return {
-        nonce: freshNonce,
         messages: freshMsgs,
         images: extractImageDataUrls(resolved.request.messages),
       };
@@ -1046,7 +1042,7 @@ export class TraeBackend implements Backend, BackendAdmin {
 
     if (reusable && deltaToSend) {
       const reusedMsgs = hasTools
-        ? [...deltaToSend, buildTailControlMessage(reusable.nonce)]
+        ? [...deltaToSend, buildTailControlMessage()]
         : deltaToSend;
       const reusedImages = extractImageDataUrls(deltaToSend);
       let emittedAny = false;
@@ -1058,7 +1054,7 @@ export class TraeBackend implements Backend, BackendAdmin {
           resolved,
           reusedMsgs,
           reusedImages,
-          reusable.nonce,
+          hasTools,
           {
             convKey,
             hasTools,
@@ -1088,7 +1084,7 @@ export class TraeBackend implements Backend, BackendAdmin {
       resolved,
       fresh.messages,
       fresh.images,
-      fresh.nonce,
+      hasTools,
       {
         convKey,
         hasTools,
@@ -1105,7 +1101,7 @@ export class TraeBackend implements Backend, BackendAdmin {
     resolved: ResolvedBackendRequest,
     messages: CanonicalMessage[],
     images: Array<{ mime: string; data: Buffer }>,
-    nonce: string,
+    hasTools: boolean,
     sessionCtx?: {
       convKey?: string;
       hasTools: boolean;
@@ -1426,10 +1422,9 @@ export class TraeBackend implements Backend, BackendAdmin {
         if (pick) rawAnswer = pick;
       }
 
-      if (nonce) {
+      if (hasTools) {
         const parsed = parseToolEnvelopeResponse(
           rawAnswer,
-          nonce,
           (resolved.request.tools ?? []).map((t) => t.name),
         );
         if (!parsed.text && parsed.calls.length === 0) {
@@ -1482,7 +1477,6 @@ export class TraeBackend implements Backend, BackendAdmin {
           uid,
           model: resolved.actualModel,
           hasTools: sessionCtx.hasTools,
-          nonce,
           toolsFingerprint: sessionCtx.toolsFingerprint,
           sentMessageHashes: sessionCtx.msgHashes,
           cfg,

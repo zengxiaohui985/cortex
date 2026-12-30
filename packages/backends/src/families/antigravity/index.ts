@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash } from "node:crypto";
 import {
   CortexError,
   type AuthStatus,
@@ -14,6 +14,7 @@ import {
   type UsageInfo,
 } from "@cortex/contracts";
 import {
+  buildToolEnvelopeReminder,
   buildToolEnvelopeSystemPrompt,
   detectDegenerateLoop,
   parseToolEnvelopeResponse,
@@ -59,7 +60,6 @@ interface AntigravitySessionEntry {
   model: string;
   systemHash: string;
   msgHashes: string[];
-  nonce: string;
 }
 
 const DEFAULT_SESSION_IDLE_MS = 5 * 60_000;
@@ -127,23 +127,20 @@ function buildPromptText(opts: {
   messages: CanonicalMessage[];
   incremental: boolean;
   toolEnvelopePrompt?: string;
-  nonce?: string;
   hasTools?: boolean;
 }): string {
   const sections: string[] = [];
   if (!opts.incremental) {
     sections.push(
-      "You are a model backend. Native tools are disabled. Answer only from the supplied conversation and attached media. Client tools, if described below, must be emitted strictly using the requested text envelope for the caller to execute.",
+      "You are a model backend. Native tools are disabled. Answer only from the supplied conversation and attached media. Client tools, if described below, must be emitted strictly using the requested `<tool_call>` format for the caller to execute.",
     );
     if (opts.systemText.trim()) sections.push(opts.systemText.trim());
     if (opts.toolEnvelopePrompt) sections.push(opts.toolEnvelopePrompt);
   }
   const conv = formatMessagesForPrompt(opts.messages);
   if (conv.trim()) sections.push(conv);
-  if (opts.hasTools && opts.nonce) {
-    sections.push(
-      `[Format control] Reply ONLY using <gateway_result_${opts.nonce}>...</gateway_result_${opts.nonce}> or <gateway_text_${opts.nonce}>...</gateway_text_${opts.nonce}>.`,
-    );
+  if (opts.hasTools) {
+    sections.push(buildToolEnvelopeReminder());
   }
   return sections.join("\n\n");
 }
@@ -443,7 +440,6 @@ export class AntigravityBackend implements Backend, BackendAdmin {
             model: targetModel,
             systemHash,
             msgHashes: [],
-            nonce: randomBytes(6).toString("hex"),
           };
           isIncremental = false;
         } catch (err) {
@@ -468,14 +464,13 @@ export class AntigravityBackend implements Backend, BackendAdmin {
         : nonSystemMessages;
       const toolEnvelopePrompt =
         useEnvelope && !isIncremental
-          ? buildToolEnvelopeSystemPrompt(req.tools!, current.nonce, req.toolChoice)
+          ? buildToolEnvelopeSystemPrompt(req.tools!, req.toolChoice)
           : undefined;
       turnPrompt = buildPromptText({
         systemText,
         messages: sliceMessages,
         incremental: isIncremental,
         toolEnvelopePrompt,
-        nonce: current.nonce,
         hasTools: useEnvelope,
       });
 
@@ -548,7 +543,6 @@ export class AntigravityBackend implements Backend, BackendAdmin {
             }
             const parsed = parseToolEnvelopeResponse(
               result.content,
-              activeSession.nonce,
               declaredToolNames,
             );
             frameCollector.push(result.content);

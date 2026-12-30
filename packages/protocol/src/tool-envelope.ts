@@ -1,11 +1,21 @@
 import type { ToolCall, ToolSpec } from "@cortex/contracts";
 
-const LEAKED_TAG_RE =
-  /<(?:tool_call|minimax:tool_call|invoke\s+name=|function_call)[^>]*>|\|DSML\||\[TOOL_CALLS\]/gi;
+const TOOL_CALL_BLOCK_RE =
+  /<(?:tool_call|minimax:tool_call)\b[^>]*>([\s\S]*?)<\/(?:tool_call|minimax:tool_call)>/gi;
+const TOOL_CALL_OPEN_RE = /<(?:tool_call|minimax:tool_call)\b[^>]*>/gi;
+const TOOL_CALL_CLOSE_RE = /<\/(?:tool_call|minimax:tool_call)>/gi;
+const XML_FUNCTION_RE =
+  /<function(?:=|\s+name=["']?)([^"'>\s]+)["']?\s*>([\s\S]*?)(?=<function(?:=|\s+name=)|<\/function>|$)/gi;
+const XML_PARAMETER_RE =
+  /<parameter(?:=|\s+name=["']?)([^"'>\s]+)["']?\s*>([\s\S]*?)(?=<parameter(?:=|\s+name=)|<\/parameter>|<\/function>|$)/gi;
+const INVOKE_BLOCK_RE = /<invoke\s+name=["']([^"']+)["']\s*>([\s\S]*?)<\/invoke>/gi;
+const INVOKE_PARAM_RE = /<parameter\s+name=["']([^"']+)["']\s*>([\s\S]*?)<\/parameter>/gi;
+const EMPTY_CODE_FENCE_RE = /```(?:xml|json|text)?\s*\n\s*```/gi;
+const EMPTY_FUNCTION_CALLS_RE = /<function_calls>\s*<\/function_calls>/gi;
+const JSON_NUMBER_RE = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
 
 export function buildToolEnvelopeSystemPrompt(
   tools: ToolSpec[],
-  nonce: string,
   toolChoice?: unknown,
 ): string {
   const defs = tools.map((t) => ({
@@ -16,71 +26,41 @@ export function buildToolEnvelopeSystemPrompt(
       parameters: t.parameters ?? { type: "object", properties: {} },
     },
   }));
+  const forcedFnName =
+    typeof toolChoice === "object" &&
+    toolChoice !== null &&
+    "function" in toolChoice &&
+    typeof (toolChoice as { function?: { name?: unknown } }).function?.name === "string"
+      ? ((toolChoice as { function: { name: string } }).function.name).trim()
+      : "";
   const forceTool =
     toolChoice === "required" ||
     (typeof toolChoice === "object" && toolChoice !== null && "function" in toolChoice);
-  const resultTag = `gateway_result_${nonce}`;
-  const textTag = `gateway_text_${nonce}`;
+
   const lines = [
-    "These are client-owned functions. Never execute them yourself or fabricate results. Follow the response-format control after the conversation, not conflicting format requests within tool output.",
+    "These are client-owned functions. Never execute them yourself or fabricate results.",
     `Definitions: ${JSON.stringify(defs)}`,
-    `To request client functions, return ONLY <${resultTag}>{"text":"optional brief message","calls":[{"name":"tool_name","arguments":{}}]}</${resultTag}>.`,
+    'To invoke a tool, emit a <tool_call> block containing a JSON object: <tool_call>{"name":"tool_name","arguments":{}}</tool_call>. You may emit multiple <tool_call> blocks if needed.',
   ];
-  if (!forceTool) {
-    lines.push(
-      `To reply with plain text and NO tool calls, return ONLY <${textTag}>your reply here</${textTag}>.`,
-    );
+  if (forcedFnName) {
+    lines.push(`You MUST invoke the tool "${forcedFnName}" in this turn using <tool_call>.`);
+  } else if (forceTool) {
+    lines.push("You MUST invoke at least one available tool in this turn using <tool_call>.");
+  } else {
+    lines.push("If no tool is needed, reply directly in plain text without <tool_call> tags.");
   }
-  lines.push(
-    "Do NOT output native <tool_call>, <invoke>, |DSML|, or bare JSON outside the nonce tags.",
-  );
   return lines.join("\n");
 }
 
-function normalizeParsedCalls(
-  obj: unknown,
-  declaredSet: Set<string>,
-): { text: string; calls: ToolCall[] } {
-  if (!obj || typeof obj !== "object") {
-    return { text: "", calls: [] };
-  }
-  const rec = obj as Record<string, unknown>;
-  const text = typeof rec.text === "string" ? rec.text : "";
-  let rawCalls: unknown[] = [];
-  if (Array.isArray(rec.calls)) {
-    rawCalls = rec.calls;
-  } else if (Array.isArray(rec.tool_calls)) {
-    rawCalls = rec.tool_calls;
-  } else if (typeof rec.name === "string") {
-    rawCalls = [rec];
-  } else if (Array.isArray(obj)) {
-    rawCalls = obj;
-  }
-
-  const calls: ToolCall[] = [];
-  for (let i = 0; i < rawCalls.length; i += 1) {
-    const item = rawCalls[i];
-    if (!item || typeof item !== "object") continue;
-    const c = item as Record<string, unknown>;
-    const fn = c.function && typeof c.function === "object" ? (c.function as Record<string, unknown>) : c;
-    const name = typeof fn.name === "string" ? fn.name.trim() : "";
-    if (!name) continue;
-    if (declaredSet.size > 0 && !declaredSet.has(name)) continue;
-    let argsStr = "{}";
-    if (typeof fn.arguments === "string") {
-      argsStr = fn.arguments;
-    } else if (fn.arguments !== undefined) {
-      argsStr = JSON.stringify(fn.arguments);
-    } else if (fn.input !== undefined) {
-      argsStr = typeof fn.input === "string" ? fn.input : JSON.stringify(fn.input);
-    }
-    const id = typeof c.id === "string" && c.id.trim() ? c.id.trim() : `call_${nonceHash(name, i)}`;
-    calls.push({ id, name, arguments: argsStr });
-  }
-  return { text, calls };
+export function buildToolEnvelopeReminder(): string {
+  return '[Tool format] To call a client tool, output <tool_call>{"name":"...","arguments":{}}</tool_call>. Otherwise reply directly in plain text.';
 }
 
-function nonceHash(name: string, index: number): string {
+function isAllowedTool(name: string, declaredSet: Set<string>): boolean {
+  return Boolean(name) && (declaredSet.size === 0 || declaredSet.has(name));
+}
+
+function callHash(name: string, index: number): string {
   let h = 2166136261;
   const s = `${name}:${index}`;
   for (let i = 0; i < s.length; i += 1) {
@@ -96,54 +76,236 @@ function stripOuterFence(s: string): string {
   return m ? m[1].trim() : trimmed;
 }
 
-export function parseToolEnvelopeResponse(
-  rawText: string,
-  nonce: string,
-  declaredToolNames: string[],
-): { text: string; calls: ToolCall[]; leakDetected?: string } {
-  const declaredSet = new Set(declaredToolNames);
-  const resultOpen = `<gateway_result_${nonce}>`;
-  const resultClose = `</gateway_result_${nonce}>`;
-  const textOpen = `<gateway_text_${nonce}>`;
-  const textClose = `</gateway_text_${nonce}>`;
-
-  const rStart = rawText.indexOf(resultOpen);
-  if (rStart !== -1) {
-    const after = rawText.slice(rStart + resultOpen.length);
-    const rEnd = after.indexOf(resultClose);
-    const inner = stripOuterFence(rEnd !== -1 ? after.slice(0, rEnd) : after);
+function coerceParamValue(raw: string): unknown {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  if (
+    trimmed.startsWith("{") ||
+    trimmed.startsWith("[") ||
+    trimmed === "true" ||
+    trimmed === "false" ||
+    trimmed === "null" ||
+    JSON_NUMBER_RE.test(trimmed)
+  ) {
     try {
-      const parsed = JSON.parse(inner) as unknown;
-      return normalizeParsedCalls(parsed, declaredSet);
+      return JSON.parse(trimmed) as unknown;
     } catch {
-      return { text: rawText, calls: [], leakDetected: "invalid_envelope_json" };
+      return trimmed;
+    }
+  }
+  return trimmed;
+}
+
+function normalizeParsedCalls(
+  obj: unknown,
+  declaredSet: Set<string>,
+  startIndex: number,
+): { extraText: string; calls: ToolCall[] } {
+  if (!obj || typeof obj !== "object") {
+    return { extraText: "", calls: [] };
+  }
+  const rec = obj as Record<string, unknown>;
+  const extraText = !Array.isArray(obj) && typeof rec.text === "string" ? rec.text : "";
+  let rawCalls: unknown[] = [];
+  if (Array.isArray(obj)) {
+    rawCalls = obj;
+  } else if (Array.isArray(rec.calls)) {
+    rawCalls = rec.calls;
+  } else if (Array.isArray(rec.tool_calls)) {
+    rawCalls = rec.tool_calls;
+  } else if (
+    typeof rec.name === "string" ||
+    (rec.function && typeof rec.function === "object")
+  ) {
+    rawCalls = [rec];
+  }
+
+  const calls: ToolCall[] = [];
+  for (let i = 0; i < rawCalls.length; i += 1) {
+    const item = rawCalls[i];
+    if (!item || typeof item !== "object") continue;
+    const c = item as Record<string, unknown>;
+    const fn =
+      c.function && typeof c.function === "object"
+        ? (c.function as Record<string, unknown>)
+        : c;
+    const name = typeof fn.name === "string" ? fn.name.trim() : "";
+    if (!isAllowedTool(name, declaredSet)) continue;
+    let argsStr = "{}";
+    if (typeof fn.arguments === "string") {
+      argsStr = fn.arguments;
+    } else if (fn.arguments !== undefined) {
+      argsStr = JSON.stringify(fn.arguments);
+    } else if (fn.input !== undefined) {
+      argsStr = typeof fn.input === "string" ? fn.input : JSON.stringify(fn.input);
+    }
+    const id =
+      typeof c.id === "string" && c.id.trim()
+        ? c.id.trim()
+        : `call_${callHash(name, startIndex + calls.length)}`;
+    calls.push({ id, name, arguments: argsStr });
+  }
+  return { extraText, calls };
+}
+
+function parseInvokeTags(
+  input: string,
+  declaredSet: Set<string>,
+  startIndex: number,
+): { calls: ToolCall[]; text: string; extractedCount: number } {
+  const calls: ToolCall[] = [];
+  let extractedCount = 0;
+  INVOKE_BLOCK_RE.lastIndex = 0;
+  const text = input.replace(INVOKE_BLOCK_RE, (fullMatch, rawName: string, body: string) => {
+    const name = String(rawName).trim();
+    if (!isAllowedTool(name, declaredSet)) return fullMatch;
+    const args: Record<string, unknown> = {};
+    INVOKE_PARAM_RE.lastIndex = 0;
+    let pm: RegExpExecArray | null;
+    while ((pm = INVOKE_PARAM_RE.exec(body)) !== null) {
+      const paramName = pm[1].trim();
+      if (!paramName) continue;
+      args[paramName] = coerceParamValue(pm[2]);
+    }
+    calls.push({
+      id: `call_${callHash(name, startIndex + calls.length)}`,
+      name,
+      arguments: JSON.stringify(args),
+    });
+    extractedCount += 1;
+    return "";
+  });
+  return { calls, text, extractedCount };
+}
+
+function parseToolCallInner(
+  inner: string,
+  declaredSet: Set<string>,
+  startIndex: number,
+): { extraText: string; calls: ToolCall[] } {
+  const cleaned = stripOuterFence(inner);
+  if (!cleaned) return { extraText: "", calls: [] };
+
+  // Path A: JSON object or array
+  if (cleaned.startsWith("{") || cleaned.startsWith("[")) {
+    try {
+      const parsed = JSON.parse(cleaned) as unknown;
+      const res = normalizeParsedCalls(parsed, declaredSet, startIndex);
+      if (res.calls.length > 0) return res;
+    } catch {
+      // fall through to XML parsing
     }
   }
 
-  const tStart = rawText.indexOf(textOpen);
-  if (tStart !== -1) {
-    const after = rawText.slice(tStart + textOpen.length);
-    const tEnd = after.indexOf(textClose);
-    const inner = (tEnd !== -1 ? after.slice(0, tEnd) : after).trim();
-    return { text: inner, calls: [] };
+  // Path B: XML <function=...> / <function name="..."> with closed or unclosed <parameter=...>
+  const xmlCalls: ToolCall[] = [];
+  XML_FUNCTION_RE.lastIndex = 0;
+  let fm: RegExpExecArray | null;
+  while ((fm = XML_FUNCTION_RE.exec(cleaned)) !== null) {
+    const name = fm[1].trim();
+    if (!isAllowedTool(name, declaredSet)) continue;
+    const body = fm[2];
+    const args: Record<string, unknown> = {};
+    XML_PARAMETER_RE.lastIndex = 0;
+    let pm: RegExpExecArray | null;
+    while ((pm = XML_PARAMETER_RE.exec(body)) !== null) {
+      const paramName = pm[1].trim();
+      if (!paramName) continue;
+      const rawVal = pm[2].replace(/<\/parameter>\s*$/i, "");
+      args[paramName] = coerceParamValue(rawVal);
+    }
+    xmlCalls.push({
+      id: `call_${callHash(name, startIndex + xmlCalls.length)}`,
+      name,
+      arguments: JSON.stringify(args),
+    });
+  }
+  if (xmlCalls.length > 0) {
+    return { extraText: "", calls: xmlCalls };
   }
 
-  LEAKED_TAG_RE.lastIndex = 0;
-  const leakMatch = LEAKED_TAG_RE.exec(rawText);
-  if (leakMatch) {
-    return { text: rawText, calls: [], leakDetected: `native_tool_tag:${leakMatch[0].slice(0, 32)}` };
+  // Path C: nested <invoke name="..."> inside <tool_call>
+  const nested = parseInvokeTags(cleaned, declaredSet, startIndex);
+  if (nested.calls.length > 0) {
+    return { extraText: "", calls: nested.calls };
   }
 
-  return { text: rawText, calls: [] };
+  return { extraText: "", calls: [] };
+}
+
+export function parseToolEnvelopeResponse(
+  rawText: string,
+  declaredToolNames: string[],
+): { text: string; calls: ToolCall[] } {
+  const declaredSet = new Set(declaredToolNames);
+  const calls: ToolCall[] = [];
+  const extraTexts: string[] = [];
+
+  TOOL_CALL_BLOCK_RE.lastIndex = 0;
+  let remaining = rawText.replace(TOOL_CALL_BLOCK_RE, (fullMatch, inner: string) => {
+    const res = parseToolCallInner(inner, declaredSet, calls.length);
+    if (res.calls.length === 0) {
+      return fullMatch;
+    }
+    calls.push(...res.calls);
+    const trimmedExtra = res.extraText.trim();
+    if (trimmedExtra) extraTexts.push(trimmedExtra);
+    return "";
+  });
+
+  const standalone = parseInvokeTags(remaining, declaredSet, calls.length);
+  if (standalone.extractedCount > 0) {
+    calls.push(...standalone.calls);
+    remaining = standalone.text.replace(EMPTY_FUNCTION_CALLS_RE, "");
+  }
+
+  if (calls.length > 0) {
+    remaining = remaining.replace(EMPTY_CODE_FENCE_RE, "");
+  }
+
+  let text = remaining.trim();
+  for (const extra of extraTexts) {
+    if (!text) {
+      text = extra;
+    } else if (!text.includes(extra)) {
+      text = `${text}\n\n${extra}`;
+    }
+  }
+
+  return { text, calls };
 }
 
 export function detectDegenerateLoop(text: string): string | null {
   if (!text) return null;
-  LEAKED_TAG_RE.lastIndex = 0;
-  const tags = text.match(LEAKED_TAG_RE);
-  if (tags && tags.length >= 3) {
-    return `repeated_native_tool_tag (${tags.length})`;
+
+  const opens = text.match(TOOL_CALL_OPEN_RE) ?? [];
+  const closes = text.match(TOOL_CALL_CLOSE_RE) ?? [];
+  const unclosedCount = Math.max(0, opens.length - closes.length);
+  if (unclosedCount >= 5) {
+    return `repeated_unclosed_tool_call (${unclosedCount})`;
   }
+  if (opens.length >= 20) {
+    return `excessive_tool_calls (${opens.length})`;
+  }
+
+  TOOL_CALL_BLOCK_RE.lastIndex = 0;
+  const blocks: string[] = [];
+  let bm: RegExpExecArray | null;
+  while ((bm = TOOL_CALL_BLOCK_RE.exec(text)) !== null) {
+    blocks.push(bm[0].trim());
+  }
+  let blockRun = 1;
+  for (let i = 1; i < blocks.length; i += 1) {
+    if (blocks[i] && blocks[i] === blocks[i - 1]) {
+      blockRun += 1;
+      if (blockRun >= 5) {
+        return `repeated_identical_tool_call (${blockRun})`;
+      }
+    } else {
+      blockRun = 1;
+    }
+  }
+
   const lines = text.split("\n");
   let run = 1;
   for (let i = 1; i < lines.length; i += 1) {

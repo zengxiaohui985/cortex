@@ -50,7 +50,10 @@ export function normalizeEffortInput(raw: unknown): {
   }
   if (typeof raw === "string") {
     const s = raw.trim().toLowerCase();
-    if (s === "none" || s === "off" || s === "disabled") {
+    if (s === "default" || s === "默认") {
+      return { thinkingDisabled: false };
+    }
+    if (s === "none" || s === "off" || s === "disabled" || s === "关闭") {
       return { thinkingDisabled: true };
     }
     if (s === "minimal" || s === "light" || s === "low") {

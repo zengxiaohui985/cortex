@@ -1,5 +1,18 @@
 # Changelog
 
+## 2026-12-30 — 修复热力图悬停滚动条、浮层防裁切与 Token 中文万/亿单位
+
+1. **修复热力图悬停出现横向滚动条**（`apps/admin/styles/app.css`）：
+   - 为 `.heat-grid-wrap` 增加 `padding: 4px` 与 `box-sizing: border-box`（`.heat-scroll` 的 `padding-bottom` 调为 `2px`），为格子 `hover` 放大与描边预留空间，避免最右列或首尾行撑出滚动条或裁切外描边。
+2. **修复热力图 Tooltip 靠右溢出/截断**（`apps/admin/styles/app.css`、`apps/admin/js/views/usage.js`）：
+   - `.heat-tooltip` 增加 `left: 0; top: 0; white-space: nowrap;`，确保测量宽度准确不换行。
+   - `place()` 同时按热力图卡片右边界与窗口右边界的较小值判定翻转方向，悬停最右侧列时自动翻到指针左侧显示。
+3. **Token 用量统计改为中文「万 / 亿」单位**（`apps/admin/js/format.js`、`apps/admin/js/views/usage.js`、`tests/unit/admin-format.test.ts`）：
+   - 新增 `formatTokenCount(n)`：`0` 显示 `"0"`，小于 `10,000` 显示千分位整数，`1万`～`9995万` 显示 `万`（保留最多 2 位小数并去掉末尾 0），`≥ 99,950,000` 自动进位为 `亿`；`消耗明细` 表格保持精确整数。
+   - 保留 `formatTokens(n)` 专用于模型/路由上下文窗口规格（`128K`、`256K`、`1M`）。
+
+---
+
 ## 2026-12-30 — 彻底收口残留耦合、强化门禁并拆分 `admin-api.ts`
 
 1. **收口剩余 4 处平台/渠道残留**：

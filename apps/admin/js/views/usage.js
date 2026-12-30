@@ -1,5 +1,5 @@
 import { apiGet } from "../api.js";
-import { escHtml, formatTokens } from "../format.js";
+import { escHtml, formatTokenCount } from "../format.js";
 
 let range = "1d";
 let group = "channel";
@@ -119,13 +119,16 @@ function attachHeatmapTooltip(root, activity) {
   tip.className = "heat-tooltip";
   document.body.appendChild(tip);
 
+  const cardEl = weeksEl.closest(".card");
   const hide = () => tip.classList.remove("show");
   const place = (clientX, clientY) => {
     const pad = 12;
     const rect = tip.getBoundingClientRect();
+    const cardRight = cardEl ? cardEl.getBoundingClientRect().right : window.innerWidth;
+    const maxRight = Math.min(window.innerWidth - 8, cardRight - 8);
     let x = clientX + pad;
     let y = clientY - rect.height - pad;
-    if (x + rect.width > window.innerWidth - 8) x = clientX - rect.width - pad;
+    if (x + rect.width > maxRight) x = clientX - rect.width - pad;
     if (x < 8) x = 8;
     if (y < 8) y = clientY + pad;
     tip.style.left = `${x}px`;
@@ -142,9 +145,9 @@ function attachHeatmapTooltip(root, activity) {
     } else {
       tip.innerHTML = `
         <div class="heat-tooltip-day">${escHtml(day)}</div>
-        <div class="heat-tooltip-row"><span>总 Token</span><strong>${item.totalTokens.toLocaleString()}</strong></div>
-        <div class="heat-tooltip-row"><span>输入 / 输出</span><strong>${formatTokens(item.inputTokens)} / ${formatTokens(item.outputTokens)}</strong></div>
-        <div class="heat-tooltip-row"><span>缓存命中</span><strong>${formatTokens(item.cachedTokens)}</strong></div>
+        <div class="heat-tooltip-row"><span>总 Token</span><strong>${formatTokenCount(item.totalTokens)}</strong></div>
+        <div class="heat-tooltip-row"><span>输入 / 输出</span><strong>${formatTokenCount(item.inputTokens)} / ${formatTokenCount(item.outputTokens)}</strong></div>
+        <div class="heat-tooltip-row"><span>缓存命中</span><strong>${formatTokenCount(item.cachedTokens)}</strong></div>
         <div class="heat-tooltip-row"><span>请求次数</span><strong>${item.requests}</strong></div>
         <div class="heat-tooltip-row"><span>预估费用</span><strong>¥${item.costCny.toFixed(4)}</strong></div>`;
     }
@@ -173,7 +176,7 @@ export async function mount(root, ctx) {
   const data = await apiGet(`/usage?range=${range}&group=${group}`);
   const act = data.activity || null;
   const actMeta = act
-    ? `近 ${act.spanDays || 365} 天 · 活跃 ${act.activeDays || 0} 天 · 累计 ${act.totalTokens ? formatTokens(act.totalTokens) : "0"} Token · 预估 ¥${(act.totalCostCny || 0).toFixed(2)}`
+    ? `近 ${act.spanDays || 365} 天 · 活跃 ${act.activeDays || 0} 天 · 累计 ${formatTokenCount(act.totalTokens)} Token · 预估 ¥${(act.totalCostCny || 0).toFixed(2)}`
     : "近 365 天";
 
   root.innerHTML = `
@@ -188,8 +191,8 @@ export async function mount(root, ctx) {
       </div>
     </div>
     <div class="kpi-grid">
-      <div class="card kpi-card"><div class="kpi-label">总 Token</div><div class="kpi-value">${data.totalTokens ? formatTokens(data.totalTokens) : "0"}</div><div class="kpi-sub">输入 ${formatTokens(data.inputTokens)} · 输出 ${formatTokens(data.outputTokens)}</div></div>
-      <div class="card kpi-card"><div class="kpi-label">缓存命中率</div><div class="kpi-value">${data.cacheHitPct}%</div><div class="kpi-sub">命中 ${formatTokens(data.cachedTokens)} Token</div></div>
+      <div class="card kpi-card"><div class="kpi-label">总 Token</div><div class="kpi-value">${formatTokenCount(data.totalTokens)}</div><div class="kpi-sub">输入 ${formatTokenCount(data.inputTokens)} · 输出 ${formatTokenCount(data.outputTokens)}</div></div>
+      <div class="card kpi-card"><div class="kpi-label">缓存命中率</div><div class="kpi-value">${data.cacheHitPct}%</div><div class="kpi-sub">命中 ${formatTokenCount(data.cachedTokens)} Token</div></div>
       <div class="card kpi-card"><div class="kpi-label">预估费用</div><div class="kpi-value">¥${data.estimatedCostCny.toFixed(2)}</div><div class="kpi-sub">按公开 API 牌价预估 · USD/CNY ${data.fxRateUsdCny}</div></div>
       <div class="card kpi-card"><div class="kpi-label">请求次数</div><div class="kpi-value">${data.totalRequests}</div><div class="kpi-sub">统计范围 ${RANGE_LABELS[range] || range}${data.unroutedFailedRequests ? ` · 含 ${data.unroutedFailedRequests} 次未路由失败` : ""}</div></div>
     </div>
@@ -199,7 +202,7 @@ export async function mount(root, ctx) {
     </div>
     <div class="card" style="margin-bottom:16px;"><div class="card-head"><span>客户端占比</span></div>
       <div class="card-pad" style="display:flex;flex-direction:column;gap:10px;">
-        ${data.clients.length ? data.clients.map((c) => `<div><div style="display:flex;justify-content:space-between;font-size:12.5px;margin-bottom:4px;"><span>${escHtml(c.name)}</span><span class="mono muted">${formatTokens(c.tokens)} · ${c.pct}%</span></div><div class="bar-track"><div class="bar-fill" style="width:${c.pct}%"></div></div></div>`).join("") : '<span class="muted">暂无用量数据</span>'}
+        ${data.clients.length ? data.clients.map((c) => `<div><div style="display:flex;justify-content:space-between;font-size:12.5px;margin-bottom:4px;"><span>${escHtml(c.name)}</span><span class="mono muted">${formatTokenCount(c.tokens)} · ${c.pct}%</span></div><div class="bar-track"><div class="bar-fill" style="width:${c.pct}%"></div></div></div>`).join("") : '<span class="muted">暂无用量数据</span>'}
       </div>
     </div>
     <div class="card"><div class="card-head"><span>消耗明细</span>

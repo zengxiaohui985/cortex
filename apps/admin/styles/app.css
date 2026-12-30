@@ -800,7 +800,7 @@
   }
   .heat-scroll {
     overflow-x: auto;
-    padding-bottom: 4px;
+    padding-bottom: 2px;
   }
   .heat-grid-wrap {
     display: flex;
@@ -808,6 +808,8 @@
     gap: 6px;
     width: 100%;
     min-width: 680px;
+    padding: 4px;
+    box-sizing: border-box;
   }
   .heat-months {
     display: grid;
@@ -888,8 +890,11 @@
   }
   .heat-tooltip {
     position: fixed;
+    left: 0;
+    top: 0;
     z-index: 120;
     pointer-events: none;
+    white-space: nowrap;
     background: var(--surface);
     color: var(--text);
     border: 1px solid var(--border-strong);

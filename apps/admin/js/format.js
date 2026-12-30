@@ -23,6 +23,22 @@ export function formatTokens(n) {
   return String(n);
 }
 
+export function formatTokenCount(n) {
+  const num = Number(n);
+  if (!Number.isFinite(num) || num <= 0) return "0";
+  if (num >= 99_950_000) {
+    const v = num / 100_000_000;
+    const s = v >= 100 ? String(Math.round(v)) : String(Number(v.toFixed(v >= 10 ? 1 : 2)));
+    return `${s}亿`;
+  }
+  if (num >= 10_000) {
+    const v = num / 10_000;
+    const s = v >= 1000 ? String(Math.round(v)) : String(Number(v.toFixed(v >= 10 ? 1 : 2)));
+    return `${s}万`;
+  }
+  return Math.round(num).toLocaleString();
+}
+
 export function formatCheckinWindow(timeStr, windowMinutes) {
   const m = /^(\d{2}):(\d{2})$/.exec(timeStr || "10:00");
   const startTotal = m ? Number(m[1]) * 60 + Number(m[2]) : 600;

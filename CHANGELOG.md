@@ -1,0 +1,130 @@
+# Changelog
+
+## 2026-12-30 — 平台适配层解耦与 macOS / Windows 双平台对齐
+
+### 1. 变更概览
+- **日期**：2026-12-30
+- **背景**：此前在 macOS 环境联调和迭代渠道时，部分模块残留了散落的 `process.platform` 判断以及硬编码的 macOS 路径与命令（如 `/Applications/...`、`/usr/bin/security`、`/usr/sbin/lsof`、`.app/` 等），导致 Windows (`win32`) 分支不对称、无法直接开箱运行。
+- **核心原则**：
+  - 所有与操作系统（`darwin` / `win32`）相关的路径、命令、进程扫描、主密钥保护、桌面唤起、文件原子替换和守护服务，**全部收口到 `@cortex/platform` 适配层**。
+  - 业务代码、渠道后端、网关和脚本中**零平台 `if/else` 分支**、**零硬编码 OS 路径或命令**；`process.platform` 仅允许出现在 `packages/platform/src/os-guard.ts` 与 `packages/platform/src/adapters/registry.ts`。
+  - 通过静态检查脚本 `scripts/check-deps.ts` 固化门禁，防止后续回归。
+
+---
+
+### 2. 架构设计摘要
+- **统一契约**（`packages/platform/src/adapters/types.ts`）：定义 `PlatformAdapter` 接口，包含元信息（`id`、`displayName`、`traeOsInfo`、`lobsterPlatform`、`keyVaultLabel`）及 8 组能力子接口：
+  - `fs`：路径等价比较、文件属主校验、原子替换。
+  - `workspace`：路径归一化、高危系统根目录及前缀拦截。
+  - `keyVault`：系统级主密钥读写（macOS Keychain / Windows DPAPI）。
+  - `cli`：命令调用包装、PATH 可执行文件查找、Node 二进制解析、守护服务 PATH 构建。
+  - `process`：本机回环监听端口枚举、进程树清理、隔离 `HOME` 环境变量构造。
+  - `desktop`：桌面应用唤起。
+  - `apps`：`trae`、`phanthy`、`lobsterai`、`workbuddy`、`antigravity`、`codex` 的 OS 定位与运行态发现。
+  - `service`：守护服务的 `install` / `uninstall` / `stop` / `restart` / `status`。
+- **注册表查表**（`packages/platform/src/adapters/registry.ts`）：使用 `Record<SupportedPlatform, PlatformAdapter>` 静态映射注册 `darwin` 与 `win32` 适配器，导出 `isSupportedPlatform()` 和 `getPlatformAdapter()`；不支持的平台统一抛出 `CortexError("unsupported_platform", ...)`，无 `if/else` 判平台逻辑。
+- **双平台对称实现**：`packages/platform/src/adapters/darwin.ts` 与 `packages/platform/src/adapters/win32.ts` 分别独立承载全部平台差异。
+
+---
+
+### 3. 文件变更清单
+
+#### 新增文件
+| 文件 | 说明 |
+| --- | --- |
+| `packages/platform/src/adapters/types.ts` | 定义 `PlatformAdapter`、`ListeningProcessPort`、`ServiceContext` 等平台适配契约。 |
+| `packages/platform/src/adapters/darwin.ts` | macOS (`darwin`) 完整适配器实现。 |
+| `packages/platform/src/adapters/win32.ts` | Windows (`win32`) 完整适配器实现。 |
+| `packages/platform/src/adapters/registry.ts` | 基于 `Record` 映射表的平台适配器注册表。 |
+| `scripts/run-tests.ts` | 跨平台测试入口（递归发现 `tests/{unit,contract,integration}/*.test.ts` 后调 `node --test`），替代依赖 shell 通配符的命令。 |
+| `tests/unit/platform-adapters.test.ts` | 双平台适配器单元测试（覆盖注册表、工作区隔离、CLI 包装、隔离 `HOME` 环境及 6 大渠道路径定位）。 |
+
+#### 重构修改文件
+- **平台层（`packages/platform`）**
+  - `packages/platform/src/index.ts`：导出适配层类型、注册表及 `darwin`/`win32` 适配器实例。
+  - `packages/platform/src/os-guard.ts`：复用 `isSupportedPlatform()`。
+  - `packages/platform/src/workspace-guard.ts`：通过 `getPlatformAdapter(platform).workspace` 执行校验，移除平台 `if/else`。
+  - `packages/platform/src/secret-store.ts`：通过 `pf.keyVault` 读写系统级主密钥，`flush()` 复用 `pf.fs.replaceFileAtomic`，移除 `CORTEX_DISABLE_KEYCHAIN` 外的 macOS 专属分支。
+  - `packages/platform/src/desktop-launch.ts`：改为一行委派 `getPlatformAdapter().desktop.launchApp()`。
+  - `packages/platform/src/client-config-merger.ts`：配置写入与备份恢复改为调用 `pf.fs.replaceFileAtomic()`。
+- **后端共享与渠道（`packages/backends`）**
+  - `packages/backends/src/shared/local-files.ts`：改用 `pf.fs.pathsEqual`、`pf.fs.assertFileOwner`、`pf.fs.replaceFileAtomic`。
+  - `packages/backends/src/shared/local-process.ts`：移除内联 macOS/Windows 实现，仅保留 `ListeningProcessPort` 类型再导出。
+  - `packages/backends/src/families/trae/auth.ts`：路径/数据目录/Electron 定位及 `OSInfo` 全部委派 `pf.apps.trae` 与 `pf.traeOsInfo`。
+  - `packages/backends/src/families/trae/index.ts`：移除报错文案中的 `/Applications/Trae CN.app`，`spawn` 补充 `windowsHide: true`。
+  - `packages/backends/src/families/trae/bridge-runtime/bridge.mjs`：通过 `@cortex/platform` 获取 Electron 路径、隔离 `HOME` 环境和进程树清理逻辑，移除硬编码 macOS 路径与 POSIX `process.kill(-pid)`，`spawn` 补充 `windowsHide: true`。
+  - `packages/backends/src/families/phanthy/discovery.ts`：系统凭据读取、sidecar 端口扫描、版本探测全部委派 `pf.apps.phanthy` 与 `pf.cli`。
+  - `packages/backends/src/families/phanthy/codeo-host.ts`：二进制定位、报错文案（改为平台中性的“PhanthyWork 桌面端”）与 `spawn` 全部委派适配层。
+  - `packages/backends/src/families/phanthy/codeo-mirror.ts`：`defaultCodeoDbPath` 委派 `pf.apps.phanthy.defaultMirrorDbPath`。
+  - `packages/backends/src/families/phanthy/codeo-protocol.ts`：`<env>` 中 `Platform:` 读取 `getPlatformAdapter().id`。
+  - `packages/backends/src/families/phanthy/index.ts`：唤起桌面端时传入 `pf.apps.phanthy.getDesktopAppCandidates()`。
+  - `packages/backends/src/families/lobsterai/auth.ts`：数据目录、桌面端版本读取、回环端口校验全部委派 `pf.apps.lobsterai`。
+  - `packages/backends/src/families/lobsterai/dsh-rpc.ts`：移除内联 `lsof` 和平台判断，改用 `pf.apps.lobsterai.listDshListeningPorts()` 与 `pf.process.listLoopbackListeningPorts()`。
+  - `packages/backends/src/families/lobsterai/credits-and-checkin.ts`：`platform` 参数改用 `getPlatformAdapter().lobsterPlatform`。
+  - `packages/backends/src/families/workbuddy/acp-runtime.ts`：CLI 候选路径与 `spawn`/版本调用全部委派 `pf.apps.workbuddy` 与 `pf.cli`。
+  - `packages/backends/src/families/antigravity/acp-runtime.ts`：`locateAgyBinary` 与 `resolveAgySpawn` 委派 `pf.apps.antigravity` 与 `pf.cli`。
+  - `packages/backends/src/families/codex/index.ts`：`probe`、`getAuthStatus`、`execute` 改用 `pf.apps.codex.locateBinary` 与 `pf.cli.resolveCommandInvocation`。
+- **网关、管理界面与脚本**
+  - `apps/gateway/src/admin-api.ts`：`/doctor` 改用 `isSupportedPlatform()` 和 `getPlatformAdapter()`，动态显示 `macOS Keychain` / `Windows DPAPI` 及平台显示名。
+  - `apps/admin/js/views/channels.js`：弹窗提示文案中的 `PhanthyWork.app` 改为 `PhanthyWork 桌面端`。
+  - `scripts/service.ts`：精简为统一入口，通过命令映射表调用 `getPlatformAdapter().service[cmd](ctx)`。
+  - `scripts/check-deps.ts`：新增双平台隔离静态检查规则，并纳入 `bridge.mjs`、`scripts/service.ts`、`scripts/run-tests.ts`。
+  - `package.json`：`"test"` 改为 `"node scripts/run-tests.ts"`。
+
+---
+
+### 4. macOS vs Windows 平台适配能力对照
+
+| 能力维度 | macOS (`darwin.ts`) | Windows (`win32.ts`) |
+| --- | --- | --- |
+| 文件原子替换 / 属主 | 区分大小写比对、`st.uid === getuid()`、`fs.rename` | 忽略大小写比对、依赖 NTFS ACL、`rename` 失败时先删目标再替换 |
+| 工作区高危目录拦截 | `/`、`/System`、`/Library`、`/etc`、`/private/etc`、`/usr`、`/bin`、`/sbin`、`/var/root`、`~/.ssh`、`~/.aws`、`~/.gnupg`、`~/Library/Keychains` | 盘符根目录（如 `C:\`）、`C:\Windows`、`C:\Program Files`、`C:\Program Files (x86)`、`%USERPROFILE%\.ssh` / `.aws` / `.gnupg`、`%APPDATA%\Microsoft\Protect` |
+| 主密钥保护 (`keyVault`) | `/usr/bin/security`（macOS Keychain），不可用或禁用时退回本地密钥文件 | PowerShell + `.NET ProtectedData`（DPAPI `CurrentUser`，**明文 hex 经 `stdin` 传递，不进命令行参数**），存为 `*.dpapi`；不可用时退回本地密钥文件 |
+| CLI 调用与 PATH | 直接执行，`windowsHide: false`，PATH 分隔符 `:`，优先 `/opt/homebrew/opt/node@22/bin/node` | `.cmd`/`.bat` 自动包装 `ComSpec /d /s /c`，始终 `windowsHide: true`，PATH 分隔符 `;` |
+| 端口扫描与进程树清理 | `/usr/sbin/lsof` + `/bin/ps`；`process.kill(-pid, sig)` 兜底 `process.kill(pid, sig)` | PowerShell `Get-Process` + `Win32_Process` + `netstat.exe -ano -p tcp`；`taskkill.exe /PID <pid> /T /F` |
+| 隔离 `HOME` 环境 | 覆盖 `HOME` | 同步覆盖 `HOME`、`USERPROFILE`、`APPDATA`、`LOCALAPPDATA` |
+| 桌面端唤起 | `open -a <appName>` | 优先命中候选 `.exe` 调 `Start-Process -FilePath`，否则回退 `Start-Process '<appName>'` |
+| 守护服务与崩溃自启 | `launchd`（`~/Library/LaunchAgents/com.cortex.gateway.plist`，`RunAtLoad` + `KeepAlive.SuccessfulExit=false`） | 计划任务 `CortexGateway` + `wscript.exe` 无黑框启动；`cortex-service.cmd` 内置异常退出 3s 自动重启循环，配合 `cortex-service.stop` 优雅停止 |
+| TRAE | `/Applications/Trae CN.app`、`Trae.app`、`~/Applications/...`、`~/Library/Application Support/Trae CN` | `%LOCALAPPDATA%\Programs\Trae CN` / `Trae`、`%ProgramFiles%` / `%ProgramFiles(x86)%`、`%APPDATA%\Trae CN` / `Trae` |
+| PhanthyWork | `PhanthyWork.app/Contents/MacOS/phanthy-codeo`、`~/.bun/bin`、`/opt/homebrew/bin`、`XDG_DATA_HOME` / `~/.local/share`、Keychain 凭据读取、`claude-sidecar` | `%LOCALAPPDATA%\Programs\PhanthyWork\phanthy-codeo.exe`、`%ProgramFiles%`、`%APPDATA%\npm`、`%USERPROFILE%\.bun\bin`；镜像库依次查 `%LOCALAPPDATA%` / `%APPDATA%` / `~/.local/share`；`claude-sidecar.exe` |
+| LobsterAI | `~/Library/Application Support/LobsterAI`、`Info.plist` 版本、`/LobsterAI\.app/i` 与 `/lobsterai\|dsh/i` | `%APPDATA%\LobsterAI`（兜底 `USERPROFILE\AppData\Roaming\LobsterAI`）、同时扫描 `LobsterAI` 与 `dsh` |
+| WorkBuddy | `/opt/homebrew/bin/codebuddy`、`/usr/local/bin/codebuddy`、`~/.npm-global/bin`、`~/.local/bin` + PATH | PATH 内 `codebuddy.cmd` / `codebuddy.exe` + `%APPDATA%\npm\codebuddy.cmd` |
+| Antigravity | PATH `agy`、`~/.local/bin/agy`、`/opt/homebrew/bin/agy`、`/usr/local/bin/agy`、`/usr/bin/agy` | PATH `agy.exe`/`agy.cmd`/`agy.bat`/`agy`、`%USERPROFILE%\.local\bin\agy.exe`、`%LOCALAPPDATA%\Programs\antigravity\agy.exe`、`%APPDATA%\npm\agy.cmd` |
+| Codex | PATH `codex`、`ChatGPT.app` 内置 `codex`、`/opt/homebrew/bin/codex`、`/usr/local/bin/codex` | PATH `codex.exe`/`codex.cmd`/`codex.bat` + `%APPDATA%\npm\codex.cmd` |
+
+---
+
+### 5. 静态架构门禁规则（`scripts/check-deps.ts`）
+`scripts/check-deps.ts` 现已额外扫描 `packages/backends/src/families/trae/bridge-runtime/bridge.mjs`、`scripts/service.ts`、`scripts/run-tests.ts`，强制执行 3 条规则：
+1. **禁止散落平台判断**：除 `packages/platform/src/os-guard.ts` 与 `packages/platform/src/adapters/registry.ts` 外，禁止出现 `process.platform` 或 `os.platform`。
+2. **禁止散落 macOS 硬编码**：除 `packages/platform/src/adapters/darwin.ts` 外，禁止出现 `/Applications/`、`/opt/homebrew`、`/usr/bin/security`、`/usr/sbin/lsof`、`/bin/ps`、`Library/Application Support`、`launchctl`、`LaunchAgents`、`.app/`。
+3. **禁止散落 Windows 硬编码**：除 `packages/platform/src/adapters/win32.ts` 外，禁止出现 `schtasks`、`wscript.exe`、`netstat.exe`、`powershell.exe`、`taskkill`、`C:\Windows`、`AppData\Roaming`、`ProtectedData`。
+
+---
+
+### 6. 验证结果
+- **`npm run verify`**（macOS 实机执行）：
+  - `tsc --noEmit`：0 错误。
+  - `npm run lint:deps`：`Dependency check OK (100 files scanned, 0 violations)`。
+  - `npm test`（经 `scripts/run-tests.ts` 运行）：**81 / 81 通过**（含新增 `platform-adapters.test.ts` 的 6 项双平台测试）。
+- **`bridge.mjs` 检查**：`node --check` 语法通过；`@cortex/platform` 工作区导入正常（`platform: darwin traeBin: true`）。
+- **本机服务验证**：执行 `npm run service:restart && npm run service:status` 后，`com.cortex.gateway` 正常运行（pid `45902`），`GET http://127.0.0.1:3425/healthz` 返回 `{"ok":true,"service":"cortex","version":"2.0.0","port":3425}`，启动日志无报错。
+- **说明**：未绕过后台鉴权探测 `/admin/api/channels` 与 `/admin/api/doctor`；Windows 分支已通过模拟单测，尚未在真实 Windows 主机上实机联调。
+
+---
+
+### 7. Windows 首次部署与实机核对说明
+1. **环境要求**：安装 Node.js `>= 22.18.0`（推荐 22 LTS）。
+2. **迁移代码**：拷贝仓库源码到 Windows，**不要拷贝 `data/` 与 `node_modules/`**（原 `data/secrets.vault` 由 macOS Keychain 加密，且含本机路径/配置）。
+3. **安装依赖与注册自启**：
+   ```powershell
+   npm install
+   npm run verify
+   npm run service:install
+   ```
+4. **实机核对各渠道安装路径与进程名**：如第三方桌面端或 CLI 安装在自定义目录，可通过以下环境变量覆盖（无需改动业务代码）：
+   - `CORTEX_TRAE_APP` / `CORTEX_TRAE_DATA_DIR` / `CORTEX_TRAE_ELECTRON_BIN`
+   - `CORTEX_PHANTHY_APP` / `CORTEX_PHANTHY_CODEO` / `CORTEX_PHANTHY_CODEO_DB`
+   - `CORTEX_LOBSTERAI_DATA_DIR`
+   - `CORTEX_CODEBUDDY_CLI`
+   - `CORTEX_ANTIGRAVITY_BIN`

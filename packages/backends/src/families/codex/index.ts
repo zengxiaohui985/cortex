@@ -1,0 +1,359 @@
+import { execFile, spawn } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import readline from "node:readline";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
+import {
+  CortexError,
+  type AuthStatus,
+  type Backend,
+  type BackendAdmin,
+  type CanonicalEvent,
+  type ChannelDescriptor,
+  type ChannelQuota,
+  type ModelDescriptor,
+  type ProbeResult,
+  type ResolvedBackendRequest,
+} from "@cortex/contracts";
+import { assertSafeHostCwd, getPlatformAdapter } from "@cortex/platform";
+import { autoMapCellsFromWords } from "@cortex/protocol";
+
+export interface CodexBackendOptions {
+  /** Override spawned command for mock stdio App-Server contract tests. */
+  command?: string;
+  args?: string[];
+  sandboxMode?: () => "workspace-write" | "read-only";
+  networkAccess?: () => boolean;
+}
+
+const CODEX_CATALOG: ModelDescriptor[] = [
+  {
+    id: "gpt-5.3-codex",
+    backendId: "codex",
+    context: { contextTokens: 256000, maxOutputTokens: 32000, source: "catalog" },
+    toolsHttp: false,
+    effort: {
+      mode: "mapped",
+      nativeWords: ["low", "medium", "high", "xhigh"],
+      cells: autoMapCellsFromWords(["low", "medium", "high", "xhigh"], "mapped"),
+    },
+    source: "catalog",
+  },
+  {
+    id: "gpt-5.2-codex",
+    backendId: "codex",
+    context: { contextTokens: 200000, maxOutputTokens: 16384, source: "catalog" },
+    toolsHttp: false,
+    effort: {
+      mode: "mapped",
+      nativeWords: ["low", "medium", "high", "xhigh"],
+      cells: autoMapCellsFromWords(["low", "medium", "high", "xhigh"], "mapped"),
+    },
+    source: "catalog",
+  },
+  {
+    id: "gpt-5-mini",
+    backendId: "codex",
+    context: { contextTokens: 128000, maxOutputTokens: 16384, source: "catalog" },
+    toolsHttp: false,
+    effort: {
+      mode: "mapped",
+      nativeWords: ["low", "medium", "high"],
+      cells: autoMapCellsFromWords(["low", "medium", "high"], "mapped"),
+    },
+    source: "catalog",
+  },
+];
+
+function readCodexAuthLabel(authFile: string): string {
+  try {
+    const raw = JSON.parse(readFileSync(authFile, "utf8")) as {
+      id_token?: string;
+      tokens?: { id_token?: string };
+    };
+    const idToken = raw.tokens?.id_token || raw.id_token;
+    if (typeof idToken === "string" && idToken.includes(".")) {
+      const p = JSON.parse(Buffer.from(idToken.split(".")[1], "base64url").toString("utf8")) as {
+        email?: string;
+        name?: string;
+        "https://api.openai.com/auth"?: { chatgpt_plan_type?: string };
+      };
+      const who = p.email || p.name;
+      const plan = p["https://api.openai.com/auth"]?.chatgpt_plan_type;
+      if (who) {
+        return plan ? `${who} · ${plan}` : who;
+      }
+    }
+  } catch {
+    // ignore malformed or non-JWT auth files
+  }
+  return "本机 Codex 登录态";
+}
+
+export class CodexBackend implements Backend, BackendAdmin {
+  readonly descriptor: ChannelDescriptor = {
+    id: "codex",
+    catalogId: "codex",
+    name: "Codex",
+    family: "App-Server",
+    singleton: true,
+    supportedPresets: ["host", "enhanced", "raw"],
+    toolPolicies: ["hostExec", "envelope"],
+    hostExec: true,
+    nativeHttp: false,
+    checkinMode: "none",
+    filterSelfSkills: false,
+    icon: "openai.svg",
+  };
+
+  private readonly opts: CodexBackendOptions;
+
+  constructor(opts?: CodexBackendOptions) {
+    this.opts = opts ?? {};
+  }
+
+  async probe(): Promise<ProbeResult> {
+    const pf = getPlatformAdapter();
+    const cmd = pf.apps.codex.locateBinary(this.opts.command);
+    const inv = pf.cli.resolveCommandInvocation(cmd, ["--version"]);
+    const start = Date.now();
+    try {
+      await execFileAsync(inv.command, inv.args, {
+        timeout: 3_000,
+        windowsHide: inv.windowsHide,
+      });
+      return { ok: true, latencyMs: Date.now() - start, message: "codex CLI ready" };
+    } catch (err) {
+      return {
+        ok: false,
+        latencyMs: Date.now() - start,
+        message: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  async getAuthStatus(): Promise<AuthStatus> {
+    const pf = getPlatformAdapter();
+    const cmd = pf.apps.codex.locateBinary(this.opts.command);
+    const inv = pf.cli.resolveCommandInvocation(cmd, ["--version"]);
+    const authFile = path.join(process.env.CODEX_HOME || path.join(os.homedir(), ".codex"), "auth.json");
+    const hasAuth = existsSync(authFile);
+    let hasCli = false;
+    try {
+      await execFileAsync(inv.command, inv.args, {
+        timeout: 2_000,
+        windowsHide: inv.windowsHide,
+      });
+      hasCli = true;
+    } catch {
+      hasCli = false;
+    }
+    if (hasCli && hasAuth) return { authenticated: true, accountLabel: readCodexAuthLabel(authFile) };
+    if (hasCli) return { authenticated: false, accountLabel: "已安装 CLI · 未检测到 auth.json" };
+    return { authenticated: false, accountLabel: "未检测到 codex CLI" };
+  }
+
+  async getQuota(): Promise<ChannelQuota> {
+    return { type: "usage_only", label: "按周期配额", detail: "Codex 额度接口待接入" };
+  }
+
+  async listCatalogModels(): Promise<ModelDescriptor[]> {
+    return CODEX_CATALOG;
+  }
+
+  /**
+   * Executes one turn over newline-delimited JSON-RPC 2.0 stdio with:
+   * 1. assertSafeHostCwd() BEFORE thread/start (hardcoded OS/credential denylist)
+   * 2. sandbox = workspace-write (or read-only), approvalPolicy = "never"
+   * 3. Structured rejection of reverse approval requests (never hangs, never -32601)
+   * 4. turn/interrupt sent immediately on AbortSignal
+   */
+  async *execute(resolved: ResolvedBackendRequest): AsyncIterable<CanonicalEvent> {
+    const pf = getPlatformAdapter();
+    const safeCwd = await assertSafeHostCwd(resolved.request.cwd);
+    const cmd = pf.apps.codex.locateBinary(this.opts.command);
+    const args = this.opts.args || ["app-server"];
+    const inv = pf.cli.resolveCommandInvocation(cmd, args);
+    const sandbox = this.opts.sandboxMode ? this.opts.sandboxMode() : "workspace-write";
+    const networkAccess = this.opts.networkAccess ? this.opts.networkAccess() : false;
+
+    const child = spawn(inv.command, inv.args, {
+      cwd: safeCwd,
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: inv.windowsHide,
+    });
+
+    const rl = readline.createInterface({ input: child.stdout });
+    let nextId = 1;
+    let threadId = "";
+    let turnId = "";
+    let interrupted = false;
+    const pending = new Map<
+      number,
+      { resolve: (v: unknown) => void; reject: (e: Error) => void }
+    >();
+    const events: CanonicalEvent[] = [];
+    let notifyWaiter: (() => void) | null = null;
+    let done = false;
+    let streamErr: Error | null = null;
+
+    const pushEvent = (ev: CanonicalEvent) => {
+      events.push(ev);
+      if (notifyWaiter) {
+        const fn = notifyWaiter;
+        notifyWaiter = null;
+        fn();
+      }
+    };
+
+    const sendJson = (obj: Record<string, unknown>) => {
+      if (child.stdin.writable) {
+        child.stdin.write(JSON.stringify(obj) + "\n");
+      }
+    };
+
+    const sendRpc = (method: string, params: Record<string, unknown>): Promise<unknown> => {
+      const id = nextId++;
+      return new Promise((resolve, reject) => {
+        pending.set(id, { resolve, reject });
+        sendJson({ jsonrpc: "2.0", id, method, params });
+      });
+    };
+
+    const onAbort = () => {
+      if (interrupted) return;
+      interrupted = true;
+      if (threadId && turnId) {
+        sendJson({
+          jsonrpc: "2.0",
+          id: nextId++,
+          method: "turn/interrupt",
+          params: { threadId, turnId },
+        });
+      }
+      setTimeout(() => {
+        if (!child.killed) child.kill("SIGTERM");
+      }, 400).unref();
+    };
+    resolved.signal.addEventListener("abort", onAbort, { once: true });
+
+    rl.on("line", (line) => {
+      const trimmed = line.trim();
+      if (!trimmed) return;
+      let msg: Record<string, unknown>;
+      try {
+        msg = JSON.parse(trimmed) as Record<string, unknown>;
+      } catch {
+        return;
+      }
+
+      // Reverse request from server (e.g. approval request) -> structured rejection (never -32601!)
+      if (typeof msg.method === "string" && msg.id !== undefined) {
+        sendJson({
+          jsonrpc: "2.0",
+          id: msg.id,
+          result: { decision: "decline", approved: false, reason: "gateway_approval_policy_never" },
+        });
+        return;
+      }
+
+      // Response to our RPC
+      if (msg.id !== undefined && typeof msg.id === "number" && pending.has(msg.id)) {
+        const slot = pending.get(msg.id)!;
+        pending.delete(msg.id);
+        if (msg.error) {
+          slot.reject(new CortexError("upstream_error", JSON.stringify(msg.error)));
+        } else {
+          slot.resolve(msg.result);
+        }
+        return;
+      }
+
+      // Notifications
+      const method = msg.method;
+      const params = (msg.params ?? {}) as Record<string, unknown>;
+      if (method === "turn/delta" || method === "item/agentMessage/delta") {
+        const delta = String(params.delta ?? params.text ?? "");
+        if (delta) pushEvent({ type: "text_delta", text: delta });
+      } else if (method === "turn/completed") {
+        pushEvent({
+          type: "host_summary",
+          cwd: safeCwd,
+          toolCount: Number(params.toolCount ?? 0),
+          cmdPreview: typeof params.cmdPreview === "string" ? params.cmdPreview : undefined,
+          exitCode: typeof params.exitCode === "string" ? params.exitCode : "0",
+        });
+        pushEvent({ type: "done", finishReason: "stop" });
+        done = true;
+      }
+    });
+
+    child.on("error", (err) => {
+      streamErr = new CortexError("channel_unavailable", `无法启动 Codex App-Server: ${err.message}`);
+      done = true;
+      if (notifyWaiter) {
+        const fn = notifyWaiter;
+        notifyWaiter = null;
+        fn();
+      }
+    });
+
+    child.on("close", () => {
+      done = true;
+      for (const slot of pending.values()) {
+        slot.reject(new CortexError("cancelled", "Codex 子进程已退出"));
+      }
+      pending.clear();
+      if (notifyWaiter) {
+        const fn = notifyWaiter;
+        notifyWaiter = null;
+        fn();
+      }
+    });
+
+    try {
+      const threadRes = (await sendRpc("thread/start", {
+        model: resolved.actualModel,
+        cwd: safeCwd,
+        sandbox,
+        approvalPolicy: "never",
+        networkAccess,
+      })) as { threadId?: string };
+      threadId = threadRes?.threadId ?? "";
+
+      const lastUserText = resolved.request.messages
+        .filter((m) => m.role === "user")
+        .map((m) => (typeof m.content === "string" ? m.content : m.content.map((p) => p.text ?? "").join("")))
+        .join("\n");
+
+      const turnRes = (await sendRpc("turn/start", {
+        threadId,
+        input: lastUserText,
+        ...(resolved.resolvedEffortWord ? { effort: resolved.resolvedEffortWord } : {}),
+      })) as { turnId?: string };
+      turnId = turnRes?.turnId ?? "";
+
+      while (!done || events.length > 0) {
+        if (events.length > 0) {
+          yield events.shift()!;
+          continue;
+        }
+        if (done) break;
+        await new Promise<void>((resolve) => {
+          notifyWaiter = resolve;
+        });
+      }
+      if (streamErr) throw streamErr;
+      if (resolved.signal.aborted) {
+        throw new CortexError("cancelled", "请求已取消");
+      }
+    } finally {
+      resolved.signal.removeEventListener("abort", onAbort);
+      rl.close();
+      if (!child.killed) child.kill("SIGTERM");
+    }
+  }
+}

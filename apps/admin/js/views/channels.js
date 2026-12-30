@@ -1,0 +1,205 @@
+import { apiDelete, apiGet, apiPost, apiPut } from "../api.js";
+import { escHtml, renderQuotaBlock } from "../format.js";
+import { brandIcon } from "../icons.js";
+
+function formatNextCheckin(ms) {
+  const parts = new Intl.DateTimeFormat("zh-CN", {
+    timeZone: "Asia/Shanghai",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).formatToParts(new Date(ms));
+  const get = (t) => parts.find((p) => p.type === t)?.value || "00";
+  return `${get("month")}-${get("day")} ${get("hour")}:${get("minute")}`;
+}
+
+export async function mount(root, ctx, refreshTry = 0) {
+  const data = await apiGet("/channels");
+  if (ctx.isCurrent && !ctx.isCurrent()) return;
+  const channels = data.items || [];
+  const catalog = data.catalog || [];
+
+  root.innerHTML = `
+    <div class="page-header"><h1 class="page-title">渠道</h1>
+      <div class="actions"><button class="btn" id="ch-probe-all">全部探测</button><button class="btn btn-primary" id="ch-add">添加渠道</button></div>
+    </div>
+    <div class="grid-3">
+      ${channels.length ? channels.map((c) => {
+        const dot = !c.enabled || c.status === "offline" ? "gray" : c.status === "online" ? "green" : "amber";
+        let ci = "";
+        if (c.checkinMode === "auto") {
+          const tag = c.checkinStatus === "done" ? `<span class="tag green">已签到 ${escHtml(c.checkinReward)}</span>` : `<span class="tag amber">待签到</span>`;
+          const nextLine = c.enabled && c.autoCheckin && c.nextCheckinAt && c.quota?.label !== "待接入"
+            ? `<div class="ch-checkin-next">下次自动签到 · ${escHtml(formatNextCheckin(c.nextCheckinAt))}</div>`
+            : "";
+          ci = `<div class="ch-checkin"><div class="ch-checkin-row">${tag}<div class="ch-checkin-right"><label class="check-inline" style="font-size:11.5px;gap:5px;"><button class="switch sm ${c.autoCheckin ? "on" : ""}" data-aci="${escHtml(c.id)}"></button>自动</label><button class="btn btn-sm" data-ci="${escHtml(c.id)}">${c.checkinStatus === "done" ? "复查" : "立即签到"}</button></div></div>${nextLine}</div>`;
+        } else if (c.checkinMode === "desktop_launch_only") {
+          const tag = c.checkinStatus === "launched" ? `<span class="tag blue">已唤起桌面端</span>` : `<span class="tag">桌面端签到</span>`;
+          ci = `<div class="ch-checkin"><div class="ch-checkin-row">${tag}<div class="ch-checkin-right"><button class="btn btn-sm" data-launch="${escHtml(c.id)}">唤起桌面端</button></div></div></div>`;
+        }
+        return `<div class="card ch-card">
+          <div><div class="ch-top"><div class="ch-title-wrap">${brandIcon(c.catalogId, true)}<span class="ch-title">${escHtml(c.name)}</span><span class="dot ${dot}"></span></div><button class="switch ${c.enabled ? "on" : ""}" data-tg="${escHtml(c.id)}"></button></div><div class="ch-account" style="margin-top:4px;padding-left:28px;">${escHtml(c.account)}</div></div>
+          ${c.status === "cooldown" ? `<div class="ch-cooldown"><span>冷却中 · ${escHtml(c.cooldownReason)}（余 ${c.cooldownLeftSec}s）</span><button class="btn btn-sm" data-cd="${escHtml(c.id)}" style="height:22px;padding:0 7px;font-size:11px;">解除冷却</button></div>` : ""}
+          ${renderQuotaBlock(c.quota)}
+          <div class="ch-metrics"><div><div class="ch-m-label">延迟</div><div class="ch-m-val">${c.latency != null ? `${c.latency}ms` : "—"}</div></div><div><div class="ch-m-label">成功率</div><div class="ch-m-val">${c.successRate != null ? `${c.successRate}%` : "—"}</div></div><div><div class="ch-m-label">模型数</div><div class="ch-m-val">${c.modelCount}</div></div></div>
+          ${ci}
+          <div class="ch-foot"><button class="btn btn-sm" data-probe="${escHtml(c.id)}">探测</button><button class="btn btn-ghost btn-sm" data-cfg="${escHtml(c.id)}">配置</button></div>
+        </div>`;
+      }).join("") : `<div class="card card-pad muted" style="grid-column:1/-1;text-align:center;">暂未添加渠道，点击右上角「添加渠道」</div>`}
+    </div>`;
+
+  root.querySelector("#ch-probe-all").onclick = async () => { await apiPost("/channels/probe"); ctx.toast("全部渠道探测完成"); mount(root, ctx); };
+  root.querySelector("#ch-add").onclick = () => {
+    ctx.openModal("添加渠道", `<div class="provider-grid">${catalog.map((p) => {
+      const added = p.singleton && channels.some((c) => c.catalogId === p.id);
+      return `<button class="provider-tile" data-pick="${escHtml(p.id)}" ${added ? "disabled" : ""}><div class="provider-tile-left">${brandIcon(p.id, true)}<div><div class="provider-tile-name">${escHtml(p.name)}</div><div class="provider-tile-type">${escHtml(p.family)}</div></div></div>${added ? '<span class="tag">已添加</span>' : ""}</button>`;
+    }).join("")}</div>`, `<button class="btn" id="ca-no">关闭</button>`);
+    document.getElementById("ca-no").onclick = ctx.closeModal;
+    document.querySelectorAll("[data-pick]").forEach((btn) => btn.addEventListener("click", async () => {
+      const id = btn.dataset.pick;
+      if (id === "openai-custom") {
+        ctx.openModal("添加自定义 OpenAI 渠道", `
+          <div class="field"><label class="field-label">实例名称（例如: deepseek）</label><input class="input mono" id="oa-n" placeholder="deepseek"></div>
+          <div class="field"><label class="field-label">Base URL（禁止指向本机网关端口）</label><input class="input mono" id="oa-u" placeholder="https://api.deepseek.com/v1"></div>
+          <div class="field"><label class="field-label">API Key（存入 SecretStore）</label><input class="input mono" type="password" id="oa-k" placeholder="sk-..."></div>
+          <div class="field" style="margin:0;"><label class="field-label">思考参数字段路径</label><input class="input mono" id="oa-e" value="reasoning_effort"></div>
+        `, `<button class="btn" id="oa-no">取消</button><button class="btn btn-primary" id="oa-ok">添加</button>`);
+        document.getElementById("oa-no").onclick = ctx.closeModal;
+        document.getElementById("oa-ok").onclick = async () => {
+          try {
+            await apiPost("/channels", { catalogId: "openai-custom", name: document.getElementById("oa-n").value, baseUrl: document.getElementById("oa-u").value, apiKey: document.getElementById("oa-k").value, effortFieldPath: document.getElementById("oa-e").value });
+            ctx.closeModal(); ctx.toast("已添加自定义 OpenAI 渠道"); mount(root, ctx);
+          } catch (err) { ctx.toast(err.message); }
+        };
+        return;
+      }
+      await apiPost("/channels", { catalogId: id });
+      ctx.closeModal(); ctx.toast("已添加渠道"); mount(root, ctx);
+    }));
+  };
+
+  root.querySelectorAll("[data-tg]").forEach((b) => b.onclick = async () => {
+    const c = channels.find((x) => x.id === b.dataset.tg);
+    await apiPut(`/channels/${encodeURIComponent(c.id)}/settings`, { enabled: !c.enabled }); mount(root, ctx);
+  });
+  root.querySelectorAll("[data-aci]").forEach((b) => b.onclick = async () => {
+    const c = channels.find((x) => x.id === b.dataset.aci);
+    await apiPut(`/channels/${encodeURIComponent(c.id)}/settings`, { autoCheckin: !c.autoCheckin }); mount(root, ctx);
+  });
+  root.querySelectorAll("[data-ci]").forEach((b) => b.onclick = async () => {
+    await apiPost(`/channels/${encodeURIComponent(b.dataset.ci)}/checkin`, { action: "claim" }); ctx.toast("签到已完成"); mount(root, ctx);
+  });
+  root.querySelectorAll("[data-launch]").forEach((b) => b.onclick = () => {
+    const id = b.dataset.launch;
+    ctx.openModal("唤起 PhanthyWork 桌面端", `<div class="notice-strip amber"><span>仅协助打开 PhanthyWork 桌面端，不会核验积分到账、不会标记为「已签到」，也不会自动关闭桌面应用。</span></div>`, `<button class="btn" id="ph-no">取消</button><button class="btn btn-primary" id="ph-ok">确认唤起</button>`);
+    document.getElementById("ph-no").onclick = ctx.closeModal;
+    document.getElementById("ph-ok").onclick = async () => {
+      await apiPost(`/channels/${encodeURIComponent(id)}/checkin`, { action: "claim", confirmDesktopLaunch: true });
+      ctx.closeModal(); ctx.toast("已唤起桌面端"); mount(root, ctx);
+    };
+  });
+  root.querySelectorAll("[data-cd]").forEach((b) => b.onclick = async () => { await apiDelete(`/cooldowns/${encodeURIComponent(b.dataset.cd)}`); ctx.toast("已解除冷却"); mount(root, ctx); });
+  root.querySelectorAll("[data-probe]").forEach((b) => b.onclick = async () => {
+    const r = await apiPost("/channels/probe", { channelId: b.dataset.probe });
+    const item = r.results?.[0];
+    ctx.toast(item?.ok ? `探测正常 · ${item.latencyMs}ms` : `探测失败: ${item?.message || ""}`);
+  });
+  root.querySelectorAll("[data-cfg]").forEach((b) => b.onclick = () => {
+    const c = channels.find((x) => x.id === b.dataset.cfg);
+    const traeBlock = c.id === "trae-bridge" && c.extra
+      ? `<div class="kv-row"><span class="kv-k">隔离 Bridge</span><span class="kv-v">${c.extra.bridgeLoggedIn ? (c.extra.bridgeRunning ? "已登录 · 运行中" : "已登录（按需拉起）") : "未登录（请点击下方按钮启动隔离窗口扫码登录）"}</span></div>
+         <div class="kv-row"><span class="kv-k">Bridge 目录</span><span class="kv-v mono" style="font-size:11px;">${escHtml(c.extra.bridgeRoot || "")}</span></div>
+         <div style="margin-top:12px;"><button class="btn" id="cd-trae-boot" style="width:100%;">${c.extra.bridgeLoggedIn ? "重启 / 打开隔离 Bridge" : "启动隔离 Bridge 登录"}</button></div>`
+      : "";
+    const isWb = c.id === "workbuddy-cn" || c.id === "workbuddy-intl";
+    const wbBlock = isWb && c.extra
+      ? `<div class="kv-row"><span class="kv-k">CodeBuddy CLI</span><span class="kv-v">${c.extra.cliInstalled ? escHtml(`${c.extra.cliPath || ""} (${c.extra.cliVersion || "cli"})`) : "未检测到 codebuddy CLI"}</span></div>
+         <div class="kv-row"><span class="kv-k">云端授权（额度/签到）</span><span class="kv-v" id="cd-wb-status">${c.extra.cloudAuthorized ? `已授权 · ${escHtml(c.extra.cloudNickname || "已连接")}` : c.extra.cloudPending ? "等待浏览器完成授权…" : c.extra.cloudExpired ? "已过期，请重新授权" : "未授权"}</span></div>
+         <div id="cd-wb-url" style="margin-top:8px;font-size:11.5px;word-break:break-all;">${c.extra.cloudAuthUrl ? `<a href="${escHtml(c.extra.cloudAuthUrl)}" target="_blank" rel="noopener">点击打开官方授权页面</a>` : ""}</div>
+         <div style="margin-top:10px;display:flex;gap:8px;">
+           <button class="btn" id="cd-wb-oauth" style="flex:1;">${c.extra.cloudAuthorized ? "重新授权登录" : "云端 OAuth 授权登录"}</button>
+           ${c.extra.cloudAuthorized ? `<button class="btn btn-danger" id="cd-wb-revoke">撤销云端授权</button>` : ""}
+         </div>`
+      : "";
+    const agyBlock = c.id === "antigravity" && c.extra
+      ? `<div class="kv-row"><span class="kv-k">Antigravity CLI</span><span class="kv-v mono" style="font-size:11px;">${c.extra.cliInstalled ? escHtml(`${c.extra.cliPath || "agy"} (v${c.extra.cliVersion || "unknown"})`) : "未检测到 agy CLI"}</span></div>
+         <div class="kv-row"><span class="kv-k">登录态</span><span class="kv-v">${c.extra.authenticated ? `已登录 · ${escHtml(c.extra.accountLabel || "")}` : "未登录（请在终端运行 agy login）"}</span></div>
+         <div class="notice-strip" style="margin-top:10px;"><span>复用本机 agy login 登录态与配额，无需在 Cortex 维护凭证。</span></div>`
+      : "";
+    let wbPoll = null;
+    const stopWbPoll = () => { if (wbPoll) { clearInterval(wbPoll); wbPoll = null; } };
+    ctx.openDrawer(`渠道配置 · ${c.name}`, `<div class="kv-list">
+      <div class="kv-row"><span class="kv-k">接入类型</span><span class="kv-v">${escHtml(c.family)}</span></div>
+      <div class="kv-row"><span class="kv-k">账号信息</span><span class="kv-v">${escHtml(c.account)}</span></div>
+      <div class="kv-row"><span class="kv-k">支持托管执行</span><span class="kv-v">${c.hostExec ? "是" : "否"}</span></div>
+      <div class="kv-row"><span class="kv-k">支持原生 HTTP 工具</span><span class="kv-v">${c.nativeHttp ? "是" : "否"}</span></div>
+      ${c.baseUrl ? `<div class="kv-row"><span class="kv-k">Base URL</span><span class="kv-v">${escHtml(c.baseUrl)}</span></div>` : ""}
+      ${traeBlock}
+      ${wbBlock}
+      ${agyBlock}
+    </div>`, `<button class="btn btn-danger" id="cd-rm" style="margin-right:auto;">移除渠道</button><button class="btn btn-primary" id="cd-ok">完成</button>`);
+    document.getElementById("cd-ok").onclick = () => { stopWbPoll(); ctx.closeDrawer(); };
+    document.getElementById("cd-trae-boot")?.addEventListener("click", async () => {
+      try {
+        const r = await apiPost("/channels/trae-bridge/action", { action: "bootstrap_bridge_login" });
+        ctx.toast(r.message || "已启动隔离 Bridge");
+      } catch (err) { ctx.toast(err.message); }
+    });
+    const startWbPolling = () => {
+      stopWbPoll();
+      wbPoll = setInterval(async () => {
+        if (!document.getElementById("cd-wb-status")) { stopWbPoll(); return; }
+        try {
+          const st = await apiPost(`/channels/${encodeURIComponent(c.id)}/action`, { action: "oauth_status" });
+          const el = document.getElementById("cd-wb-status");
+          if (st.authorized) {
+            stopWbPoll();
+            ctx.toast("WorkBuddy 云端授权成功");
+            ctx.closeDrawer();
+            mount(root, ctx);
+          } else if (st.error) {
+            stopWbPoll();
+            if (el) el.textContent = `授权失败: ${st.error}`;
+          }
+        } catch {
+          stopWbPoll();
+        }
+      }, 2000);
+    };
+    if (isWb && c.extra?.cloudPending) startWbPolling();
+    document.getElementById("cd-wb-oauth")?.addEventListener("click", async () => {
+      try {
+        const r = await apiPost(`/channels/${encodeURIComponent(c.id)}/action`, { action: "start_oauth" });
+        const urlBox = document.getElementById("cd-wb-url");
+        if (r.authUrl && urlBox) {
+          urlBox.innerHTML = `<a href="${escHtml(r.authUrl)}" target="_blank" rel="noopener">点击打开官方授权页面</a>`;
+          window.open(r.authUrl, "_blank", "noopener");
+        }
+        const el = document.getElementById("cd-wb-status");
+        if (el) el.textContent = "等待浏览器完成授权…";
+        ctx.toast(r.message || "请在浏览器完成授权");
+        startWbPolling();
+      } catch (err) { ctx.toast(err.message); }
+    });
+    document.getElementById("cd-wb-revoke")?.addEventListener("click", async () => {
+      try {
+        stopWbPoll();
+        await apiPost(`/channels/${encodeURIComponent(c.id)}/action`, { action: "revoke_oauth" });
+        ctx.toast("已撤销云端授权");
+        ctx.closeDrawer();
+        mount(root, ctx);
+      } catch (err) { ctx.toast(err.message); }
+    });
+    document.getElementById("cd-rm").onclick = async () => { stopWbPoll(); await apiDelete(`/channels/${encodeURIComponent(c.id)}`); ctx.closeDrawer(); ctx.toast("已移除渠道"); mount(root, ctx); };
+  });
+
+  if (data.pendingRefresh && refreshTry < 3) {
+    setTimeout(() => {
+      if (ctx.isCurrent && !ctx.isCurrent()) return;
+      if (document.querySelector(".modal-backdrop.open,.drawer-backdrop.open")) return;
+      void mount(root, ctx, refreshTry + 1);
+    }, 1800);
+  }
+}

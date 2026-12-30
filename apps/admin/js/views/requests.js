@@ -1,0 +1,66 @@
+import { apiGet } from "../api.js";
+import { escHtml, formatTokens, modeLabel, paginate, renderPagerHtml } from "../format.js";
+
+let search = "";
+let modeFilter = "all";
+const pager = { page: 1, size: 10 };
+
+export async function mount(root, ctx) {
+  const data = await apiGet(`/requests?limit=200&mode=${encodeURIComponent(modeFilter)}&search=${encodeURIComponent(search)}`);
+  const pg = paginate(data.items || [], pager);
+
+  root.innerHTML = `
+    <div class="page-header"><h1 class="page-title">请求日志</h1>
+      <div class="actions">
+        <input class="input" id="rq-q" placeholder="搜索客户端、路由或模型..." value="${escHtml(search)}" style="width:195px;">
+        <div class="segmented">
+          <button class="seg-btn ${modeFilter === "all" ? "active" : ""}" data-rm="all">全部</button>
+          <button class="seg-btn ${modeFilter === "raw" ? "active" : ""}" data-rm="raw">纯透传</button>
+          <button class="seg-btn ${modeFilter === "host" ? "active" : ""}" data-rm="host">托管执行</button>
+          <button class="seg-btn ${modeFilter === "enhanced" ? "active" : ""}" data-rm="enhanced">智能兼容</button>
+        </div>
+      </div>
+    </div>
+    <div class="card"><div class="table-wrap"><table>
+      <thead><tr><th>时间</th><th>客户端</th><th>路由 / 模型</th><th>渠道</th><th>运行模式</th><th>思考档位</th><th>耗时</th><th>状态</th><th style="text-align:right;">操作</th></tr></thead>
+      <tbody>${pg.items.map((r) => {
+        const d = r.decision || {};
+        return `<tr class="clickable" data-rd="${escHtml(r.id)}">
+          <td class="mono subtle">${new Date(r.ts).toLocaleTimeString()}</td>
+          <td>${escHtml(r.client)}</td>
+          <td class="mono">${escHtml(r.route)} / ${escHtml(r.model || "—")}</td>
+          <td>${escHtml(r.channel || "—")}</td>
+          <td><span class="tag ${r.mode === "host" ? "blue" : r.mode === "enhanced" ? "green" : ""}">${modeLabel(r.mode)}</span></td>
+          <td class="mono muted">${escHtml(d.effortReq || "—")} → ${escHtml(d.effortResolved || "—")}</td>
+          <td class="mono muted">${(r.durationMs / 1000).toFixed(2)}s</td>
+          <td>${r.status === "ok" ? '<span class="tag green">完成</span>' : '<span class="tag red">失败</span>'}</td>
+          <td style="text-align:right;" onclick="event.stopPropagation()"><button class="btn btn-ghost btn-sm" data-rdb="${escHtml(r.id)}">详情</button></td>
+        </tr>`;
+      }).join("") || '<tr><td colspan="9" class="muted" style="text-align:center;padding:24px;">暂无请求记录</td></tr>'}</tbody>
+    </table></div>${renderPagerHtml(pg, "requests")}</div>`;
+
+  root.querySelector("#rq-q").addEventListener("input", (e) => { search = e.target.value; pager.page = 1; mount(root, ctx); });
+  root.querySelectorAll("[data-rm]").forEach((b) => b.onclick = () => { modeFilter = b.dataset.rm; pager.page = 1; mount(root, ctx); });
+  root.querySelectorAll("[data-rd],[data-rdb]").forEach((el) => el.onclick = () => {
+    const r = (data.items || []).find((x) => x.id === (el.dataset.rd || el.dataset.rdb));
+    if (!r) return;
+    const d = r.decision || {};
+    const priv = (r.privacyHits || []).length ? r.privacyHits.map((h) => `${h.label} ×${h.count}`).join(" · ") : "未命中";
+    ctx.openDrawer(`请求详情 · ${r.id}`, `<div class="kv-list">
+      <div class="kv-row"><span class="kv-k">客户端</span><span class="kv-v">${escHtml(r.client)}</span></div>
+      <div class="kv-row"><span class="kv-k">路由 / 命中</span><span class="kv-v">${escHtml(r.route)} → ${escHtml(r.channel || "—")} / ${escHtml(r.model || "—")}</span></div>
+      <div class="kv-row"><span class="kv-k">运行模式</span><span class="kv-v">${modeLabel(r.mode)}</span></div>
+      <div class="kv-row"><span class="kv-k">思考映射</span><span class="kv-v">${escHtml(d.effortReq || "—")} → ${escHtml(d.effortResolved || "—")} (${escHtml(d.tier || "—")})</span></div>
+      <div class="kv-row"><span class="kv-k">上下文 / 窗口</span><span class="kv-v">${formatTokens(d.estTokens)} / ${formatTokens(d.windowTokens)}</span></div>
+      <div class="kv-row"><span class="kv-k">Token</span><span class="kv-v">${r.usage ? `${r.usage.promptTokens} / ${r.usage.completionTokens} / 缓存 ${r.usage.cachedTokens || 0}` : "—"}</span></div>
+      <div class="kv-row"><span class="kv-k">隐私保护</span><span class="kv-v">${escHtml(priv)}</span></div>
+      ${r.errorCode ? `<div class="kv-row"><span class="kv-k">错误码</span><span class="kv-v" style="color:var(--red);">${escHtml(r.errorCode)}</span></div>` : ""}
+      ${d.errorMessage ? `<div class="kv-row" style="align-items:flex-start;"><span class="kv-k">错误信息</span><span class="kv-v mono" style="color:var(--red);font-size:11.5px;word-break:break-word;white-space:pre-wrap;text-align:left;">${escHtml(d.errorMessage)}</span></div>` : ""}
+      ${Array.isArray(d.attempts) && d.attempts.length ? `<div class="kv-row" style="align-items:flex-start;"><span class="kv-k">尝试链路</span><div class="kv-v" style="display:flex;flex-direction:column;gap:6px;text-align:left;">${d.attempts.map((a) => `<div class="mono" style="font-size:11px;line-height:1.45;word-break:break-word;padding:6px 8px;border-radius:6px;background:var(--red-soft);color:var(--red);">${escHtml(a.channelId || "—")} / ${escHtml(a.model || "—")} · ${escHtml(a.statusCode)} ${escHtml(a.errorCode)} · ${escHtml(a.durationMs)}ms<br>${escHtml(a.errorMessage || "")}</div>`).join("")}</div></div>` : ""}
+      ${r.status === "error" && Array.isArray(d.rejections) && d.rejections.length ? `<div class="kv-row" style="align-items:flex-start;"><span class="kv-k">路由拒绝</span><div class="kv-v" style="display:flex;flex-direction:column;gap:4px;text-align:left;">${d.rejections.map((x) => `<div class="mono muted" style="font-size:11px;line-height:1.4;word-break:break-word;">${escHtml(x.channelId || "—")} / ${escHtml(x.model || "—")}：${escHtml(x.reason || x.code || "")}</div>`).join("")}</div></div>` : ""}
+      ${r.toolSummary?.cwd ? `<div class="kv-row"><span class="kv-k">托管执行目录</span><span class="kv-v">${escHtml(r.toolSummary.cwd)}</span></div>` : ""}
+    </div>`, '<button class="btn btn-primary" id="rq-close">关闭</button>');
+    document.getElementById("rq-close").onclick = ctx.closeDrawer;
+  });
+  ctx.bindPager(root, pager, () => mount(root, ctx));
+}

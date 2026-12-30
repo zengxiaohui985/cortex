@@ -1,0 +1,716 @@
+import { execFile, execFileSync, spawn } from "node:child_process";
+import { existsSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { promisify } from "node:util";
+import type { ListeningProcessPort, PlatformAdapter, ServiceContext } from "./types.ts";
+
+const execFileAsync = promisify(execFile);
+
+const WIN_TASK_NAME = "CortexGateway";
+const WIN_STOP_FLAG = "cortex-service.stop";
+
+function getWinHome(env: NodeJS.ProcessEnv = process.env): string {
+  return env.USERPROFILE || env.HOME || os.homedir();
+}
+
+function getLocalAppData(env: NodeJS.ProcessEnv = process.env): string {
+  return env.LOCALAPPDATA || path.win32.join(getWinHome(env), "AppData", "Local");
+}
+
+function getAppData(env: NodeJS.ProcessEnv = process.env): string {
+  return env.APPDATA || path.win32.join(getWinHome(env), "AppData", "Roaming");
+}
+
+function isTransientPath(p: string): boolean {
+  return (
+    /[/\\]var[/\\]folders[/\\]/i.test(p) ||
+    /agy-plugin-cli/i.test(p) ||
+    /node_modules[/\\]\.bin/i.test(p) ||
+    /[/\\]fnm_multishells[/\\]/i.test(p) ||
+    /local-ai-gateway/i.test(p)
+  );
+}
+
+function findExecutableInWinPath(
+  baseNames: string[],
+  env: NodeJS.ProcessEnv = process.env,
+  exists: (p: string) => boolean = existsSync,
+): string | undefined {
+  const pathVal = env.PATH || env.Path || "";
+  for (const dir of pathVal.split(";").filter(Boolean)) {
+    for (const name of baseNames) {
+      const full = path.win32.join(dir, name);
+      if (exists(full)) return full;
+    }
+  }
+  return undefined;
+}
+
+function runCmd(cmd: string, args: string[], allowFail = false): { ok: boolean; out: string } {
+  try {
+    const out = execFileSync(cmd, args, {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+    });
+    return { ok: true, out: out.trim() };
+  } catch (err: unknown) {
+    const e = err as { stderr?: unknown; stdout?: unknown; message?: unknown };
+    if (!allowFail) {
+      const msg = String(e?.stderr || e?.stdout || e?.message || err).trim();
+      throw new Error(`${cmd} ${args.join(" ")} failed: ${msg}`);
+    }
+    return { ok: false, out: String(e?.stdout || e?.stderr || "").trim() };
+  }
+}
+
+function runPowerShellWithStdin(script: string, stdinData: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const child = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], {
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+    });
+    let stdout = "";
+    let stderr = "";
+    const timer = setTimeout(() => {
+      try {
+        child.kill();
+      } catch {
+        // ignore
+      }
+      reject(new Error("PowerShell DPAPI timed out"));
+    }, 8_000);
+    child.stdout.on("data", (c: Buffer) => {
+      stdout += c.toString("utf8");
+    });
+    child.stderr.on("data", (c: Buffer) => {
+      stderr += c.toString("utf8");
+    });
+    child.once("error", (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.once("close", (code) => {
+      clearTimeout(timer);
+      if (code === 0) {
+        resolve(stdout.trim());
+      } else {
+        reject(new Error(stderr.trim() || `powershell exited with code ${code}`));
+      }
+    });
+    child.stdin.end(stdinData, "utf8");
+  });
+}
+
+async function listWinListeningPortsByProcessNames(
+  processNames: string[],
+  pathMatch?: RegExp,
+): Promise<ListeningProcessPort[]> {
+  if (processNames.length === 0) return [];
+  const namesExpr = processNames
+    .map((n) => `'${n.replaceAll("'", "''")}'`)
+    .join(", ");
+  const psScript = `
+    $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    Get-Process -Name ${namesExpr} -ErrorAction SilentlyContinue | ForEach-Object {
+      try {
+        $o = (Get-CimInstance Win32_Process -Filter "ProcessId=$($_.Id)" -ErrorAction Stop).GetOwnerSid().Sid
+        if ($o -eq $me) { "$($_.Id)|$($_.Path)" }
+      } catch {}
+    }
+  `;
+  let procOut = "";
+  try {
+    const r = await execFileAsync("powershell.exe", ["-NoProfile", "-Command", psScript], {
+      timeout: 5_000,
+      windowsHide: true,
+    });
+    procOut = r.stdout;
+  } catch {
+    return [];
+  }
+  const pathByPid = new Map<number, string>();
+  for (const line of procOut.split(/\r?\n/)) {
+    const idx = line.indexOf("|");
+    if (idx <= 0) continue;
+    const pid = Number(line.slice(0, idx).trim());
+    const p = line.slice(idx + 1).trim();
+    if (pid > 0 && (!pathMatch || pathMatch.test(p))) {
+      pathByPid.set(pid, p);
+    }
+  }
+  if (pathByPid.size === 0) return [];
+  let netOut = "";
+  try {
+    const r = await execFileAsync("netstat.exe", ["-ano", "-p", "tcp"], {
+      timeout: 4_000,
+      windowsHide: true,
+    });
+    netOut = r.stdout;
+  } catch {
+    return [];
+  }
+  const out: ListeningProcessPort[] = [];
+  for (const line of netOut.split(/\r?\n/)) {
+    if (!/LISTENING/i.test(line)) continue;
+    const parts = line.trim().split(/\s+/);
+    if (parts.length < 5) continue;
+    const pid = Number(parts[parts.length - 1]);
+    const comm = pathByPid.get(pid);
+    if (!comm) continue;
+    const local = parts[1];
+    const colon = local.lastIndexOf(":");
+    if (colon <= 0) continue;
+    const address = local.slice(0, colon);
+    const port = Number(local.slice(colon + 1));
+    if (Number.isInteger(port) && port > 0 && port <= 65535) {
+      out.push({ pid, comm, address, port });
+    }
+  }
+  return out;
+}
+
+function renderWindowsServiceScripts(ctx: ServiceContext): {
+  cmdPath: string;
+  vbsPath: string;
+  stopFlagPath: string;
+} {
+  const cmdPath = path.join(ctx.dataDir, "cortex-service.cmd");
+  const vbsPath = path.join(ctx.dataDir, "cortex-service.vbs");
+  const stopFlagPath = path.join(ctx.dataDir, WIN_STOP_FLAG);
+  const rawPort = process.env.CORTEX_PORT?.trim();
+  const portLine = rawPort && /^\d+$/.test(rawPort) ? `set CORTEX_PORT=${rawPort}\r\n` : "";
+  const cmdContent = [
+    "@echo off",
+    "setlocal",
+    `cd /d "${ctx.root}"`,
+    portLine.trimEnd(),
+    `if exist "${stopFlagPath}" del /f /q "${stopFlagPath}"`,
+    ":loop",
+    `"${ctx.nodeBin}" --env-file-if-exists=.env "${ctx.entry}" >> "${ctx.logPath}" 2>&1`,
+    `set "EXIT_CODE=%ERRORLEVEL%"`,
+    `if exist "${stopFlagPath}" goto done`,
+    `if "%EXIT_CODE%"=="0" goto done`,
+    `echo [%DATE% %TIME%] Cortex exited with code %EXIT_CODE%; restarting in 3s... >> "${ctx.logPath}"`,
+    "timeout /t 3 /nobreak > nul",
+    "goto loop",
+    ":done",
+    `if exist "${stopFlagPath}" del /f /q "${stopFlagPath}"`,
+    "exit /b 0",
+  ]
+    .filter(Boolean)
+    .join("\r\n");
+
+  writeFileSync(cmdPath, cmdContent + "\r\n", "utf8");
+  writeFileSync(
+    vbsPath,
+    `Set WshShell = CreateObject("WScript.Shell")\r\nWshShell.Run "cmd.exe /d /c """ & "${cmdPath}" & """", 0, False\r\n`,
+    "utf8",
+  );
+  return { cmdPath, vbsPath, stopFlagPath };
+}
+
+function stopWindowsGatewayProcesses(dataDir: string, port: number): void {
+  const stopFlagPath = path.join(dataDir, WIN_STOP_FLAG);
+  try {
+    mkdirSync(dataDir, { recursive: true });
+    writeFileSync(stopFlagPath, "stop\n", "utf8");
+  } catch {
+    // ignore
+  }
+  const ps = [
+    `$p = ${port};`,
+    `$conns = Get-NetTCPConnection -LocalPort $p -State Listen -ErrorAction SilentlyContinue;`,
+    `foreach ($c in $conns) {`,
+    `  $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$($c.OwningProcess)" -ErrorAction SilentlyContinue;`,
+    `  if ($proc -and $proc.CommandLine -match 'apps[/\\\\]gateway[/\\\\]src[/\\\\]main\\.ts') {`,
+    `    Stop-Process -Id $proc.ProcessId -Force -ErrorAction SilentlyContinue;`,
+    `  }`,
+    `}`,
+    `Get-CimInstance Win32_Process -Filter "Name='cmd.exe'" -ErrorAction SilentlyContinue |`,
+    `  Where-Object { $_.CommandLine -match 'cortex-service\\.cmd' } |`,
+    `  ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue };`,
+  ].join(" ");
+  runCmd("powershell.exe", ["-NoProfile", "-Command", ps], true);
+}
+
+export const win32PlatformAdapter: PlatformAdapter = {
+  id: "win32",
+  displayName: "Windows",
+  traeOsInfo: "windows",
+  lobsterPlatform: "win32",
+  keyVaultLabel: "Windows DPAPI",
+
+  fs: {
+    pathsEqual(a: string, b: string): boolean {
+      return a.toLowerCase() === b.toLowerCase();
+    },
+    assertFileOwner(): void {
+      // NTFS ACLs are enforced by Windows; POSIX numeric uid checks do not apply.
+    },
+    async replaceFileAtomic(tmpPath: string, targetPath: string): Promise<void> {
+      try {
+        await fs.rename(tmpPath, targetPath);
+      } catch {
+        await fs.rm(targetPath, { force: true }).catch(() => {});
+        await fs.rename(tmpPath, targetPath);
+      }
+    },
+  },
+
+  workspace: {
+    pathSep: "\\",
+    normalizePath(p: string): string {
+      return path.win32.resolve(p).replace(/[\\/]+$/, "").toLowerCase();
+    },
+    isBlockedExact(normalizedPath: string): boolean {
+      return /^([a-z]:)\\?$/i.test(normalizedPath);
+    },
+    getBlockedPrefixes(homeDir: string, env: NodeJS.ProcessEnv = process.env): string[] {
+      const appData = env.APPDATA || path.win32.join(homeDir, "AppData", "Roaming");
+      return [
+        "C:\\Windows",
+        "C:\\Program Files",
+        "C:\\Program Files (x86)",
+        path.win32.join(homeDir, ".ssh"),
+        path.win32.join(homeDir, ".aws"),
+        path.win32.join(homeDir, ".gnupg"),
+        path.win32.join(appData, "Microsoft", "Protect"),
+      ];
+    },
+  },
+
+  keyVault: {
+    async readMasterKey(
+      keyFilePath: string,
+      env: NodeJS.ProcessEnv = process.env,
+    ): Promise<Buffer | null> {
+      if (env.CORTEX_DISABLE_KEYCHAIN) return null;
+      const dpapiPath = `${keyFilePath}.dpapi`;
+      if (!existsSync(dpapiPath)) return null;
+      try {
+        const cipherB64 = (await fs.readFile(dpapiPath, "utf8")).trim();
+        if (!cipherB64) return null;
+        // Pass ciphertext via stdin (never argv).
+        const script = [
+          "Add-Type -AssemblyName System.Security;",
+          "$in = [Console]::In.ReadToEnd().Trim();",
+          "$bytes = [Convert]::FromBase64String($in);",
+          "$plain = [System.Security.Cryptography.ProtectedData]::Unprotect($bytes, $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser);",
+          "[Console]::Out.Write([System.Text.Encoding]::UTF8.GetString($plain));",
+        ].join(" ");
+        const hex = await runPowerShellWithStdin(script, cipherB64);
+        if (/^[0-9a-f]{64}$/i.test(hex)) {
+          return Buffer.from(hex, "hex");
+        }
+      } catch {
+        // PowerShell unavailable or DPAPI blob invalid
+      }
+      return null;
+    },
+    async writeMasterKey(
+      keyFilePath: string,
+      key: Buffer,
+      env: NodeJS.ProcessEnv = process.env,
+    ): Promise<boolean> {
+      if (env.CORTEX_DISABLE_KEYCHAIN) return false;
+      const dpapiPath = `${keyFilePath}.dpapi`;
+      try {
+        // Pass plaintext hex via stdin (never argv).
+        const script = [
+          "Add-Type -AssemblyName System.Security;",
+          "$in = [Console]::In.ReadToEnd().Trim();",
+          "$bytes = [System.Text.Encoding]::UTF8.GetBytes($in);",
+          "$enc = [System.Security.Cryptography.ProtectedData]::Protect($bytes, $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser);",
+          "[Console]::Out.Write([Convert]::ToBase64String($enc));",
+        ].join(" ");
+        const cipherB64 = await runPowerShellWithStdin(script, key.toString("hex"));
+        if (!cipherB64) return false;
+        await fs.mkdir(path.dirname(dpapiPath), { recursive: true });
+        await fs.writeFile(dpapiPath, cipherB64, "utf8");
+        return true;
+      } catch {
+        return false;
+      }
+    },
+  },
+
+  cli: {
+    resolveCommandInvocation(
+      bin: string,
+      args: string[],
+      env: NodeJS.ProcessEnv = process.env,
+    ) {
+      if (/\.(?:cmd|bat)$/i.test(bin)) {
+        return {
+          command: env.ComSpec || env.COMSPEC || "cmd.exe",
+          args: ["/d", "/s", "/c", bin, ...args],
+          windowsHide: true,
+        };
+      }
+      return { command: bin, args, windowsHide: true };
+    },
+    findExecutableInPath: findExecutableInWinPath,
+    resolveNodeBinary(): string {
+      return process.execPath;
+    },
+    buildServicePathEnv(nodeBin: string, env: NodeJS.ProcessEnv = process.env): string {
+      const parts: string[] = [];
+      const add = (p: string | undefined) => {
+        if (p && !parts.includes(p)) parts.push(p);
+      };
+      add(path.dirname(nodeBin));
+      for (const p of (env.PATH || env.Path || "").split(";")) {
+        if (!p || isTransientPath(p)) continue;
+        add(p);
+      }
+      return parts.join(";");
+    },
+  },
+
+  process: {
+    async listLoopbackListeningPorts(): Promise<number[]> {
+      let netOut = "";
+      try {
+        const r = await execFileAsync("netstat.exe", ["-ano", "-p", "tcp"], {
+          timeout: 4_000,
+          windowsHide: true,
+        });
+        netOut = r.stdout;
+      } catch {
+        return [];
+      }
+      const ports: number[] = [];
+      for (const line of netOut.split(/\r?\n/)) {
+        if (!/LISTENING/i.test(line)) continue;
+        const m = /\b127\.0\.0\.1:(\d+)\b/.exec(line);
+        if (!m) continue;
+        const p = Number(m[1]);
+        if (Number.isInteger(p) && p > 0 && p <= 65535 && !ports.includes(p)) {
+          ports.push(p);
+        }
+      }
+      return ports;
+    },
+    killProcessTree(pid: number): void {
+      try {
+        execFileSync("taskkill.exe", ["/PID", String(pid), "/T", "/F"], {
+          stdio: "ignore",
+          windowsHide: true,
+        });
+      } catch {
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch {
+          // ignore
+        }
+      }
+    },
+    buildIsolatedHomeEnv(baseEnv: NodeJS.ProcessEnv, homeDir: string): NodeJS.ProcessEnv {
+      return {
+        ...baseEnv,
+        HOME: homeDir,
+        USERPROFILE: homeDir,
+        APPDATA: path.win32.join(homeDir, "AppData", "Roaming"),
+        LOCALAPPDATA: path.win32.join(homeDir, "AppData", "Local"),
+      };
+    },
+  },
+
+  desktop: {
+    async launchApp(
+      appName: string,
+      candidatePaths?: string[],
+    ): Promise<{ launched: boolean; detail: string }> {
+      const targetExe = candidatePaths?.find((p) => existsSync(p));
+      try {
+        const command = targetExe
+          ? `Start-Process -FilePath '${targetExe.replaceAll("'", "''")}'`
+          : `Start-Process '${appName.replaceAll("'", "''")}'`;
+        await execFileAsync("powershell.exe", ["-NoProfile", "-Command", command], {
+          windowsHide: true,
+        });
+        return { launched: true, detail: `已调用 Start-Process ${targetExe || appName}` };
+      } catch (err) {
+        return {
+          launched: false,
+          detail: err instanceof Error ? err.message : String(err),
+        };
+      }
+    },
+  },
+
+  apps: {
+    trae: {
+      findResourcesDir(
+        env: NodeJS.ProcessEnv = process.env,
+        exists: (p: string) => boolean = existsSync,
+      ): string | null {
+        const candidates: string[] = [];
+        if (env.CORTEX_TRAE_APP) candidates.push(env.CORTEX_TRAE_APP);
+        const roots = [
+          path.win32.join(getLocalAppData(env), "Programs"),
+          env.ProgramFiles || "",
+          env["ProgramFiles(x86)"] || "",
+        ].filter(Boolean);
+        for (const r of roots) {
+          candidates.push(path.win32.join(r, "Trae CN"), path.win32.join(r, "Trae"));
+        }
+        for (const c of candidates) {
+          const resDir = path.win32.join(c, "resources");
+          if (exists(path.win32.join(resDir, "app", "product.json"))) return resDir;
+          if (exists(path.win32.join(c, "app", "product.json"))) return c;
+        }
+        return null;
+      },
+      findDataDir(
+        env: NodeJS.ProcessEnv = process.env,
+        exists: (p: string) => boolean = existsSync,
+      ): string | null {
+        if (env.CORTEX_TRAE_DATA_DIR && exists(env.CORTEX_TRAE_DATA_DIR)) {
+          return env.CORTEX_TRAE_DATA_DIR;
+        }
+        const appData = getAppData(env);
+        const candidates = [
+          path.win32.join(appData, "Trae CN"),
+          path.win32.join(appData, "Trae"),
+        ];
+        for (const dir of candidates) {
+          if (exists(path.win32.join(dir, "User", "globalStorage", "storage.json"))) return dir;
+        }
+        return candidates.find((d) => exists(d)) ?? null;
+      },
+      findElectronBin(
+        env: NodeJS.ProcessEnv = process.env,
+        exists: (p: string) => boolean = existsSync,
+      ): string | null {
+        if (env.CORTEX_TRAE_ELECTRON_BIN && exists(env.CORTEX_TRAE_ELECTRON_BIN)) {
+          return env.CORTEX_TRAE_ELECTRON_BIN;
+        }
+        const candidates: string[] = [];
+        if (env.CORTEX_TRAE_APP) {
+          candidates.push(
+            path.win32.join(env.CORTEX_TRAE_APP, "Trae CN.exe"),
+            path.win32.join(env.CORTEX_TRAE_APP, "Trae.exe"),
+          );
+        }
+        const roots = [
+          path.win32.join(getLocalAppData(env), "Programs"),
+          env.ProgramFiles || "",
+          env["ProgramFiles(x86)"] || "",
+        ].filter(Boolean);
+        for (const r of roots) {
+          candidates.push(
+            path.win32.join(r, "Trae CN", "Trae CN.exe"),
+            path.win32.join(r, "Trae", "Trae.exe"),
+          );
+        }
+        return candidates.find((p) => exists(p)) ?? null;
+      },
+    },
+
+    phanthy: {
+      getCodeoBinCandidates(env: NodeJS.ProcessEnv = process.env): string[] {
+        const home = getWinHome(env);
+        const localApp = getLocalAppData(env);
+        const appData = getAppData(env);
+        const candidates = [
+          path.win32.join(localApp, "Programs", "PhanthyWork", "phanthy-codeo.exe"),
+          env.ProgramFiles
+            ? path.win32.join(env.ProgramFiles, "PhanthyWork", "phanthy-codeo.exe")
+            : "",
+          path.win32.join(appData, "npm", "phanthy-codeo.exe"),
+          path.win32.join(appData, "npm", "phanthy-codeo.cmd"),
+          path.win32.join(home, ".bun", "bin", "phanthy-codeo.exe"),
+          "phanthy-codeo.exe",
+          "phanthy-codeo.cmd",
+        ].filter(Boolean);
+        const inPath = findExecutableInWinPath(
+          ["phanthy-codeo.exe", "phanthy-codeo.cmd"],
+          env,
+          existsSync,
+        );
+        if (inPath && !candidates.includes(inPath)) candidates.unshift(inPath);
+        return candidates;
+      },
+      resolveCodeoInApp(appRoot: string): string {
+        return path.win32.join(appRoot, "phanthy-codeo.exe");
+      },
+      getDesktopAppCandidates(env: NodeJS.ProcessEnv = process.env): string[] {
+        const localApp = getLocalAppData(env);
+        return [
+          path.win32.join(localApp, "Programs", "PhanthyWork", "PhanthyWork.exe"),
+          env.ProgramFiles
+            ? path.win32.join(env.ProgramFiles, "PhanthyWork", "PhanthyWork.exe")
+            : "",
+        ].filter(Boolean);
+      },
+      defaultMirrorDbPath(
+        env: NodeJS.ProcessEnv = process.env,
+        exists: (p: string) => boolean = existsSync,
+      ): string {
+        const custom = env.CORTEX_PHANTHY_CODEO_DB?.trim();
+        if (custom) return custom;
+        if (env.XDG_DATA_HOME?.trim()) {
+          return path.win32.join(env.XDG_DATA_HOME.trim(), "phanthy-codeo", "opencode.db");
+        }
+        const candidates = [
+          path.win32.join(getLocalAppData(env), "phanthy-codeo", "opencode.db"),
+          path.win32.join(getAppData(env), "phanthy-codeo", "opencode.db"),
+          path.win32.join(getWinHome(env), ".local", "share", "phanthy-codeo", "opencode.db"),
+        ];
+        return candidates.find((p) => exists(p)) ?? candidates[2];
+      },
+      async readSystemCredentialPayloads(): Promise<string[]> {
+        return [];
+      },
+      listSidecarListeningPorts(): Promise<ListeningProcessPort[]> {
+        return listWinListeningPortsByProcessNames(["claude-sidecar"], /claude-sidecar\.exe$/i);
+      },
+    },
+
+    lobsterai: {
+      getDataDir(env: NodeJS.ProcessEnv = process.env): string | null {
+        if (env.CORTEX_LOBSTERAI_DATA_DIR) return env.CORTEX_LOBSTERAI_DATA_DIR;
+        const appData = getAppData(env);
+        return appData ? path.win32.join(appData, "LobsterAI") : null;
+      },
+      readDesktopVersion(loopbackAppVersion?: string): string {
+        if (loopbackAppVersion && loopbackAppVersion.trim()) {
+          return loopbackAppVersion.trim().slice(0, 64);
+        }
+        return "0.0.0";
+      },
+      listDesktopListeningPorts(): Promise<ListeningProcessPort[]> {
+        return listWinListeningPortsByProcessNames(["LobsterAI"], /LobsterAI\.exe$/i);
+      },
+      listDshListeningPorts(): Promise<ListeningProcessPort[]> {
+        return listWinListeningPortsByProcessNames(["LobsterAI", "dsh"], /(?:LobsterAI|dsh)\.exe$/i);
+      },
+    },
+
+    workbuddy: {
+      getCliCandidates(overridePath?: string, env: NodeJS.ProcessEnv = process.env): string[] {
+        const candidates = new Set<string>();
+        const add = (p?: string) => {
+          const t = p?.trim();
+          if (t) candidates.add(t);
+        };
+        add(overridePath);
+        add(env.CORTEX_CODEBUDDY_CLI);
+        for (const dir of (env.PATH || env.Path || "").split(";")) {
+          if (!dir) continue;
+          add(path.win32.join(dir, "codebuddy.cmd"));
+          add(path.win32.join(dir, "codebuddy.exe"));
+        }
+        add(path.win32.join(getAppData(env), "npm", "codebuddy.cmd"));
+        return [...candidates];
+      },
+    },
+
+    antigravity: {
+      locateBinary(
+        override?: string,
+        env: NodeJS.ProcessEnv = process.env,
+        exists: (p: string) => boolean = existsSync,
+      ): string | undefined {
+        const explicit = override?.trim() || env.CORTEX_ANTIGRAVITY_BIN?.trim();
+        if (explicit) return exists(explicit) ? explicit : undefined;
+        const fromPath = findExecutableInWinPath(
+          ["agy.exe", "agy.cmd", "agy.bat", "agy"],
+          env,
+          exists,
+        );
+        if (fromPath) return fromPath;
+        const home = getWinHome(env);
+        const localApp = getLocalAppData(env);
+        const appData = getAppData(env);
+        const candidates = [
+          home ? path.win32.join(home, ".local", "bin", "agy.exe") : "",
+          localApp ? path.win32.join(localApp, "Programs", "antigravity", "agy.exe") : "",
+          localApp ? path.win32.join(localApp, "Programs", "Antigravity", "agy.exe") : "",
+          appData ? path.win32.join(appData, "npm", "agy.cmd") : "",
+        ].filter(Boolean);
+        return candidates.find((c) => exists(c));
+      },
+    },
+
+    codex: {
+      locateBinary(
+        override?: string,
+        env: NodeJS.ProcessEnv = process.env,
+        exists: (p: string) => boolean = existsSync,
+      ): string {
+        if (override?.trim()) return override.trim();
+        const fromPath = findExecutableInWinPath(
+          ["codex.exe", "codex.cmd", "codex.bat"],
+          env,
+          exists,
+        );
+        if (fromPath) return fromPath;
+        const npmCodex = path.win32.join(getAppData(env), "npm", "codex.cmd");
+        return exists(npmCodex) ? npmCodex : "codex";
+      },
+    },
+  },
+
+  service: {
+    async install(ctx: ServiceContext): Promise<void> {
+      const { vbsPath, stopFlagPath } = renderWindowsServiceScripts(ctx);
+      if (existsSync(stopFlagPath)) unlinkSync(stopFlagPath);
+      runCmd("schtasks", [
+        "/Create",
+        "/F",
+        "/TN",
+        WIN_TASK_NAME,
+        "/SC",
+        "ONLOGON",
+        "/TR",
+        `wscript.exe "${vbsPath}"`,
+      ]);
+      stopWindowsGatewayProcesses(ctx.dataDir, ctx.port);
+      if (existsSync(stopFlagPath)) unlinkSync(stopFlagPath);
+      runCmd("schtasks", ["/Run", "/TN", WIN_TASK_NAME], true);
+      const ok = await ctx.waitHealthy(ctx.port);
+      console.log(`Installed Windows Scheduled Task: ${WIN_TASK_NAME}`);
+      console.log(`Log file: ${ctx.logPath}`);
+      console.log(
+        ok
+          ? `Status: running (http://127.0.0.1:${ctx.port}/admin)`
+          : `Status: started (check ${ctx.logPath})`,
+      );
+    },
+    async uninstall(ctx: ServiceContext): Promise<void> {
+      runCmd("schtasks", ["/End", "/TN", WIN_TASK_NAME], true);
+      stopWindowsGatewayProcesses(ctx.dataDir, ctx.port);
+      runCmd("schtasks", ["/Delete", "/F", "/TN", WIN_TASK_NAME], true);
+      console.log(`Uninstalled Windows Scheduled Task: ${WIN_TASK_NAME}`);
+    },
+    async stop(ctx: ServiceContext): Promise<void> {
+      runCmd("schtasks", ["/End", "/TN", WIN_TASK_NAME], true);
+      stopWindowsGatewayProcesses(ctx.dataDir, ctx.port);
+      console.log(`Stopped Windows Scheduled Task: ${WIN_TASK_NAME}`);
+    },
+    async restart(ctx: ServiceContext): Promise<void> {
+      const { stopFlagPath } = renderWindowsServiceScripts(ctx);
+      runCmd("schtasks", ["/End", "/TN", WIN_TASK_NAME], true);
+      stopWindowsGatewayProcesses(ctx.dataDir, ctx.port);
+      if (existsSync(stopFlagPath)) unlinkSync(stopFlagPath);
+      runCmd("schtasks", ["/Run", "/TN", WIN_TASK_NAME]);
+      const ok = await ctx.waitHealthy(ctx.port);
+      console.log(
+        ok ? `Restarted Cortex (http://127.0.0.1:${ctx.port}/admin)` : `Restarted; check ${ctx.logPath}`,
+      );
+    },
+    async status(ctx: ServiceContext): Promise<void> {
+      const healthy = await ctx.probeHealth(ctx.port);
+      const q = runCmd("schtasks", ["/Query", "/TN", WIN_TASK_NAME, "/FO", "LIST"], true);
+      console.log("Platform: Windows (Scheduled Task)");
+      console.log(`Installed: ${q.ok ? "yes" : "no"} (${WIN_TASK_NAME})`);
+      console.log(`Healthz (:${ctx.port}): ${healthy ? "ok" : "unreachable"}`);
+      console.log(`Log file: ${ctx.logPath}`);
+    },
+  },
+};

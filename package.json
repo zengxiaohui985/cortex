@@ -1,0 +1,29 @@
+{
+  "name": "cortex",
+  "private": true,
+  "version": "2.0.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "workspaces": [
+    "packages/*",
+    "apps/gateway"
+  ],
+  "scripts": {
+    "start": "node apps/gateway/src/main.ts",
+    "service:install": "node scripts/service.ts install",
+    "service:uninstall": "node scripts/service.ts uninstall",
+    "service:restart": "node scripts/service.ts restart",
+    "service:stop": "node scripts/service.ts stop",
+    "service:status": "node scripts/service.ts status",
+    "typecheck": "tsc --noEmit",
+    "lint:deps": "node scripts/check-deps.ts",
+    "test": "node scripts/run-tests.ts",
+    "verify": "npm run typecheck && npm run lint:deps && npm test"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "typescript": "^7.1.2"
+  }
+}

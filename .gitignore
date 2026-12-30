@@ -1,0 +1,12 @@
+node_modules/
+data/
+.DS_Store
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.vault
+*.vault.key
+*.cortex.bak.*
+*.cortex.tmp.*
+.env
+*.dpapi

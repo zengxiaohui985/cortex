@@ -1,0 +1,26 @@
+{
+  "compilerOptions": {
+    "target": "ES2023",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "strict": true,
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "erasableSyntaxOnly": true,
+    "verbatimModuleSyntax": true,
+    "skipLibCheck": true,
+    "forceConsistentCasingInFileNames": true,
+    "types": ["node"],
+    "paths": {
+      "@cortex/contracts": ["./packages/contracts/src/index.ts"],
+      "@cortex/platform": ["./packages/platform/src/index.ts"],
+      "@cortex/storage": ["./packages/storage/src/index.ts"],
+      "@cortex/privacy": ["./packages/privacy/src/index.ts"],
+      "@cortex/protocol": ["./packages/protocol/src/index.ts"],
+      "@cortex/session": ["./packages/session/src/index.ts"],
+      "@cortex/control-plane": ["./packages/control-plane/src/index.ts"],
+      "@cortex/backends": ["./packages/backends/src/index.ts"],
+      "@cortex/orchestrator": ["./packages/orchestrator/src/index.ts"]
+    }
+  }
+}

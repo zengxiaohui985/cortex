@@ -190,6 +190,13 @@ export class PhanthyBackend implements Backend, BackendAdmin {
       this.discovery.resolveControlUrl({ force: true }),
     ]);
     if (!gw) {
+      if (ctrl) {
+        return {
+          ok: false,
+          latencyMs: Date.now() - start,
+          message: "PhanthyWork 桌面端已启动，但本地模型网关尚未激活（请在 PhanthyWork 桌面端打开或新建一个会话后再探测）",
+        };
+      }
       return {
         ok: false,
         latencyMs: Date.now() - start,
@@ -335,9 +342,12 @@ export class PhanthyBackend implements Backend, BackendAdmin {
   async *execute(resolved: ResolvedBackendRequest): AsyncIterable<CanonicalEvent> {
     let gwUrl = await this.discovery.resolve();
     if (!gwUrl) {
+      const ctrl = await this.discovery.resolveControlUrl();
       throw new CortexError(
         "channel_unavailable",
-        "PhanthyWork 桌面端未启动，无法连接到本机 sidecar 网关",
+        ctrl
+          ? "PhanthyWork 桌面端已运行，但本地模型代理网关尚未激活（请先在 PhanthyWork 桌面端打开或新建一个会话后再试）"
+          : "PhanthyWork 桌面端未启动，无法连接到本机 sidecar 网关",
         { httpStatus: 503, retryable: true },
       );
     }

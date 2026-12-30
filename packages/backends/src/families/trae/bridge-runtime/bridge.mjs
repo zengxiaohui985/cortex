@@ -85,9 +85,8 @@ async function startElectron() {
   electronChild = spawn(ELECTRON_BIN, args, {
     env,
     cwd: homeDir,
-    detached: true,
     stdio: ["ignore", electronOut, electronErr],
-    windowsHide: false,
+    ...pf.process.guiSpawnOptions,
   });
   electronExited = new Promise((resolve) => electronChild.once("exit", (code, signal) => resolve({ code, signal })));
   electronChild.once("exit", (code, signal) => {

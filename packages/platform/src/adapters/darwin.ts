@@ -320,6 +320,7 @@ export const darwinPlatformAdapter: PlatformAdapter = {
   },
 
   process: {
+    guiSpawnOptions: { detached: true, windowsHide: false },
     async listLoopbackListeningPorts(): Promise<number[]> {
       const tryLsof = (cmd: string) =>
         new Promise<string>((resolve) => {

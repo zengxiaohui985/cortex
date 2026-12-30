@@ -85,6 +85,9 @@ describe("platform adapters registry and dual-platform isolation", () => {
   });
 
   it("builds isolated HOME environments for both platforms", () => {
+    assert.equal(darwinPlatformAdapter.process.guiSpawnOptions.detached, true);
+    assert.equal(win32PlatformAdapter.process.guiSpawnOptions.detached, false);
+
     const dEnv = darwinPlatformAdapter.process.buildIsolatedHomeEnv(
       { FOO: "bar", HOME: "/Users/real" },
       "/tmp/isolated",

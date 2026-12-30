@@ -110,23 +110,56 @@ async function listWinListeningPortsByProcessNames(
   pathMatch?: RegExp,
 ): Promise<ListeningProcessPort[]> {
   if (processNames.length === 0) return [];
+  // 1. Enumerate LISTENING sockets first (~30ms) so PowerShell only inspects active listener PIDs.
+  let netOut = "";
+  try {
+    const r = await execFileAsync("netstat.exe", ["-ano", "-p", "tcp"], {
+      timeout: 4_000,
+      windowsHide: true,
+    });
+    netOut = r.stdout;
+  } catch {
+    return [];
+  }
+  const rawEntries: Array<{ pid: number; address: string; port: number }> = [];
+  for (const line of netOut.split(/\r?\n/)) {
+    if (!/LISTENING/i.test(line)) continue;
+    const parts = line.trim().split(/\s+/);
+    if (parts.length < 5) continue;
+    const pid = Number(parts[parts.length - 1]);
+    if (!Number.isInteger(pid) || pid <= 0) continue;
+    const local = parts[1];
+    const colon = local.lastIndexOf(":");
+    if (colon <= 0) continue;
+    const address = local.slice(0, colon);
+    const port = Number(local.slice(colon + 1));
+    if (Number.isInteger(port) && port > 0 && port <= 65535) {
+      rawEntries.push({ pid, address, port });
+    }
+  }
+  if (rawEntries.length === 0) return [];
+  const listeningPids = [...new Set(rawEntries.map((e) => e.pid))];
   const namesExpr = processNames
     .map((n) => `'${n.replaceAll("'", "''")}'`)
     .join(", ");
+  const filterExpr = listeningPids.map((id) => `ProcessId=${id}`).join(" OR ");
   const psScript = `
     $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-    Get-Process -Name ${namesExpr} -ErrorAction SilentlyContinue | ForEach-Object {
+    $names = @(${namesExpr})
+    $cims = @(Get-CimInstance Win32_Process -Filter "${filterExpr}" -ErrorAction SilentlyContinue)
+    foreach ($cim in $cims) {
       try {
-        $cim = Get-CimInstance Win32_Process -Filter "ProcessId=$($_.Id)" -ErrorAction Stop
+        $base = [System.IO.Path]::GetFileNameWithoutExtension([string]$cim.Name)
+        if ($names -notcontains $base) { continue }
         $owner = Invoke-CimMethod -InputObject $cim -MethodName GetOwnerSid -ErrorAction Stop
-        if ($owner.Sid -eq $me) { "$($_.Id)|$($_.Path)" }
+        if ($owner.Sid -eq $me -and $cim.ExecutablePath) { "$($cim.ProcessId)|$($cim.ExecutablePath)" }
       } catch {}
     }
   `;
   let procOut = "";
   try {
     const r = await execFileAsync("powershell.exe", ["-NoProfile", "-Command", psScript], {
-      timeout: 5_000,
+      timeout: 8_000,
       windowsHide: true,
     });
     procOut = r.stdout;
@@ -144,31 +177,11 @@ async function listWinListeningPortsByProcessNames(
     }
   }
   if (pathByPid.size === 0) return [];
-  let netOut = "";
-  try {
-    const r = await execFileAsync("netstat.exe", ["-ano", "-p", "tcp"], {
-      timeout: 4_000,
-      windowsHide: true,
-    });
-    netOut = r.stdout;
-  } catch {
-    return [];
-  }
   const out: ListeningProcessPort[] = [];
-  for (const line of netOut.split(/\r?\n/)) {
-    if (!/LISTENING/i.test(line)) continue;
-    const parts = line.trim().split(/\s+/);
-    if (parts.length < 5) continue;
-    const pid = Number(parts[parts.length - 1]);
-    const comm = pathByPid.get(pid);
-    if (!comm) continue;
-    const local = parts[1];
-    const colon = local.lastIndexOf(":");
-    if (colon <= 0) continue;
-    const address = local.slice(0, colon);
-    const port = Number(local.slice(colon + 1));
-    if (Number.isInteger(port) && port > 0 && port <= 65535) {
-      out.push({ pid, comm, address, port });
+  for (const e of rawEntries) {
+    const comm = pathByPid.get(e.pid);
+    if (comm) {
+      out.push({ pid: e.pid, comm, address: e.address, port: e.port });
     }
   }
   return out;
@@ -395,6 +408,7 @@ export const win32PlatformAdapter: PlatformAdapter = {
   },
 
   process: {
+    guiSpawnOptions: { detached: false, windowsHide: false },
     async listLoopbackListeningPorts(): Promise<number[]> {
       let netOut = "";
       try {

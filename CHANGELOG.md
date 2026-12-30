@@ -1,5 +1,17 @@
 # Changelog
 
+## 2026-12-30 — Windows 实机二次联调修复（LobsterAI 端口扫描超时、TRAE cmd 黑框与 PhanthyWork 模型网关提示）
+
+1. **优化 Windows 监听端口扫描顺序**（`packages/platform/src/adapters/win32.ts`）：
+   - 改为先跑 `netstat.exe -ano -p tcp`（~30ms）枚举实际处于 `LISTENING` 状态的 PID，再仅对这些活跃监听 PID 执行单次批量 `Get-CimInstance Win32_Process -Filter ...` + `Invoke-CimMethod GetOwnerSid`（超时 8s），解决 LobsterAI 多进程（10 个 Electron 进程）导致的 5s 扫描超时与误报“桌面端未运行”。
+2. **消除 TRAE 在 Windows 打开时的 cmd 黑框**（`packages/platform/src/adapters/types.ts`、`darwin.ts`、`win32.ts`、`bridge.mjs`）：
+   - 在 `PlatformProcessAdapter` 新增 `guiSpawnOptions`：`darwin` 保持 `{ detached: true, windowsHide: false }`，`win32` 使用 `{ detached: false, windowsHide: false }`，避免 Windows 下 `detached: true` 触发 `CREATE_NEW_CONSOLE` 弹出黑框控制台。
+3. **修复 PhanthyWork 诊断事件嵌套解析与状态提示**（`packages/backends/src/families/phanthy/discovery.ts`、`index.ts`）：
+   - `readDesktopControlPorts()` 兼容新版嵌套 `{ event: { type: "server_ready", sidecarPid, port } }` 与旧版顶层格式。
+   - 在 `probe()` 与 `execute()` 中区分「桌面端未启动」与「桌面端已运行但本地模型代理网关尚未激活（需在 PhanthyWork 桌面端打开/新建一个会话）」。
+
+---
+
 ## 2026-12-30 — Windows 实机联调修复（PhanthyWork 桌面端识别与 TRAE 隔离 Bridge）
 
 1. **修复 Windows 进程端口扫描返回空列表**（`packages/platform/src/adapters/win32.ts`）：

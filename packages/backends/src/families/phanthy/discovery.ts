@@ -115,7 +115,13 @@ async function readDesktopControlPorts(configDir: string): Promise<Map<number, n
       for (const line of lines) {
         if (!line.trim()) continue;
         try {
-          const ev = JSON.parse(line) as { type?: string; sidecarPid?: number; port?: number };
+          const parsed = JSON.parse(line) as {
+            type?: string;
+            sidecarPid?: number;
+            port?: number;
+            event?: { type?: string; sidecarPid?: number; port?: number };
+          };
+          const ev = parsed.event && typeof parsed.event === "object" ? parsed.event : parsed;
           if (
             ev.type === "server_ready" &&
             typeof ev.sidecarPid === "number" &&

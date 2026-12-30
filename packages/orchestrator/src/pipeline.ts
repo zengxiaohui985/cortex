@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import {
   CortexError,
   type CanonicalEvent,
@@ -54,13 +54,21 @@ export class RoutingPipeline {
     this.onError = deps.onError;
   }
 
+  getCooldown(channelId: string) {
+    return this.cooldowns.getActive(channelId);
+  }
+
+  clearCooldown(channelId: string): void {
+    this.cooldowns.clear(channelId);
+  }
+
   async run(
     rawReq: CanonicalRequest,
     signal: AbortSignal,
     opts?: { apiKeyId?: string | null },
   ): Promise<{ meta: PipelineExecutionMeta; stream: AsyncIterable<CanonicalEvent> }> {
     const startTs = Date.now();
-    const requestId = `req_${randomUUID().slice(0, 8)}`;
+    const requestId = `req_${randomBytes(8).toString("hex")}`;
 
     const route = this.config.getRoute(rawReq.model);
     if (!route || !route.enabled) {
@@ -68,11 +76,20 @@ export class RoutingPipeline {
     }
     const activeRoute = route;
 
+    // Ensure systemText is folded into messages (single source of truth) BEFORE privacy & cleaning
+    const hasSystemInMessages = rawReq.messages.some(
+      (m) => m.role === "system" || m.role === "developer",
+    );
+    const sourceMessages =
+      rawReq.systemText?.trim() && !hasSystemInMessages
+        ? [{ role: "system" as const, content: rawReq.systemText }, ...rawReq.messages]
+        : rawReq.messages;
+
     // Apply reversible privacy encryption outbound
     const privacy = new PrivacySession(this.config.getPrivacySettings());
-    const encryptedMessages = privacy.encryptMessages(rawReq.messages);
+    const encryptedMessages = privacy.encryptMessages(sourceMessages);
     const estTokens = estimateInputTokens(
-      { ...rawReq, messages: encryptedMessages },
+      { ...rawReq, messages: encryptedMessages, systemText: undefined },
       this.emaCalibration,
     );
     const hasTools = Boolean(rawReq.tools && rawReq.tools.length > 0);
@@ -87,8 +104,8 @@ export class RoutingPipeline {
       const target = route.targets[i];
       const backend = this.registry.get(target.channelId);
       const chSetting = this.config.getChannelSetting(target.channelId);
-      if (!backend || (chSetting && !chSetting.enabled)) {
-        rejections.push({ channelId: target.channelId, model: target.model, reason: "渠道未启用或不可用" });
+      if (!backend || !chSetting || !chSetting.enabled) {
+        rejections.push({ channelId: target.channelId, model: target.model, reason: "渠道未添加、未启用或不可用" });
         continue;
       }
       const cd = this.cooldowns.getActive(target.channelId);
@@ -101,7 +118,9 @@ export class RoutingPipeline {
         });
         continue;
       }
-      const modelDesc = await this.catalog.getModel(target.channelId, target.model);
+      const modelDesc = this.catalog.peekModel
+        ? this.catalog.peekModel(target.channelId, target.model)
+        : await this.catalog.getModel(target.channelId, target.model);
       if (!modelDesc) {
         rejections.push({ channelId: target.channelId, model: target.model, reason: "模型不在目录或未添加" });
         continue;
@@ -186,7 +205,7 @@ export class RoutingPipeline {
     for (const cand of ranked) {
       if (minFailedWindow > 0) {
         const w = cand.negotiation.windowTokens;
-        if (w !== null && w <= minFailedWindow) continue;
+        if (w === null || w <= minFailedWindow) continue;
       }
       const attemptStart = Date.now();
       const backend = this.registry.get(cand.channelId)!;
@@ -205,7 +224,7 @@ export class RoutingPipeline {
         return m;
       });
 
-      const resolvedReq: CanonicalRequest = { ...rawReq, messages: cleanedMessages };
+      const resolvedReq: CanonicalRequest = { ...rawReq, messages: cleanedMessages, systemText: undefined };
       const iter = backend
         .execute({
           request: resolvedReq,
@@ -216,10 +235,31 @@ export class RoutingPipeline {
         })
         [Symbol.asyncIterator]();
 
-      // Delayed commit: wait for FIRST event before returning stream so pre-token errors can failover cleanly
-      let firstStep: IteratorResult<CanonicalEvent>;
+      // Delayed commit: buffer non-committing leading events (usage/host_summary)
+      // until the first business/terminal event arrives so pre-token errors can failover cleanly.
+      const preCommitBuffer: CanonicalEvent[] = [];
+      let committedEvent: CanonicalEvent | null = null;
+      let upstreamClosedBeforeCommit = false;
       try {
-        firstStep = await iter.next();
+        while (true) {
+          const step = await iter.next();
+          if (step.done) {
+            upstreamClosedBeforeCommit = true;
+            break;
+          }
+          const ev = step.value;
+          if (ev.type === "usage" || ev.type === "host_summary") {
+            preCommitBuffer.push(ev);
+            continue;
+          }
+          committedEvent = ev;
+          break;
+        }
+        if (upstreamClosedBeforeCommit && !signal.aborted) {
+          throw new CortexError("upstream_error", "上游响应提前结束（未收到完成事件）", {
+            retryable: false,
+          });
+        }
       } catch (err) {
         const cxErr =
           err instanceof CortexError
@@ -274,9 +314,11 @@ export class RoutingPipeline {
       let capturedUsage: UsageInfo | null = null;
       let hostSummary: Record<string, unknown> | null = null;
       let streamErr: CortexError | null = null;
+      let sawDone = false;
 
       async function* wrappedStream(): AsyncIterable<CanonicalEvent> {
         const handleEvent = (ev: CanonicalEvent): CanonicalEvent => {
+          if (ev.type === "done") sawDone = true;
           if (ev.type === "text_delta") {
             return { type: "text_delta", text: textRestorer.push(ev.text) };
           }
@@ -309,13 +351,21 @@ export class RoutingPipeline {
         };
 
         try {
-          if (!firstStep.done && firstStep.value) {
-            yield handleEvent(firstStep.value);
+          for (const ev of preCommitBuffer) {
+            yield handleEvent(ev);
+          }
+          if (committedEvent) {
+            yield handleEvent(committedEvent);
           }
           while (true) {
             const step = await iter.next();
             if (step.done) break;
             yield handleEvent(step.value);
+          }
+          if (!sawDone && !signal.aborted) {
+            throw new CortexError("upstream_error", "上游响应提前结束（未收到完成事件）", {
+              retryable: false,
+            });
           }
           const rTail = reasoningRestorer.flush();
           if (rTail) yield { type: "reasoning_delta", text: rTail };
@@ -339,37 +389,52 @@ export class RoutingPipeline {
           });
           throw streamErr;
         } finally {
-          self.requests.insert({
-            requestId,
-            apiKeyId: opts?.apiKeyId ?? null,
-            clientKeyId: rawReq.clientKeyId ?? null,
-            alias: activeRoute.name,
-            profilePreset: activeRoute.toolPolicy,
-            backendId: cand.channelId,
-            modelRequested: rawReq.model,
-            modelActual: cand.negotiation.actualModel,
-            statusCode: streamErr ? streamErr.httpStatus : 200,
-            errorCode: streamErr ? streamErr.code : null,
-            ttftMs,
-            durationMs: Date.now() - startTs,
-            usage: capturedUsage,
-            decision: {
-              strategy: activeRoute.strategy,
-              effortReq: clientEffort ?? activeRoute.targets[cand.index]?.effort,
-              effortSource: clientEffort ? "client" : "route",
-              effortResolved: cand.negotiation.resolvedEffortWord ?? "—",
-              tier: cand.negotiation.tier,
-              estTokens,
-              windowTokens: cand.negotiation.windowTokens,
-              warnings,
-              rejections,
-              ...(attempts.length ? { attempts } : {}),
-              ...(streamErr ? { errorMessage: scrubSensitiveText(streamErr.message) } : {}),
-            },
-            privacyHits: privacy.getHitSummary(),
-            toolSummary: hostSummary,
-            cancelReason: signal.aborted ? "client_aborted" : streamErr?.code === "cancelled" ? "cancelled" : null,
-          });
+          const cancelReason = signal.aborted
+            ? "client_aborted"
+            : streamErr
+              ? `midstream_error:${streamErr.code}`
+              : null;
+          try {
+            self.requests.insert({
+              requestId,
+              apiKeyId: opts?.apiKeyId ?? null,
+              clientKeyId: rawReq.clientKeyId ?? null,
+              alias: activeRoute.name,
+              profilePreset: activeRoute.toolPolicy,
+              backendId: cand.channelId,
+              modelRequested: rawReq.model,
+              modelActual: cand.negotiation.actualModel,
+              statusCode: 200,
+              errorCode: streamErr ? streamErr.code : null,
+              ttftMs,
+              durationMs: Date.now() - startTs,
+              usage: capturedUsage,
+              decision: {
+                strategy: activeRoute.strategy,
+                effortReq: clientEffort ?? activeRoute.targets[cand.index]?.effort,
+                effortSource: clientEffort ? "client" : "route",
+                effortResolved: cand.negotiation.resolvedEffortWord ?? "—",
+                tier: cand.negotiation.tier,
+                estTokens,
+                windowTokens: cand.negotiation.windowTokens,
+                warnings,
+                rejections,
+                ...(attempts.length ? { attempts } : {}),
+                ...(streamErr ? { errorMessage: scrubSensitiveText(streamErr.message) } : {}),
+              },
+              privacyHits: privacy.getHitSummary(),
+              toolSummary: hostSummary,
+              cancelReason,
+            });
+          } catch (logErr) {
+            self.onError?.({
+              source: "pipeline",
+              requestId,
+              route: activeRoute.name,
+              errorCode: "request_log_insert_failed",
+              message: logErr instanceof Error ? logErr.message : String(logErr),
+            });
+          }
         }
       }
 

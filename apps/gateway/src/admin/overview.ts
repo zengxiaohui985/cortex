@@ -1,4 +1,4 @@
-import { probeCache, sendJson, withSoftBudget, type AdminRouteHandler } from "./context.ts";
+import { sendJson, withSoftBudget, type AdminRouteHandler } from "./context.ts";
 
 export const handleOverviewRoutes: AdminRouteHandler = async ({ res, deps, method, sub, searchParams }) => {
   if (method !== "GET" || sub !== "/overview") return false;
@@ -33,9 +33,9 @@ export const handleOverviewRoutes: AdminRouteHandler = async ({ res, deps, metho
       if (authRes.pending || quotaRes.pending) pendingRefresh = true;
       const auth = authRes.value;
       const quota = quotaRes.value;
-      const cd = deps.pipeline.cooldowns.getActive(row.channelId);
+      const cd = deps.pipeline.getCooldown(row.channelId);
       const metrics = chMetrics.get(row.channelId);
-      const cachedProbe = probeCache.get(row.channelId);
+      const cachedProbe = deps.probeCache.get(row.channelId);
       return {
         id: row.channelId,
         catalogId: b?.descriptor.catalogId ?? "openai-custom",

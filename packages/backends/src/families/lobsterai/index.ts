@@ -16,7 +16,7 @@ import {
   type ResolvedBackendRequest,
 } from "@cortex/contracts";
 import { wrapAgentContract } from "@cortex/protocol";
-import { SwrCache } from "@cortex/storage";
+import { SwrCache } from "@cortex/contracts";
 import { appendDebugTrace, createFrameCollector } from "../../shared/debug-trace.ts";
 import { streamOpenAIChatResponse, throwUpstreamHttpError } from "../../shared/sse-chat.ts";
 import {

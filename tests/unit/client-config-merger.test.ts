@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
@@ -74,13 +74,17 @@ describe("non-destructive client config merger (TC-47 ~ TC-50)", () => {
     }
   });
 
-  it("TC-49: keeps latest 5 backups and restores cleanly", async () => {
+  it("TC-49: keeps latest 5 backups with 0600 mode (including first backup) and restores byte-for-byte", async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), "cortex-bak-"));
     try {
       const cfgPath = path.join(dir, "opencode.json");
       await writeFile(cfgPath, JSON.stringify({ step: 0 }), "utf8");
+      await chmod(cfgPath, 0o644);
+      let beforeLast = "";
+      let firstBackupMode = "";
       for (let i = 1; i <= 6; i += 1) {
-        await writeClientConfig({
+        if (i === 6) beforeLast = await readFile(cfgPath, "utf8");
+        const res = await writeClientConfig({
           clientId: "opencode",
           configPathOverride: cfgPath,
           baseUrl: "http://127.0.0.1:3425/v1",
@@ -89,11 +93,47 @@ describe("non-destructive client config merger (TC-47 ~ TC-50)", () => {
           primaryRoute: `r${i}`,
           setAsDefault: false,
         });
+        if (i === 1 && res.backupPath && process.platform !== "win32") {
+          firstBackupMode = ((await stat(res.backupPath)).mode & 0o777).toString(8);
+        }
+      }
+      if (process.platform !== "win32") {
+        assert.equal(firstBackupMode, "600");
       }
       const baks = await listClientBackups(cfgPath);
-      assert.ok(baks.length <= 5, `Expected <= 5 backups, got ${baks.length}`);
+      assert.equal(baks.length, 5, `Expected exactly 5 backups, got ${baks.length}`);
+      if (process.platform !== "win32") {
+        for (const bak of baks) {
+          assert.equal(((await stat(bak)).mode & 0o777).toString(8), "600");
+        }
+      }
       await restoreClientBackup("opencode", cfgPath);
-      assert.ok((await readFile(cfgPath, "utf8")).length > 0);
+      assert.equal(await readFile(cfgPath, "utf8"), beforeLast);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("TC-48 (TOML): rejects malformed config.toml without backup or overwrite", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "cortex-toml-bad-"));
+    try {
+      const codexPath = path.join(dir, "config.toml");
+      const broken = `model = "unclosed string\nfoo = = 123\n`;
+      await writeFile(codexPath, broken, "utf8");
+      await assert.rejects(
+        writeClientConfig({
+          clientId: "codex",
+          configPathOverride: codexPath,
+          baseUrl: "http://127.0.0.1:3425/v1",
+          apiKey: "ctx_codex",
+          routes: [{ name: "coding", label: "coding" }],
+          primaryRoute: "coding",
+          setAsDefault: false,
+        }),
+        /config_parse_failed|TOML/,
+      );
+      assert.equal(await readFile(codexPath, "utf8"), broken);
+      assert.equal((await listClientBackups(codexPath)).length, 0);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -127,7 +167,7 @@ describe("non-destructive client config merger (TC-47 ~ TC-50)", () => {
       const codexPath = path.join(dir, "config.toml");
       await writeFile(
         codexPath,
-        `# keep comment\n[model_providers.other]\nbase_url = "https://x"\n\n[mcp_servers.fs]\ncommand = "fs"\n`,
+        `# keep comment\n[model_providers.other]\nbase_url = "https://x"\n\n[model_providers.cortex]\nname = "Old"\n\n[model_providers.cortex.http_headers]\nX-Old = "1"\n\n[mcp_servers.fs]\ncommand = "fs"\n`,
         "utf8",
       );
       await writeClientConfig({
@@ -144,21 +184,26 @@ describe("non-destructive client config merger (TC-47 ~ TC-50)", () => {
       assert.ok(cx.includes("[model_providers.other]"));
       assert.ok(cx.includes("[mcp_servers.fs]"));
       assert.ok(cx.includes("[model_providers.cortex]"));
+      assert.ok(!cx.includes("[model_providers.cortex.http_headers]"));
       assert.ok(cx.includes("ctx_codex_real"));
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
   });
 
-  it("writes provider.cortex-next into opencode.jsonc alongside existing provider.cortex with full OpenCode schema", async () => {
-    const dir = await mkdtemp(path.join(os.tmpdir(), "cortex-oc-next-"));
+  it("merges provider.cortex into opencode.jsonc while preserving historical custom models and removing unchecked synced routes", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "cortex-oc-merge-"));
     try {
       const cfgPath = path.join(dir, "opencode.jsonc");
       const original = `{
-        "model": "cortex/Qwen4-Max",
+        "model": "other/model",
         "provider": {
           "cortex": {
-            "options": { "baseURL": "http://127.0.0.1:18870/v1", "apiKey": "old_key" }
+            "options": { "baseURL": "http://127.0.0.1:18870/v1", "apiKey": "old_key" },
+            "models": {
+              "historical-custom": { "name": "My Custom" },
+              "old-synced": { "name": "Old Synced" }
+            }
           }
         }
       }`;
@@ -167,31 +212,33 @@ describe("non-destructive client config merger (TC-47 ~ TC-50)", () => {
       await writeClientConfig({
         clientId: "opencode",
         configPathOverride: cfgPath,
-        providerKey: "cortex-next",
-        providerName: "Cortex Next",
+        providerKey: "cortex",
+        providerName: "Cortex",
         baseUrl: "http://127.0.0.1:3425/v1",
-        apiKey: "ctx_next_key",
+        apiKey: "ctx_key",
         routes: [
           {
             name: "deepseek-v4.1-flash-1214",
-            label: "deepseek-v4.1-flash-1214 (智能兼容)",
+            label: "deepseek-v4.1-flash-1214",
             contextWindow: 1048576,
             maxOutputTokens: 32768,
             reasoning: true,
           },
         ],
+        previousSyncedRoutes: ["old-synced"],
         primaryRoute: "deepseek-v4.1-flash-1214",
         setAsDefault: false,
       });
 
       const after = JSON.parse(await readFile(cfgPath, "utf8"));
-      assert.equal(after.model, "cortex/Qwen4-Max");
-      assert.equal(after.provider.cortex.options.baseURL, "http://127.0.0.1:18870/v1");
-      assert.equal(after.provider["cortex-next"].npm, "@ai-sdk/openai-compatible");
-      assert.equal(after.provider["cortex-next"].name, "Cortex Next");
-      assert.equal(after.provider["cortex-next"].options.baseURL, "http://127.0.0.1:3425/v1");
-      assert.equal(after.provider["cortex-next"].options.includeUsage, true);
-      const m = after.provider["cortex-next"].models["deepseek-v4.1-flash-1214"];
+      assert.equal(after.model, "other/model");
+      assert.equal(after.provider.cortex.npm, "@ai-sdk/openai-compatible");
+      assert.equal(after.provider.cortex.name, "Cortex");
+      assert.equal(after.provider.cortex.options.baseURL, "http://127.0.0.1:3425/v1");
+      assert.equal(after.provider.cortex.options.includeUsage, true);
+      assert.ok(after.provider.cortex.models["historical-custom"]);
+      assert.equal(after.provider.cortex.models["old-synced"], undefined);
+      const m = after.provider.cortex.models["deepseek-v4.1-flash-1214"];
       assert.equal(m.tool_call, true);
       assert.equal(m.attachment, true);
       assert.deepEqual(m.modalities, { input: ["text", "image"], output: ["text"] });

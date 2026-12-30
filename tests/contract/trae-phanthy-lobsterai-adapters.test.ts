@@ -797,7 +797,7 @@ describe("real TRAE, PhanthyWork, LobsterAI adapters & zero fake metrics", () =>
     fs.rmSync(tmp, { recursive: true, force: true });
   });
 
-  it("fresh /admin/api/channels reports null latency/successRate and honest unadapted stubs", async () => {
+  it("fresh /admin/api/channels hides unimplemented qoder stub and reports null latency/successRate", async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cortex-honest-"));
     const gw = await startCortexGateway({ port: 0, dataDir: tmp, useMemorySecrets: true });
     try {
@@ -805,23 +805,35 @@ describe("real TRAE, PhanthyWork, LobsterAI adapters & zero fake metrics", () =>
         "content-type": "application/json",
         "x-cortex-admin-session": gw.adminSession,
       };
-      await fetch(`${gw.url}/admin/api/channels`, {
+      const addQoder = await fetch(`${gw.url}/admin/api/channels`, {
         method: "POST",
         headers,
         body: JSON.stringify({ catalogId: "qoder" }),
       });
+      assert.equal(addQoder.status, 404);
+
+      const addOpenAI = await fetch(`${gw.url}/admin/api/channels`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          catalogId: "openai-custom",
+          name: "fresh-honest",
+          baseUrl: "http://127.0.0.1:9/v1",
+        }),
+      });
+      assert.equal(addOpenAI.status, 201);
+
       const res = await fetch(`${gw.url}/admin/api/channels`, { headers });
       assert.equal(res.status, 200);
       const json = (await res.json()) as {
-        items: Array<{ id: string; latency: number | null; successRate: number | null; authenticated: boolean; quota: { type: string; label?: string } }>;
+        items: Array<{ id: string; latency: number | null; successRate: number | null; authenticated: boolean }>;
+        catalog: Array<{ id: string }>;
       };
-      const stub = json.items.find((x) => x.id === "qoder");
-      assert.ok(stub);
-      assert.equal(stub.latency, null);
-      assert.equal(stub.successRate, null);
-      assert.equal(stub.authenticated, false);
-      assert.equal(stub.quota.type, "usage_only");
-      assert.equal(stub.quota.label, "待接入");
+      assert.ok(!json.catalog.some((c) => c.id === "qoder"));
+      const item = json.items.find((x) => x.id === "openai:fresh-honest");
+      assert.ok(item);
+      assert.equal(item.latency, null);
+      assert.equal(item.successRate, null);
     } finally {
       await gw.close();
       fs.rmSync(tmp, { recursive: true, force: true });

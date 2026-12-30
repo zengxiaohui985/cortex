@@ -45,6 +45,8 @@ export interface AdminApiDeps {
   quota: QuotaService;
   pipeline: RoutingPipeline;
   secrets: SecretStore;
+  probeCache: Map<string, { ok: boolean; latencyMs: number; checkedAt: number }>;
+  adminRootAbs?: string;
 }
 
 export interface AdminRouteContext {
@@ -57,8 +59,6 @@ export interface AdminRouteContext {
 }
 
 export type AdminRouteHandler = (ctx: AdminRouteContext) => Promise<boolean>;
-
-export const probeCache = new Map<string, { ok: boolean; latencyMs: number; checkedAt: number }>();
 
 export function sendJson(res: ServerResponse, status: number, data: unknown): void {
   res.writeHead(status, {
@@ -75,11 +75,16 @@ export async function readJsonBody(req: IncomingMessage): Promise<Record<string,
   }
   const raw = Buffer.concat(chunks).toString("utf8").trim();
   if (!raw) return {};
+  let parsed: unknown;
   try {
-    return JSON.parse(raw) as Record<string, unknown>;
+    parsed = JSON.parse(raw);
   } catch {
     throw new CortexError("invalid_request", "请求体 JSON 格式错误");
   }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new CortexError("invalid_request", "请求体必须为 JSON 对象");
+  }
+  return parsed as Record<string, unknown>;
 }
 
 export async function withSoftBudget<T>(

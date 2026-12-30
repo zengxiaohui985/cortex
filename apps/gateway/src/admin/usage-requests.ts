@@ -1,6 +1,14 @@
 import { CortexError } from "@cortex/contracts";
 import { buildChannelNameMap, sendJson, type AdminRouteHandler } from "./context.ts";
 
+function csvCell(val: unknown): string {
+  const s = val == null ? "" : String(val);
+  if (/[",\r\n]/.test(s)) {
+    return `"${s.replaceAll('"', '""')}"`;
+  }
+  return s;
+}
+
 function formatRequestEntry<
   T extends { channel: string | null; decision: Record<string, unknown> },
 >(entry: T, channelNames: Map<string, string>) {
@@ -56,8 +64,10 @@ export const handleUsageAndRequestRoutes: AdminRouteHandler = async ({
     const report = deps.requests.getUsageReport(range, "model", channelNames);
     const csv = [
       "name,requests,input_tokens,output_tokens,cached_tokens,cache_pct,estimated_cost_cny",
-      ...report.items.map(
-        (i) => `${i.name},${i.reqs},${i.inp},${i.out},${i.cached},${i.cachePct}%,${i.costCny ?? ""}`,
+      ...report.items.map((i) =>
+        [i.name, i.reqs, i.inp, i.out, i.cached, `${i.cachePct}%`, i.costCny ?? ""]
+          .map(csvCell)
+          .join(","),
       ),
     ].join("\n");
     res.writeHead(200, {
@@ -69,11 +79,34 @@ export const handleUsageAndRequestRoutes: AdminRouteHandler = async ({
   }
 
   if (method === "GET" && sub === "/requests") {
-    const limit = Number(searchParams.get("limit") || 50);
+    const rawLimit = searchParams.get("limit");
+    let limit = 50;
+    if (rawLimit !== null && rawLimit !== "") {
+      const parsed = Number(rawLimit);
+      if (!Number.isInteger(parsed) || parsed < 1 || parsed > 200) {
+        throw new CortexError("invalid_request", "limit 必须为 1~200 的整数", {
+          details: { param: "limit" },
+        });
+      }
+      limit = parsed;
+    }
+
+    const rawCursorTs = searchParams.get("cursorTs");
+    let cursorTs: number | undefined;
+    if (rawCursorTs !== null && rawCursorTs !== "") {
+      const parsed = Number(rawCursorTs);
+      if (!Number.isInteger(parsed) || parsed <= 0) {
+        throw new CortexError("invalid_request", "cursorTs 必须为正整数", {
+          details: { param: "cursorTs" },
+        });
+      }
+      cursorTs = parsed;
+    }
+    const cursorId = searchParams.get("cursorId") || undefined;
     const search = searchParams.get("search") || undefined;
     const mode = searchParams.get("mode") || undefined;
     const channelNames = buildChannelNameMap(deps);
-    const page = deps.requests.list({ search, mode, limit });
+    const page = deps.requests.list({ search, mode, limit, cursorTs, cursorId });
     sendJson(res, 200, {
       ...page,
       items: page.items.map((entry) => formatRequestEntry(entry, channelNames)),

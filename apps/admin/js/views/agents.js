@@ -67,7 +67,7 @@ export async function mount(root, ctx) {
           <button class="btn btn-primary" id="btn-write">写入本机</button>
         </div>
       </div>
-      <div class="notice-strip"><span>${agent.id === "opencode" ? "增量合并写入 · 仅更新 provider.cortex-next 节点（与已有 provider.cortex 共存），自动备份并保留已有其他 Provider / MCP / 插件配置；写入时注入真实密钥。" : "增量合并写入 · 仅更新 cortex 节点，自动备份并保留已有其他 Provider / MCP / 插件配置；写入时注入真实密钥。"}</span></div>
+      <div class="notice-strip"><span>增量合并写入 · 仅更新 cortex 节点，自动备份并保留已有其他 Provider / MCP / 插件配置；写入时注入真实密钥。</span></div>
       ${controls}
       <div id="ag-preview-box"></div>`;
   };
@@ -87,7 +87,10 @@ export async function mount(root, ctx) {
   root.querySelectorAll("[data-ag]").forEach((el) => el.addEventListener("click", () => { selectedId = el.dataset.ag; mount(root, ctx); }));
   root.querySelectorAll("[data-copy]").forEach((el) => el.addEventListener("click", () => ctx.copy(el.dataset.copy)));
   root.querySelector("#btn-copy-real")?.addEventListener("click", async () => {
-    const r = await apiPost(`/keys/${agent.keyId}/reveal`);
+    const r = agent.keyId
+      ? await apiPost(`/keys/${agent.keyId}/reveal`)
+      : await apiPost(`/clients/${agent.id}/ensure-key`);
+    if (r.keyId) agent.keyId = r.keyId;
     ctx.copy(r.key);
   });
   root.querySelectorAll("[data-sync]").forEach((el) => el.addEventListener("click", () => {

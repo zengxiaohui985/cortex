@@ -25,9 +25,30 @@ export async function mount(root, ctx) {
     const renderTargets = () => {
       const wrap = document.getElementById("dr-targets");
       if (!wrap) return;
+      const modeVal = document.getElementById("dr-mode")?.value || draft.toolPolicy;
       wrap.innerHTML = draft.targets.map((t, idx) => {
         const ms = modelsFor(t.channelId);
         if (ms.length && !ms.some((x) => x.id === t.model)) t.model = ms[0].id;
+        const ch = channels.find((c) => c.id === t.channelId);
+        const mod = ms.find((x) => x.id === t.model);
+        const warnParts = [];
+        if (modeVal === "host" && ch && !ch.hostExec) {
+          warnParts.push(`「${ch.name}」不支持托管执行 (hostExec)`);
+        }
+        if (modeVal === "raw" && mod) {
+          if (mod.effortMode === "fixed") {
+            warnParts.push("纯透传拒绝固定思考 (fixed) 模型");
+          } else if (mod.effortMode === "mapped" || mod.effortMode === "modelSuffix") {
+            const cell = mod.cells?.[t.effort];
+            if (!cell || cell.value === null) warnParts.push(`当前思考档位「${t.effort}」未配置映射`);
+            else if (!cell.exact) warnParts.push(`纯透传模式下「${t.effort}」为候补映射，请求将被拒绝`);
+          } else if (mod.effortMode === "none" && t.effort !== "off") {
+            warnParts.push("非思考模型仅支持「关闭思考 (off)」");
+          }
+        }
+        const warnHtml = warnParts.length
+          ? `<div style="margin:4px 0 2px 26px;font-size:11px;color:var(--amber);">${escHtml(warnParts.join("；"))}</div>`
+          : "";
         return `<div class="target-wrap"><div class="target-row">
           <span class="target-idx">${idx + 1}</span>
           <select class="select" data-tc="${idx}">${channels.map((c) => `<option value="${escHtml(c.id)}" ${c.id === t.channelId ? "selected" : ""}>${escHtml(c.name)}</option>`).join("")}</select>
@@ -44,13 +65,13 @@ export async function mount(root, ctx) {
             <button class="icon-btn" data-dn="${idx}">↓</button>
             <button class="icon-btn" data-rm="${idx}">✕</button>
           </div>
-        </div></div>`;
+        </div>${warnHtml}</div>`;
       }).join("");
       wrap.querySelectorAll("[data-tc]").forEach((s) => s.addEventListener("change", (e) => {
         const i = Number(s.dataset.tc); draft.targets[i].channelId = e.target.value; draft.targets[i].model = modelsFor(e.target.value)[0]?.id || ""; renderTargets();
       }));
-      wrap.querySelectorAll("[data-tm]").forEach((s) => s.addEventListener("change", (e) => { draft.targets[Number(s.dataset.tm)].model = e.target.value; }));
-      wrap.querySelectorAll("[data-te]").forEach((s) => s.addEventListener("change", (e) => { draft.targets[Number(s.dataset.te)].effort = e.target.value; }));
+      wrap.querySelectorAll("[data-tm]").forEach((s) => s.addEventListener("change", (e) => { draft.targets[Number(s.dataset.tm)].model = e.target.value; renderTargets(); }));
+      wrap.querySelectorAll("[data-te]").forEach((s) => s.addEventListener("change", (e) => { draft.targets[Number(s.dataset.te)].effort = e.target.value; renderTargets(); }));
       wrap.querySelectorAll("[data-up]").forEach((b) => b.addEventListener("click", () => { const i = Number(b.dataset.up); if (i > 0) { [draft.targets[i - 1], draft.targets[i]] = [draft.targets[i], draft.targets[i - 1]]; renderTargets(); } }));
       wrap.querySelectorAll("[data-dn]").forEach((b) => b.addEventListener("click", () => { const i = Number(b.dataset.dn); if (i < draft.targets.length - 1) { [draft.targets[i], draft.targets[i + 1]] = [draft.targets[i + 1], draft.targets[i]]; renderTargets(); } }));
       wrap.querySelectorAll("[data-rm]").forEach((b) => b.addEventListener("click", () => { if (draft.targets.length > 1) { draft.targets.splice(Number(b.dataset.rm), 1); renderTargets(); } }));
@@ -77,6 +98,7 @@ export async function mount(root, ctx) {
     else ctx.openModal(title, bodyHtml, footHtml);
 
     renderTargets();
+    document.getElementById("dr-mode")?.addEventListener("change", renderTargets);
     document.getElementById("dr-add").onclick = () => { const c = channels[draft.targets.length % channels.length]; draft.targets.push({ channelId: c.id, model: modelsFor(c.id)[0]?.id || "", effort: "high" }); renderTargets(); };
     document.getElementById("dr-no").onclick = closeSurface;
     document.getElementById("dr-del")?.addEventListener("click", async () => { await apiDelete(`/routes/${encodeURIComponent(existing.name)}`); closeSurface(); ctx.toast("已删除路由"); mount(root, ctx); });

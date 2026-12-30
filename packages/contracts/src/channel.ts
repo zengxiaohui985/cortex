@@ -84,6 +84,7 @@ export interface BackendAdmin {
   }): Promise<CheckinOutcome>;
   getExtraStatus?(): Promise<Record<string, unknown>>;
   runAction?(action: string, params?: Record<string, unknown>): Promise<Record<string, unknown>>;
+  close?(): Promise<void> | void;
 }
 
 export interface ChannelRegistryReader {

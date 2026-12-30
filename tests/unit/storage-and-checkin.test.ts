@@ -31,17 +31,9 @@ describe("SQLite 13 tables, checkin CHECK constraints & real success rate", () =
     db.close();
   });
 
-  it("enforces scope_grants tombstone upsert and desktop_started non-final CHECK", () => {
+  it("enforces desktop_started non-final CHECK constraint", () => {
     const db = openCortexDatabase(":memory:");
     const ci = new CheckinStore(db);
-
-    // Revoke even when row did not exist creates tombstone
-    ci.setScopeGrant("system", "cron", "checkin:claim", false);
-    assert.equal(ci.hasActiveScopeGrant("system", "cron", "checkin:claim"), false);
-    ci.setScopeGrant("system", "cron", "checkin:claim", true);
-    assert.equal(ci.hasActiveScopeGrant("system", "cron", "checkin:claim"), true);
-    ci.setScopeGrant("system", "cron", "checkin:claim", false);
-    assert.equal(ci.hasActiveScopeGrant("system", "cron", "checkin:claim"), false);
 
     // PhanthyWork desktop_started must never be final=1 or earn points
     ci.record("2026-12-29", "phanthy", "default", {

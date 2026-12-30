@@ -20,7 +20,7 @@ import {
   detectDegenerateLoop,
   parseToolEnvelopeResponse,
 } from "@cortex/protocol";
-import { SwrCache } from "@cortex/storage";
+import { SwrCache } from "@cortex/contracts";
 import { appendDebugTrace, createFrameCollector } from "../../shared/debug-trace.ts";
 import {
   SessionCache,

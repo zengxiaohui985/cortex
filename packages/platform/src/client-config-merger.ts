@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import {
+  chmod,
   copyFile,
   mkdir,
   open,
@@ -30,6 +31,7 @@ export interface ClientMergeInput {
   baseUrl: string; // e.g. http://127.0.0.1:3425/v1 or http://127.0.0.1:3425
   apiKey: string;
   routes: ClientRouteItem[];
+  previousSyncedRoutes?: string[];
   primaryRoute: string;
   fastRoute?: string;
   setAsDefault: boolean;
@@ -195,7 +197,27 @@ function mergeJsonClient(
     root.provider && typeof root.provider === "object" && !Array.isArray(root.provider)
       ? { ...(root.provider as Record<string, unknown>) }
       : {};
-  const modelsMap: Record<string, unknown> = {};
+  const existingProvider =
+    prevProviders[providerKey] &&
+    typeof prevProviders[providerKey] === "object" &&
+    !Array.isArray(prevProviders[providerKey])
+      ? (prevProviders[providerKey] as Record<string, unknown>)
+      : {};
+  const existingModels =
+    existingProvider.models &&
+    typeof existingProvider.models === "object" &&
+    !Array.isArray(existingProvider.models)
+      ? { ...(existingProvider.models as Record<string, unknown>) }
+      : {};
+  const prevSyncedSet = new Set(input.previousSyncedRoutes ?? []);
+  const nextRouteNames = new Set(input.routes.map((r) => r.name));
+  // Preserve historical custom models; only remove previously synced routes unchecked now.
+  for (const oldName of prevSyncedSet) {
+    if (!nextRouteNames.has(oldName)) {
+      delete existingModels[oldName];
+    }
+  }
+  const modelsMap: Record<string, unknown> = { ...existingModels };
   for (const r of input.routes) {
     if (input.clientId === "opencode") {
       const limit: Record<string, number> = {};
@@ -263,6 +285,164 @@ function mergeJsonClient(
 }
 
 /**
+ * Lightweight line-based TOML syntax validator that rejects malformed headers,
+ * invalid assignments, and unclosed quotes before any backup or write.
+ */
+function validateTomlSyntax(raw: string, targetPath: string): string[] {
+  const lines = raw ? raw.split(/\r?\n/) : [];
+  let inMultilineBasic = false;
+  let inMultilineLiteral = false;
+  let arrayDepth = 0;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    const trimmed = line.trim();
+
+    if (inMultilineBasic) {
+      const idx = line.indexOf('"""');
+      if (idx !== -1) inMultilineBasic = false;
+      continue;
+    }
+    if (inMultilineLiteral) {
+      const idx = line.indexOf("'''");
+      if (idx !== -1) inMultilineLiteral = false;
+      continue;
+    }
+    if (!trimmed || trimmed.startsWith("#")) continue;
+
+    if (arrayDepth > 0) {
+      let inStr: '"' | "'" | null = null;
+      for (let j = 0; j < line.length; j += 1) {
+        const ch = line[j];
+        if (inStr) {
+          if (inStr === '"' && ch === "\\") j += 1;
+          else if (ch === inStr) inStr = null;
+        } else {
+          if (ch === "#") break;
+          if (ch === '"' || ch === "'") inStr = ch;
+          else if (ch === "[") arrayDepth += 1;
+          else if (ch === "]") arrayDepth = Math.max(0, arrayDepth - 1);
+        }
+      }
+      if (inStr) {
+        throw new CortexError(
+          "config_parse_failed",
+          `TOML 语法错误（第 ${i + 1} 行未闭合引号），已中止写入: ${targetPath}`,
+        );
+      }
+      continue;
+    }
+
+    if (trimmed.startsWith("[")) {
+      const commentIdx = trimmed.indexOf("#");
+      const headerPart = (commentIdx >= 0 ? trimmed.slice(0, commentIdx) : trimmed).trim();
+      const isArrayTable = headerPart.startsWith("[[") && headerPart.endsWith("]]");
+      const isSingleTable =
+        !headerPart.startsWith("[[") && headerPart.startsWith("[") && headerPart.endsWith("]");
+      if (!isArrayTable && !isSingleTable) {
+        throw new CortexError(
+          "config_parse_failed",
+          `TOML 语法错误（第 ${i + 1} 行表头括号不匹配），已中止写入: ${targetPath}`,
+        );
+      }
+      const inner = isArrayTable ? headerPart.slice(2, -2).trim() : headerPart.slice(1, -1).trim();
+      if (!inner) {
+        throw new CortexError(
+          "config_parse_failed",
+          `TOML 语法错误（第 ${i + 1} 行表头为空），已中止写入: ${targetPath}`,
+        );
+      }
+      continue;
+    }
+
+    // Must be key = value
+    let eqIdx = -1;
+    let keyQuote: '"' | "'" | null = null;
+    for (let j = 0; j < trimmed.length; j += 1) {
+      const ch = trimmed[j];
+      if (keyQuote) {
+        if (keyQuote === '"' && ch === "\\") j += 1;
+        else if (ch === keyQuote) keyQuote = null;
+      } else {
+        if (ch === '"' || ch === "'") keyQuote = ch;
+        else if (ch === "=") {
+          eqIdx = j;
+          break;
+        }
+      }
+    }
+    if (eqIdx <= 0) {
+      throw new CortexError(
+        "config_parse_failed",
+        `TOML 语法错误（第 ${i + 1} 行缺少 '=' 赋值），已中止写入: ${targetPath}`,
+      );
+    }
+    const keyPart = trimmed.slice(0, eqIdx).trim();
+    const valPart = trimmed.slice(eqIdx + 1).trim();
+    if (!keyPart || !valPart || valPart.startsWith("=")) {
+      throw new CortexError(
+        "config_parse_failed",
+        `TOML 语法错误（第 ${i + 1} 行键值对非法），已中止写入: ${targetPath}`,
+      );
+    }
+
+    if (valPart.startsWith('"""')) {
+      if (!valPart.slice(3).includes('"""')) inMultilineBasic = true;
+      continue;
+    }
+    if (valPart.startsWith("'''")) {
+      if (!valPart.slice(3).includes("'''")) inMultilineLiteral = true;
+      continue;
+    }
+
+    let inStr: '"' | "'" | null = null;
+    let braceDelta = 0;
+    let bracketDelta = 0;
+    for (let j = 0; j < valPart.length; j += 1) {
+      const ch = valPart[j];
+      if (inStr) {
+        if (inStr === '"' && ch === "\\") j += 1;
+        else if (ch === inStr) inStr = null;
+      } else {
+        if (ch === "#") break;
+        if (ch === '"' || ch === "'") inStr = ch;
+        else if (ch === "{") braceDelta += 1;
+        else if (ch === "}") braceDelta -= 1;
+        else if (ch === "[") bracketDelta += 1;
+        else if (ch === "]") bracketDelta -= 1;
+      }
+    }
+    if (inStr) {
+      throw new CortexError(
+        "config_parse_failed",
+        `TOML 语法错误（第 ${i + 1} 行字符串未闭合），已中止写入: ${targetPath}`,
+      );
+    }
+    if (braceDelta !== 0) {
+      throw new CortexError(
+        "config_parse_failed",
+        `TOML 语法错误（第 ${i + 1} 行花括号不匹配），已中止写入: ${targetPath}`,
+      );
+    }
+    if (bracketDelta < 0) {
+      throw new CortexError(
+        "config_parse_failed",
+        `TOML 语法错误（第 ${i + 1} 行方括号不匹配），已中止写入: ${targetPath}`,
+      );
+    }
+    arrayDepth += bracketDelta;
+  }
+
+  if (inMultilineBasic || inMultilineLiteral || arrayDepth > 0) {
+    throw new CortexError(
+      "config_parse_failed",
+      `TOML 语法错误（文件末尾存在未闭合结构），已中止写入: ${targetPath}`,
+    );
+  }
+  return lines;
+}
+
+/**
  * Validates and merges `[model_providers.cortex]` into Codex config.toml
  * without touching other sections or comments.
  */
@@ -273,25 +453,15 @@ function mergeCodexToml(
   maskKey: boolean,
 ): { mergedText: string; changedKeys: string[]; preservedItems: string[] } {
   const raw = existingRaw ?? "";
-  // Minimal TOML sanity check: reject obviously unbalanced brackets in section headers
-  const lines = raw ? raw.split(/\r?\n/) : [];
-  for (let i = 0; i < lines.length; i += 1) {
-    const trimmed = lines[i].trim();
-    if (trimmed.startsWith("[") && !trimmed.endsWith("]")) {
-      throw new CortexError(
-        "config_parse_failed",
-        `TOML 语法错误（第 ${i + 1} 行未闭合 '['），已中止写入: ${targetPath}`,
-      );
-    }
-  }
+  const lines = validateTomlSyntax(raw, targetPath);
 
-  // Strip any existing [model_providers.cortex] block while keeping everything else verbatim
+  // Strip any existing [model_providers.cortex] and its child sub-tables while keeping everything else verbatim
   const keptLines: string[] = [];
   let skippingCortex = false;
   for (const line of lines) {
     const trimmed = line.trim();
     if (/^\[/.test(trimmed) && !trimmed.startsWith("#")) {
-      if (/^\[model_providers\.cortex\]$/i.test(trimmed)) {
+      if (/^\[model_providers\.cortex(?:\.|\])/i.test(trimmed)) {
         skippingCortex = true;
         continue;
       }
@@ -411,6 +581,7 @@ export async function writeClientConfig(input: ClientMergeInput): Promise<{
       backupPath = `${backupPath}-${String(Date.now()).slice(-3)}`;
     }
     await copyFile(targetPath, backupPath);
+    await chmod(backupPath, 0o600).catch(() => {});
     await pruneBackups(targetPath);
   }
 

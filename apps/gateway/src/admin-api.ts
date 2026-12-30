@@ -14,7 +14,7 @@ import { handleOverviewRoutes } from "./admin/overview.ts";
 import { handleRouteAliasRoutes } from "./admin/routes.ts";
 import { handleSystemRoutes } from "./admin/system.ts";
 import { handleUsageAndRequestRoutes } from "./admin/usage-requests.ts";
-import { isLoopbackAddress } from "./static.ts";
+import { isAllowedAdminHost, isLoopbackAddress } from "./static.ts";
 
 export type { AdminApiDeps, CatalogChannelItem };
 
@@ -34,15 +34,33 @@ function verifyAdminSession(req: IncomingMessage, expected: string): boolean {
   return timingSafeEqual(Buffer.from(got), Buffer.from(expected));
 }
 
-function verifySameOrigin(req: IncomingMessage): boolean {
+function verifySameOrigin(req: IncomingMessage, expectedPort: number): boolean {
   if (req.method === "GET" || req.method === "HEAD") return true;
   const origin = req.headers.origin;
-  if (!origin) return true;
-  try {
-    return new URL(origin).host === req.headers.host;
-  } catch {
-    return false;
+  if (origin) {
+    try {
+      const parsed = new URL(origin);
+      return (
+        parsed.host === req.headers.host &&
+        isAllowedAdminHost(parsed.host, expectedPort)
+      );
+    } catch {
+      return false;
+    }
   }
+  const referer = req.headers.referer;
+  if (referer) {
+    try {
+      const parsed = new URL(referer);
+      return (
+        parsed.host === req.headers.host &&
+        isAllowedAdminHost(parsed.host, expectedPort)
+      );
+    } catch {
+      return false;
+    }
+  }
+  return true;
 }
 
 export async function handleAdminApi(
@@ -63,7 +81,10 @@ export async function handleAdminApi(
     if (!isLoopbackAddress(req.socket.remoteAddress)) {
       throw new CortexError("local_admin_only", "仅允许本机回环访问管理接口");
     }
-    if (!verifySameOrigin(req)) {
+    if (!isAllowedAdminHost(req.headers.host, deps.listenPort)) {
+      throw new CortexError("forbidden_origin", "拒绝非本机 Host 访问管理接口");
+    }
+    if (!verifySameOrigin(req, deps.listenPort)) {
       throw new CortexError("forbidden_origin", "拒绝跨站管理请求");
     }
     if (!verifyAdminSession(req, deps.adminSession)) {

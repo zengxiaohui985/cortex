@@ -64,7 +64,7 @@ export const handleClientRoutes: AdminRouteHandler = async ({ req, res, deps, me
     const items = [];
 
     for (const c of CLI_CLIENT_DEFS) {
-      const key = await ensureClientKey(c.keyName, c.id);
+      const key = deps.keys.getKeyByName(c.keyName);
       const cfgPath = defaultClientConfigPath(c.id);
       const backups = await listClientBackups(cfgPath);
       const pref = prefs[c.id] ?? {};
@@ -74,8 +74,8 @@ export const handleClientRoutes: AdminRouteHandler = async ({ req, res, deps, me
         mode: c.mode,
         proto: c.proto,
         configPath: cfgPath,
-        keyId: key.id,
-        keyPrefix: key.prefix,
+        keyId: key?.id ?? null,
+        keyPrefix: key?.prefix ?? "首次写入时自动生成",
         syncedRoutes: pref.syncedRoutes ?? routes.map((r) => r.name),
         primaryRoute: pref.primaryRoute ?? firstRoute,
         fastRoute: pref.fastRoute ?? firstRoute,
@@ -85,19 +85,32 @@ export const handleClientRoutes: AdminRouteHandler = async ({ req, res, deps, me
       });
     }
     for (const g of GUI_CLIENT_DEFS) {
-      const key = await ensureClientKey(g.keyName, g.id);
+      const key = deps.keys.getKeyByName(g.keyName);
       items.push({
         id: g.id,
         name: g.name,
         mode: g.mode,
         proto: g.proto,
         configPath: g.configPath,
-        keyId: key.id,
-        keyPrefix: key.prefix,
+        keyId: key?.id ?? null,
+        keyPrefix: key?.prefix ?? "首次复制时自动生成",
         connected: false,
       });
     }
     sendJson(res, 200, { items, port: deps.listenPort });
+    return true;
+  }
+
+  const ensureKeyMatch = /^\/clients\/([^/]+)\/ensure-key$/.exec(sub);
+  if (method === "POST" && ensureKeyMatch) {
+    const cid = decodeURIComponent(ensureKeyMatch[1]);
+    const def =
+      CLI_CLIENT_DEFS.find((c) => c.id === cid) ?? GUI_CLIENT_DEFS.find((c) => c.id === cid);
+    if (!def) throw new CortexError("not_found", `未知客户端: ${cid}`);
+    const summary = await ensureClientKey(def.keyName, def.id);
+    const key = await deps.keys.revealKey(summary.id);
+    if (!key) throw new CortexError("not_found", "未找到密钥明文");
+    sendJson(res, 200, { keyId: summary.id, keyPrefix: summary.prefix, key });
     return true;
   }
 
@@ -118,9 +131,13 @@ export const handleClientRoutes: AdminRouteHandler = async ({ req, res, deps, me
     const selectedRoutes = [];
     for (const r of allRoutes) {
       if (def.mode === "multi" && !syncedNames.includes(r.name)) continue;
-      const targetModels = (
-        await Promise.all(r.targets.map((t) => deps.catalog.getModel(t.channelId, t.model)))
-      ).filter((m): m is NonNullable<typeof m> => m !== null);
+      const targetModels = r.targets
+        .map((t) =>
+          deps.catalog.peekModel
+            ? deps.catalog.peekModel(t.channelId, t.model)
+            : deps.catalog.getModelLocal(t.channelId, t.model),
+        )
+        .filter((m): m is NonNullable<typeof m> => m !== null);
       const outWins = targetModels
         .map((m) => m.context.maxOutputTokens)
         .filter((n): n is number => typeof n === "number" && n > 0);
@@ -135,34 +152,35 @@ export const handleClientRoutes: AdminRouteHandler = async ({ req, res, deps, me
       });
     }
 
+    const prevPref = deps.config.getClientPrefs()[clientId];
     const mergeInput = {
       clientId,
-      providerKey: clientId === "opencode" ? "cortex-next" : "cortex",
-      providerName: clientId === "opencode" ? "Cortex Next" : "Cortex",
+      providerKey: "cortex",
+      providerName: "Cortex",
       baseUrl:
         clientId === "claude-code"
           ? `http://127.0.0.1:${deps.listenPort}`
           : `http://127.0.0.1:${deps.listenPort}/v1`,
       apiKey: realKey,
       routes: selectedRoutes,
+      previousSyncedRoutes: prevPref?.syncedRoutes,
       primaryRoute: String(body.primaryRoute || selectedRoutes[0]?.name || ""),
       fastRoute: typeof body.fastRoute === "string" ? body.fastRoute : undefined,
       setAsDefault: body.setAsDefault === true,
     };
-
-    deps.config.setClientPref(clientId, {
-      syncedRoutes: syncedNames,
-      primaryRoute: mergeInput.primaryRoute,
-      fastRoute: mergeInput.fastRoute,
-      setAsDefault: mergeInput.setAsDefault,
-      keyId: keySummary.id,
-    });
 
     if (action === "preview-write") {
       const preview = await previewClientWrite(mergeInput);
       sendJson(res, 200, preview);
     } else {
       const written = await writeClientConfig(mergeInput);
+      deps.config.setClientPref(clientId, {
+        syncedRoutes: syncedNames,
+        primaryRoute: mergeInput.primaryRoute,
+        fastRoute: mergeInput.fastRoute,
+        setAsDefault: mergeInput.setAsDefault,
+        keyId: keySummary.id,
+      });
       sendJson(res, 200, written);
     }
     return true;

@@ -1,10 +1,60 @@
 import {
   CortexError,
+  ROUTE_EFFORT_TARGETS,
   type ProfilePreset,
   type RouteTarget,
   type SchedulingStrategy,
 } from "@cortex/contracts";
 import { readJsonBody, sendJson, type AdminRouteHandler } from "./context.ts";
+
+const VALID_STRATEGIES = new Set<string>(["smart", "order"]);
+const VALID_POLICIES = new Set<string>(["raw", "enhanced", "host"]);
+const VALID_EFFORTS = new Set<string>(ROUTE_EFFORT_TARGETS);
+
+function assertNoPinModel(body: Record<string, unknown>): void {
+  if ("pinModel" in body && body.pinModel !== undefined) {
+    throw new CortexError(
+      "invalid_request",
+      "已移除 pinModel，请使用路由候选顺序与固定思考档位配置",
+      { details: { param: "pinModel" } },
+    );
+  }
+}
+
+function validateTargets(raw: unknown): RouteTarget[] {
+  if (!Array.isArray(raw) || raw.length === 0) {
+    throw new CortexError("invalid_request", "至少需要 1 个候选模型", {
+      details: { param: "targets" },
+    });
+  }
+  const targets: RouteTarget[] = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    const item = raw[i];
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      throw new CortexError("invalid_request", `候选模型 #${i + 1} 格式非法`, {
+        details: { param: `targets[${i}]` },
+      });
+    }
+    const rec = item as Record<string, unknown>;
+    const channelId = typeof rec.channelId === "string" ? rec.channelId.trim() : "";
+    const model = typeof rec.model === "string" ? rec.model.trim() : "";
+    const effort = typeof rec.effort === "string" ? rec.effort.trim() : "";
+    if (!channelId || !model) {
+      throw new CortexError("invalid_request", `候选模型 #${i + 1} 缺少 channelId 或 model`, {
+        details: { param: `targets[${i}]` },
+      });
+    }
+    if (!VALID_EFFORTS.has(effort)) {
+      throw new CortexError(
+        "invalid_request",
+        `候选模型 #${i + 1} 的 effort 必须为 low / medium / high / max / off`,
+        { details: { param: `targets[${i}].effort` } },
+      );
+    }
+    targets.push({ channelId, model, effort: effort as RouteTarget["effort"] });
+  }
+  return targets;
+}
 
 export const handleRouteAliasRoutes: AdminRouteHandler = async ({ req, res, deps, method, sub }) => {
   if (method === "GET" && sub === "/routes") {
@@ -22,16 +72,24 @@ export const handleRouteAliasRoutes: AdminRouteHandler = async ({ req, res, deps
 
   if (method === "POST" && sub === "/routes") {
     const body = await readJsonBody(req);
+    assertNoPinModel(body);
     const name = String(body.name || "").trim();
-    if (!name) throw new CortexError("invalid_request", "请输入路由名称");
-    const targets = Array.isArray(body.targets) ? (body.targets as RouteTarget[]) : [];
-    if (targets.length === 0) throw new CortexError("invalid_request", "至少需要 1 个候选模型");
+    if (!name) throw new CortexError("invalid_request", "请输入路由名称", { details: { param: "name" } });
+    if (body.strategy !== undefined && !VALID_STRATEGIES.has(String(body.strategy))) {
+      throw new CortexError("invalid_request", `不支持的调度策略: ${String(body.strategy)}`, {
+        details: { param: "strategy" },
+      });
+    }
+    if (body.toolPolicy !== undefined && !VALID_POLICIES.has(String(body.toolPolicy))) {
+      throw new CortexError("invalid_request", `不支持的运行模式: ${String(body.toolPolicy)}`, {
+        details: { param: "toolPolicy" },
+      });
+    }
+    const targets = validateTargets(body.targets);
     const saved = deps.config.saveRoute({
       name,
       strategy: (body.strategy === "order" ? "order" : "smart") as SchedulingStrategy,
-      toolPolicy: (["raw", "enhanced", "host"].includes(String(body.toolPolicy))
-        ? body.toolPolicy
-        : "enhanced") as ProfilePreset,
+      toolPolicy: (body.toolPolicy ? String(body.toolPolicy) : "enhanced") as ProfilePreset,
       targets,
       enabled: body.enabled !== false,
     });
@@ -48,18 +106,24 @@ export const handleRouteAliasRoutes: AdminRouteHandler = async ({ req, res, deps
     const existing = deps.config.getRoute(routeId);
     if (!existing) throw new CortexError("not_found", "路由不存在");
     const body = await readJsonBody(req);
+    assertNoPinModel(body);
+    if (body.strategy !== undefined && !VALID_STRATEGIES.has(String(body.strategy))) {
+      throw new CortexError("invalid_request", `不支持的调度策略: ${String(body.strategy)}`, {
+        details: { param: "strategy" },
+      });
+    }
+    if (body.toolPolicy !== undefined && !VALID_POLICIES.has(String(body.toolPolicy))) {
+      throw new CortexError("invalid_request", `不支持的运行模式: ${String(body.toolPolicy)}`, {
+        details: { param: "toolPolicy" },
+      });
+    }
+    const targets = body.targets !== undefined ? validateTargets(body.targets) : existing.targets;
     const saved = deps.config.saveRoute({
       previousAlias: existing.name,
       name: typeof body.name === "string" && body.name.trim() ? body.name.trim() : existing.name,
-      strategy:
-        body.strategy === "order" || body.strategy === "smart"
-          ? body.strategy
-          : existing.strategy,
-      toolPolicy:
-        body.toolPolicy === "raw" || body.toolPolicy === "enhanced" || body.toolPolicy === "host"
-          ? body.toolPolicy
-          : existing.toolPolicy,
-      targets: Array.isArray(body.targets) ? (body.targets as RouteTarget[]) : existing.targets,
+      strategy: (body.strategy !== undefined ? String(body.strategy) : existing.strategy) as SchedulingStrategy,
+      toolPolicy: (body.toolPolicy !== undefined ? String(body.toolPolicy) : existing.toolPolicy) as ProfilePreset,
+      targets,
       enabled: typeof body.enabled === "boolean" ? body.enabled : existing.enabled,
     });
     sendJson(res, 200, {

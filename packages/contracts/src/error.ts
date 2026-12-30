@@ -13,6 +13,7 @@ export type CortexErrorCode =
   | "workspace_not_allowed"
   | "self_loop_detected"
   | "native_tools_unsupported"
+  | "mode_not_supported"
   | "reasoning_effort_unsupported"
   | "context_length_exceeded"
   | "context_overflow"
@@ -42,6 +43,7 @@ const ERROR_HTTP_MAP: Record<CortexErrorCode, number> = {
   workspace_not_allowed: 400,
   self_loop_detected: 400,
   native_tools_unsupported: 400,
+  mode_not_supported: 400,
   reasoning_effort_unsupported: 400,
   context_length_exceeded: 400,
   context_overflow: 400,
@@ -93,6 +95,15 @@ export class CortexError extends Error {
   }
 }
 
+export function errorTypeForStatus(status: number): string {
+  if (status === 401) return "authentication_error";
+  if (status === 403) return "permission_error";
+  if (status === 404) return "not_found_error";
+  if (status === 429) return "rate_limit_error";
+  if (status >= 400 && status < 500) return "invalid_request_error";
+  return "server_error";
+}
+
 export function serializeCortexError(err: unknown): {
   status: number;
   body: {
@@ -110,21 +121,20 @@ export function serializeCortexError(err: unknown): {
       body: {
         error: {
           code: err.code,
-          type: err.code === "context_length_exceeded" ? "invalid_request_error" : err.code,
+          type: errorTypeForStatus(err.httpStatus),
           message: err.message,
           ...(err.details ? { details: err.details } : {}),
         },
       },
     };
   }
-  const msg = err instanceof Error ? err.message : String(err);
   return {
     status: 500,
     body: {
       error: {
         code: "internal_error",
-        type: "internal_error",
-        message: msg || "内部错误",
+        type: "server_error",
+        message: "网关内部未预期错误",
       },
     },
   };

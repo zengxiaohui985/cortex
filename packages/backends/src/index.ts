@@ -6,7 +6,6 @@ import type {
   SecretStore,
 } from "@cortex/contracts";
 import { AntigravityBackend, type AntigravityBackendOptions } from "./families/antigravity/index.ts";
-import { createBuiltinCatalogBackends } from "./families/builtin-catalog/index.ts";
 import { CodexBackend, type CodexBackendOptions } from "./families/codex/index.ts";
 import { LobsterAIBackend, type LobsterAIBackendOptions } from "./families/lobsterai/index.ts";
 import { OpenAIHttpBackend, type OpenAIHttpConfig } from "./families/openai-http/index.ts";
@@ -35,7 +34,6 @@ export const CHANNEL_CATALOG: readonly ChannelCatalogEntry[] = [
   { id: "workbuddy-cn", name: "WorkBuddy 国内版", family: "ACP", hostExec: false, nativeHttp: false, checkinMode: "auto", singleton: true, icon: "workbuddy-cn.svg" },
   { id: "workbuddy-intl", name: "WorkBuddy 国际版", family: "ACP", hostExec: false, nativeHttp: false, checkinMode: "auto", singleton: true, icon: "workbuddy-intl.svg" },
   { id: "lobsterai", name: "LobsterAI", family: "HTTP", hostExec: false, nativeHttp: true, checkinMode: "auto", singleton: true, icon: "lobsterai.svg" },
-  { id: "qoder", name: "Qoder", family: "ACP", hostExec: false, nativeHttp: true, checkinMode: "auto", singleton: true, icon: "qwen-color.svg" },
   { id: "antigravity", name: "Antigravity", family: "ACP", hostExec: false, nativeHttp: false, checkinMode: "none", singleton: true, icon: "gemini-color.svg" },
   { id: "openai-custom", name: "自定义 OpenAI", family: "OpenAI HTTP", hostExec: false, nativeHttp: true, checkinMode: "none", singleton: false, icon: "openai-custom.svg" },
 ];
@@ -61,6 +59,14 @@ export class DynamicChannelRegistry implements ChannelRegistryReader {
 
   getAdmin(id: string): BackendAdmin | undefined {
     return this.backends.get(id);
+  }
+
+  async closeAll(): Promise<void> {
+    const tasks: Array<Promise<void> | void> = [];
+    for (const b of this.backends.values()) {
+      if (b.close) tasks.push(b.close());
+    }
+    await Promise.allSettled(tasks);
   }
 
   registerOpenAIInstance(cfg: OpenAIHttpConfig, secrets: SecretStore): OpenAIHttpBackend {
@@ -147,9 +153,6 @@ export function createDefaultRegistry(
       ...regOpts.workbuddyIntlOpts,
     }),
   );
-  for (const b of createBuiltinCatalogBackends()) {
-    registry.register(b);
-  }
   for (const oa of openAIInstances) {
     registry.registerOpenAIInstance(oa, secrets);
   }

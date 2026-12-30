@@ -23,7 +23,7 @@ import {
   detectDegenerateLoop,
   parseToolEnvelopeResponse,
 } from "@cortex/protocol";
-import { SwrCache } from "@cortex/storage";
+import { SwrCache } from "@cortex/contracts";
 import { appendDebugTrace, createFrameCollector } from "../../shared/debug-trace.ts";
 import { detectImageDimensions } from "../../shared/local-files.ts";
 import { SessionCache, canonicalMessageHash, isStrictPrefix } from "../../shared/session-cache.ts";

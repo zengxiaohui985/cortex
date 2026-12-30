@@ -78,7 +78,7 @@ export class ApiKeyStore {
   getKeyByName(name: string): ApiKeySummary | null {
     const r = this.db
       .prepare(
-        "SELECT id, name, prefix, enabled, created_at, last_used_at FROM api_keys WHERE name = ? AND revoked_at IS NULL LIMIT 1",
+        "SELECT id, name, prefix, enabled, created_at, last_used_at FROM api_keys WHERE name = ? AND enabled = 1 AND revoked_at IS NULL LIMIT 1",
       )
       .get(name) as
       | { id: string; name: string; prefix: string; enabled: number; created_at: number; last_used_at: number | null }
@@ -127,12 +127,8 @@ export class ApiKeyStore {
         .prepare("UPDATE api_keys SET enabled = 0, revoked_at = ? WHERE id = ?")
         .run(Date.now(), id);
       this.db
-        .prepare(
-          `INSERT INTO scope_grants (subject_type, subject_id, scope, granted_at, revoked_at, updated_at)
-           VALUES ('api_key', ?, '*', ?, ?, ?)
-           ON CONFLICT(subject_type, subject_id, scope) DO UPDATE SET revoked_at = excluded.revoked_at, updated_at = excluded.updated_at`,
-        )
-        .run(id, Date.now(), Date.now(), Date.now());
+        .prepare("DELETE FROM scope_grants WHERE subject_type = 'api_key' AND subject_id = ?")
+        .run(id);
       this.db.exec("COMMIT;");
     } catch (err) {
       this.db.exec("ROLLBACK;");

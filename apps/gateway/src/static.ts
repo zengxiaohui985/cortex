@@ -21,11 +21,51 @@ export function isLoopbackAddress(addr: string | undefined): boolean {
   return addr === "127.0.0.1" || addr === "::1" || addr === "::ffff:127.0.0.1";
 }
 
+export function isAllowedAdminHost(
+  hostHeader: string | undefined,
+  expectedPort?: number,
+): boolean {
+  if (!hostHeader || typeof hostHeader !== "string") return false;
+  const trimmed = hostHeader.trim().toLowerCase();
+  if (!trimmed) return false;
+
+  let hostname: string;
+  let portStr: string | undefined;
+  if (trimmed.startsWith("[")) {
+    const closeIdx = trimmed.indexOf("]");
+    if (closeIdx === -1) return false;
+    hostname = trimmed.slice(0, closeIdx + 1);
+    const rest = trimmed.slice(closeIdx + 1);
+    if (rest.startsWith(":")) portStr = rest.slice(1);
+    else if (rest.length > 0) return false;
+  } else {
+    const colonIdx = trimmed.lastIndexOf(":");
+    if (colonIdx !== -1) {
+      hostname = trimmed.slice(0, colonIdx);
+      portStr = trimmed.slice(colonIdx + 1);
+    } else {
+      hostname = trimmed;
+    }
+  }
+
+  if (hostname !== "localhost" && hostname !== "127.0.0.1" && hostname !== "[::1]") {
+    return false;
+  }
+  if (portStr !== undefined) {
+    if (!/^\d{1,5}$/.test(portStr)) return false;
+    const p = Number(portStr);
+    if (p < 1 || p > 65535) return false;
+    if (expectedPort && expectedPort > 0 && p !== expectedPort) return false;
+  }
+  return true;
+}
+
 export async function handleAdminStatic(
   req: IncomingMessage,
   res: ServerResponse,
   adminRootAbs: string,
   adminSession: string,
+  listenPort?: number,
 ): Promise<boolean> {
   const rawUrl = req.url ?? "/";
   const pathname = rawUrl.split("?", 1)[0];
@@ -34,7 +74,12 @@ export async function handleAdminStatic(
 
   if (!isLoopbackAddress(req.socket.remoteAddress)) {
     res.writeHead(403, { "content-type": "application/json; charset=utf-8" });
-    res.end(JSON.stringify({ error: { code: "local_admin_only", message: "仅允许本机回环访问" } }));
+    res.end(JSON.stringify({ error: { code: "local_admin_only", type: "permission_error", message: "仅允许本机回环访问" } }));
+    return true;
+  }
+  if (!isAllowedAdminHost(req.headers.host, listenPort)) {
+    res.writeHead(403, { "content-type": "application/json; charset=utf-8" });
+    res.end(JSON.stringify({ error: { code: "forbidden_origin", type: "permission_error", message: "拒绝非本机 Host 访问管理台" } }));
     return true;
   }
   if (req.method !== "GET" && req.method !== "HEAD") {

@@ -75,9 +75,19 @@ function checkFile(fileAbs: string): void {
   }
 
   for (const spec of specs) {
+    const pkgBase = spec.startsWith("@cortex/")
+      ? spec.split("/").slice(0, 2).join("/")
+      : null;
+
+    const relTarget = spec.startsWith(".")
+      ? path.relative(ROOT, path.resolve(path.dirname(fileAbs), spec)).replaceAll("\\", "/")
+      : null;
+    const targetPkgMatch = relTarget ? /^packages\/([^/]+)\//.exec(relTarget) : null;
+    const effectivePkg = pkgBase ?? (targetPkgMatch ? `@cortex/${targetPkgMatch[1]}` : null);
+
     // admin UI must never import node:* or packages/*
     if (rel.startsWith("apps/admin/")) {
-      if (spec.startsWith("node:") || spec.startsWith("@cortex/")) {
+      if (spec.startsWith("node:") || effectivePkg) {
         violations.push(`${rel}: forbidden import "${spec}" in admin UI`);
       }
       continue;
@@ -92,15 +102,16 @@ function checkFile(fileAbs: string): void {
     if (rel.startsWith("packages/contracts/")) {
       if (!spec.startsWith(".") && !spec.startsWith("./") && !spec.startsWith("../")) {
         violations.push(`${rel}: L0 contracts must have zero external imports ("${spec}")`);
-      } else if (spec.startsWith("../")) {
+      } else if (spec.startsWith("../") || (targetPkgMatch && targetPkgMatch[1] !== "contracts")) {
         violations.push(`${rel}: L0 contracts must not escape package ("${spec}")`);
       }
       continue;
     }
 
     // L1 leaf packages: only @cortex/contracts and node:*
-    if (/^packages\/(platform|storage|privacy)\//.test(rel)) {
-      if (spec.startsWith("@cortex/") && spec !== "@cortex/contracts") {
+    const l1Match = /^packages\/(platform|storage|privacy)\//.exec(rel);
+    if (l1Match) {
+      if (effectivePkg && effectivePkg !== `@cortex/${l1Match[1]}` && effectivePkg !== "@cortex/contracts") {
         violations.push(`${rel}: L1 may only import @cortex/contracts ("${spec}")`);
       }
       continue;
@@ -111,7 +122,7 @@ function checkFile(fileAbs: string): void {
       if (spec.startsWith("node:")) {
         violations.push(`${rel}: L2 protocol must be pure (no "${spec}")`);
       }
-      if (spec.startsWith("@cortex/") && spec !== "@cortex/contracts") {
+      if (effectivePkg && effectivePkg !== "@cortex/protocol" && effectivePkg !== "@cortex/contracts") {
         violations.push(`${rel}: L2 protocol may only import @cortex/contracts ("${spec}")`);
       }
       continue;
@@ -120,9 +131,8 @@ function checkFile(fileAbs: string): void {
     // L2 session: L0 + L1 storage
     if (rel.startsWith("packages/session/")) {
       if (
-        spec.startsWith("@cortex/") &&
-        spec !== "@cortex/contracts" &&
-        spec !== "@cortex/storage"
+        effectivePkg &&
+        !["@cortex/session", "@cortex/contracts", "@cortex/storage"].includes(effectivePkg)
       ) {
         violations.push(`${rel}: L2 session forbidden import "${spec}"`);
       }
@@ -132,38 +142,39 @@ function checkFile(fileAbs: string): void {
     // L2 control-plane: L0 + L1
     if (rel.startsWith("packages/control-plane/")) {
       if (
-        spec.startsWith("@cortex/") &&
-        !["@cortex/contracts", "@cortex/platform", "@cortex/storage", "@cortex/privacy"].includes(
-          spec,
-        )
+        effectivePkg &&
+        ![
+          "@cortex/control-plane",
+          "@cortex/contracts",
+          "@cortex/platform",
+          "@cortex/storage",
+          "@cortex/privacy",
+        ].includes(effectivePkg)
       ) {
         violations.push(`${rel}: L2 control-plane forbidden import "${spec}"`);
       }
       continue;
     }
 
-    // L3 backends: L0 + L1 + L2 protocol; no cross-family imports
+    // L3 backends: L0 + platform/privacy + L2 protocol (NO @cortex/storage); no cross-family imports
     if (rel.startsWith("packages/backends/")) {
       if (
-        spec.startsWith("@cortex/") &&
+        effectivePkg &&
         ![
+          "@cortex/backends",
           "@cortex/contracts",
           "@cortex/platform",
-          "@cortex/storage",
           "@cortex/privacy",
           "@cortex/protocol",
-        ].includes(spec)
+        ].includes(effectivePkg)
       ) {
         violations.push(`${rel}: L3 backends forbidden import "${spec}"`);
       }
       const famMatch = /^packages\/backends\/src\/families\/([^/]+)\//.exec(rel);
-      if (famMatch && spec.startsWith(".")) {
-        const resolved = path
-          .relative(ROOT, path.resolve(path.dirname(fileAbs), spec))
-          .replaceAll("\\", "/");
-        const targetFam = /^packages\/backends\/src\/families\/([^/]+)\//.exec(resolved);
+      if (famMatch && relTarget) {
+        const targetFam = /^packages\/backends\/src\/families\/([^/]+)\//.exec(relTarget);
         if (targetFam && targetFam[1] !== famMatch[1]) {
-          violations.push(`${rel}: cross-family import forbidden ("${resolved}")`);
+          violations.push(`${rel}: cross-family import forbidden ("${relTarget}")`);
         }
       }
       continue;
@@ -172,8 +183,8 @@ function checkFile(fileAbs: string): void {
     // L4 orchestrator: no L3 backends, no control-plane, no L5
     if (rel.startsWith("packages/orchestrator/")) {
       if (
-        spec.startsWith("@cortex/") &&
-        (spec === "@cortex/backends" || spec === "@cortex/control-plane")
+        effectivePkg &&
+        (effectivePkg === "@cortex/backends" || effectivePkg === "@cortex/control-plane")
       ) {
         violations.push(`${rel}: L4 orchestrator must not import "${spec}"`);
       }
@@ -182,7 +193,7 @@ function checkFile(fileAbs: string): void {
 
     // Only apps/gateway/src/main.ts may import @cortex/backends
     if (rel.startsWith("apps/gateway/src/") && rel !== "apps/gateway/src/main.ts") {
-      if (spec === "@cortex/backends" || spec.includes("packages/backends")) {
+      if (effectivePkg === "@cortex/backends" || spec.includes("packages/backends")) {
         violations.push(`${rel}: only apps/gateway/src/main.ts may import backends ("${spec}")`);
       }
     }

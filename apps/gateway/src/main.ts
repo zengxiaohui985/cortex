@@ -22,6 +22,15 @@ export interface StartedGateway {
   close(): Promise<void>;
 }
 
+function parseConfiguredPort(raw: string | null | undefined): number | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  const match = /:(\d{1,5})$/.exec(trimmed) ?? /^(\d{1,5})$/.exec(trimmed);
+  if (!match) return null;
+  const p = Number(match[1]);
+  return Number.isInteger(p) && p >= 1 && p <= 65535 ? p : null;
+}
+
 export async function startCortexGateway(opts?: {
   host?: string;
   port?: number;
@@ -37,7 +46,6 @@ export async function startCortexGateway(opts?: {
   const dataDir = opts?.dataDir || process.env.CORTEX_DATA_DIR || path.resolve(import.meta.dirname, "../../../data");
   const dbPath = opts?.dbPath || path.join(dataDir, "cortex.sqlite");
   const host = opts?.host || process.env.CORTEX_HOST || "127.0.0.1";
-  const requestedPort = opts?.port ?? (process.env.CORTEX_PORT ? Number(process.env.CORTEX_PORT) : 3425);
 
   // 2. SecretStore
   const secrets = opts?.useMemorySecrets
@@ -54,6 +62,9 @@ export async function startCortexGateway(opts?: {
     dbPath !== ":memory:" ? new ErrorLogger(path.join(dataDir, "logs", "errors.jsonl")) : null;
   const logError = errorLogger ? (rec: Parameters<ErrorLogger["log"]>[0]) => errorLogger.log(rec) : undefined;
   const config = new ConfigStore(db);
+  const envPort = process.env.CORTEX_PORT ? parseConfiguredPort(process.env.CORTEX_PORT) : null;
+  const dbPort = parseConfiguredPort(config.getListenAddress());
+  const requestedPort = opts?.port ?? envPort ?? dbPort ?? 3425;
   const keys = new ApiKeyStore(db, secrets);
   const checkinStore = new CheckinStore(db);
   const requests = new RequestStore(db);
@@ -147,6 +158,8 @@ export async function startCortexGateway(opts?: {
     quota,
     pipeline,
     secrets,
+    probeCache: new Map<string, { ok: boolean; latencyMs: number; checkedAt: number }>(),
+    adminRootAbs,
   };
 
   const server = createGatewayServer({
@@ -208,6 +221,8 @@ export async function startCortexGateway(opts?: {
         warmupTimer = null;
       }
       checkin.stopScheduler();
+      await registry.closeAll();
+      server.closeAllConnections?.();
       await new Promise<void>((resolve) => server.close(() => resolve()));
       db.close();
     },

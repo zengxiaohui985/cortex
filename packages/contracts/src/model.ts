@@ -62,6 +62,7 @@ export interface AdvertisedModelLimits {
 }
 
 export interface ModelCatalogReader {
+  peekModel?(backendId: string, modelId: string): ModelDescriptor | null;
   getModel(backendId: string, modelId: string): Promise<ModelDescriptor | null>;
   listModels(backendId?: string): Promise<ModelDescriptor[]>;
 }

@@ -18,7 +18,7 @@ import {
   detectDegenerateLoop,
   parseToolEnvelopeResponse,
 } from "@cortex/protocol";
-import { SwrCache } from "@cortex/storage";
+import { SwrCache } from "@cortex/contracts";
 import { appendDebugTrace, createFrameCollector } from "../../shared/debug-trace.ts";
 import {
   SessionCache,
@@ -368,14 +368,12 @@ export class AntigravityBackend implements Backend, BackendAdmin {
 
   async *execute(resolved: ResolvedBackendRequest): AsyncIterable<CanonicalEvent> {
     const req = resolved.request;
-    const systemText = [
-      req.systemText ?? "",
-      ...req.messages
-        .filter((m) => m.role === "system" || m.role === "developer")
-        .map((m) => extractText(m.content)),
-    ]
+    const msgSystemText = req.messages
+      .filter((m) => m.role === "system" || m.role === "developer")
+      .map((m) => extractText(m.content))
       .filter((s) => s.trim())
       .join("\n\n");
+    const systemText = msgSystemText || (req.systemText?.trim() ? req.systemText : "");
     const nonSystemMessages = req.messages.filter(
       (m) => m.role !== "system" && m.role !== "developer",
     );

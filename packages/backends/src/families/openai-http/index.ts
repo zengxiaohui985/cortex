@@ -282,14 +282,15 @@ export class OpenAIHttpBackend implements Backend, BackendAdmin {
 
     // SSE Streaming parser
     if (!res.body) {
-      yield { type: "done", finishReason: "stop" };
-      return;
+      throw new CortexError("upstream_error", "上游 SSE 响应体为空", { retryable: false });
     }
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
     let buffer = "";
     const toolAcc = new Map<number, { id: string; name: string; args: string }>();
     let finishReason: "stop" | "tool_calls" | "length" = "stop";
+    let sawFinishReason = false;
+    let sawDoneMarker = false;
 
     try {
       while (true) {
@@ -305,10 +306,11 @@ export class OpenAIHttpBackend implements Backend, BackendAdmin {
           const dataStr = trimmed.slice(5).trim();
           if (!dataStr) continue;
           if (dataStr === "[DONE]") {
+            sawDoneMarker = true;
             for (const tc of toolAcc.values()) {
               yield {
                 type: "tool_call",
-                call: { id: tc.id, name: tc.name, arguments: tc.args || "{}" },
+                call: { id: tc.id || `call_${Date.now()}`, name: tc.name, arguments: tc.args || "{}" },
               };
             }
             toolAcc.clear();
@@ -345,8 +347,12 @@ export class OpenAIHttpBackend implements Backend, BackendAdmin {
           const choices = chunk.choices as Array<Record<string, unknown>> | undefined;
           const c0 = choices?.[0];
           if (!c0) continue;
-          if (c0.finish_reason === "tool_calls") finishReason = "tool_calls";
-          else if (c0.finish_reason === "length") finishReason = "length";
+          if (typeof c0.finish_reason === "string" && c0.finish_reason) {
+            sawFinishReason = true;
+            if (c0.finish_reason === "tool_calls") finishReason = "tool_calls";
+            else if (c0.finish_reason === "length") finishReason = "length";
+            else finishReason = "stop";
+          }
           const delta = c0.delta as Record<string, unknown> | undefined;
           if (!delta) continue;
           if (typeof delta.reasoning_content === "string" && delta.reasoning_content) {
@@ -370,6 +376,12 @@ export class OpenAIHttpBackend implements Backend, BackendAdmin {
       }
     } finally {
       reader.releaseLock();
+    }
+
+    if (!sawFinishReason && !sawDoneMarker) {
+      throw new CortexError("upstream_error", "上游 SSE 流提前中断（未收到结束标记）", {
+        retryable: false,
+      });
     }
 
     for (const tc of toolAcc.values()) {

@@ -86,40 +86,4 @@ export class CheckinStore {
       updatedAt: r.updated_at,
     };
   }
-
-  /**
-   * Upsert-tombstone scope grant/revoke (fixes B-01 / D-03: no ineffective UPDATE, no OR bypass).
-   */
-  setScopeGrant(
-    subjectType: "api_key" | "system" | "cron",
-    subjectId: string,
-    scope: string,
-    granted: boolean,
-  ): void {
-    const now = Date.now();
-    const revokedAt = granted ? null : now;
-    this.db
-      .prepare(
-        `INSERT INTO scope_grants (subject_type, subject_id, scope, granted_at, revoked_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?)
-         ON CONFLICT(subject_type, subject_id, scope) DO UPDATE SET
-           granted_at = COALESCE(scope_grants.granted_at, excluded.granted_at),
-           revoked_at = excluded.revoked_at,
-           updated_at = excluded.updated_at`,
-      )
-      .run(subjectType, subjectId, scope, now, revokedAt, now);
-  }
-
-  hasActiveScopeGrant(
-    subjectType: "api_key" | "system" | "cron",
-    subjectId: string,
-    scope: string,
-  ): boolean {
-    const row = this.db
-      .prepare(
-        "SELECT revoked_at FROM scope_grants WHERE subject_type = ? AND subject_id = ? AND scope = ?",
-      )
-      .get(subjectType, subjectId, scope) as { revoked_at: number | null } | undefined;
-    return Boolean(row && row.revoked_at === null);
-  }
 }

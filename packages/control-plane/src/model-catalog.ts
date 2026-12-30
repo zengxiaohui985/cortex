@@ -1,5 +1,6 @@
 import {
   EFFORT_GEARS,
+  SwrCache,
   type AdvertisedModelLimits,
   type ChannelRegistryReader,
   type EffortGear,
@@ -7,7 +8,7 @@ import {
   type ModelDescriptor,
   type RouteAlias,
 } from "@cortex/contracts";
-import { SwrCache, type ConfigStore, type ModelOverrideRow } from "@cortex/storage";
+import type { ConfigStore, ModelOverrideRow } from "@cortex/storage";
 
 /**
  * Computes conservative advertised limits for GET /v1/models and read-only route context badge.
@@ -107,9 +108,9 @@ export class ModelCatalogService implements ModelCatalogReader {
       ...cachedBase,
       context: {
         ...cachedBase.context,
-        contextTokens: override.contextTokens ?? cachedBase.context.contextTokens,
-        maxOutputTokens: override.maxOutputTokens ?? cachedBase.context.maxOutputTokens,
-        source: override.contextTokens != null ? "manual" : cachedBase.context.source,
+        contextTokens: override.contextTokens,
+        maxOutputTokens: override.maxOutputTokens,
+        source: override.contextTokens != null ? "manual" : "unknown",
       },
       effort: override.effortMapping?.cells
         ? {
@@ -120,6 +121,14 @@ export class ModelCatalogService implements ModelCatalogReader {
         : cachedBase.effort,
       source: override.effortMapping?.cells ? "manual" : cachedBase.source,
     };
+  }
+
+  peekModel(backendId: string, modelId: string): ModelDescriptor | null {
+    const local = this.getModelLocal(backendId, modelId);
+    if (!this.cache.getStale(backendId)) {
+      void this.listCatalogForChannel(backendId).catch(() => {});
+    }
+    return local;
   }
 
   getModelLocal(backendId: string, modelId: string): ModelDescriptor | null {
@@ -160,8 +169,7 @@ export class ModelCatalogService implements ModelCatalogReader {
   async computeRouteEffectiveContext(route: RouteAlias): Promise<number | null> {
     const models: ModelDescriptor[] = [];
     for (const t of route.targets) {
-      const local = this.getModelLocal(t.channelId, t.model);
-      const m = local ?? (await this.getModel(t.channelId, t.model));
+      const m = this.peekModel(t.channelId, t.model);
       if (m) models.push(m);
     }
     const limits = computeAdvertisedLimits(models);

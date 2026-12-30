@@ -15,6 +15,7 @@ export class SessionPool {
   private readonly maxActiveHandles: number;
   private readonly idleTtlMs: number;
   private readonly idleByKey = new Map<string, SessionHandle[]>();
+  private readonly sweepTimer: ReturnType<typeof setInterval> | null;
   private activeCount = 0;
   private readonly waiters: Array<{
     resolve: () => void;
@@ -22,9 +23,32 @@ export class SessionPool {
     timer: ReturnType<typeof setTimeout>;
   }> = [];
 
-  constructor(opts?: { maxActiveHandles?: number; idleTtlMs?: number }) {
+  constructor(opts?: { maxActiveHandles?: number; idleTtlMs?: number; sweepIntervalMs?: number }) {
     this.maxActiveHandles = opts?.maxActiveHandles ?? 96;
     this.idleTtlMs = opts?.idleTtlMs ?? 15 * 60_000;
+    const sweepMs = opts?.sweepIntervalMs ?? Math.min(60_000, Math.max(1_000, Math.floor(this.idleTtlMs / 2)));
+    this.sweepTimer = setInterval(() => {
+      this.sweepIdle();
+    }, sweepMs);
+    this.sweepTimer.unref?.();
+  }
+
+  private sweepIdle(now: number = Date.now()): void {
+    for (const [key, arr] of this.idleByKey) {
+      const keep: SessionHandle[] = [];
+      for (const h of arr) {
+        if (now - h.lastUsedAt > this.idleTtlMs || h.interrupted) {
+          void h.close().catch(() => {});
+        } else {
+          keep.push(h);
+        }
+      }
+      if (keep.length > 0) {
+        this.idleByKey.set(key, keep);
+      } else {
+        this.idleByKey.delete(key);
+      }
+    }
   }
 
   private async waitForSlot(signal?: AbortSignal): Promise<void> {
@@ -135,6 +159,9 @@ export class SessionPool {
   }
 
   async shutdown(): Promise<void> {
+    if (this.sweepTimer) {
+      clearInterval(this.sweepTimer);
+    }
     const closing: Promise<void>[] = [];
     for (const arr of this.idleByKey.values()) {
       for (const h of arr) closing.push(h.close().catch(() => {}));

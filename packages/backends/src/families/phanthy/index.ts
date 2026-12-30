@@ -15,7 +15,7 @@ import {
   type ResolvedBackendRequest,
 } from "@cortex/contracts";
 import { getPlatformAdapter, launchDesktopApp } from "@cortex/platform";
-import { SwrCache } from "@cortex/storage";
+import { SwrCache } from "@cortex/contracts";
 import { appendDebugTrace, createFrameCollector } from "../../shared/debug-trace.ts";
 import { streamOpenAIChatResponse, throwUpstreamHttpError } from "../../shared/sse-chat.ts";
 import { CodeoSessionHost } from "./codeo-host.ts";

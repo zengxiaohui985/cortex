@@ -1,5 +1,33 @@
 # Changelog
 
+## 2026-12-30 — 安全加固、架构解耦收口与打通 Anthropic / Responses 全量协议
+
+1. **安全与数据正确性修复**：
+   - 管理台静态页与 `/admin/api/*` 强制校验 `Host` 白名单（`localhost` / `127.0.0.1` / `[::1]` 及端口匹配）并加固 `Origin`/`Referer` 同源检查，封堵 DNS Rebinding 窃取 session 链路。
+   - 路由流水线严格执行 `channel_settings` 行存在语义（未添加或已移除的内置渠道不再接流量）。
+   - 统一 `systemText` 折入 `messages` 作为唯一来源后再做隐私加密与反向减法清洗，消除明文旁路和 Antigravity 双重拼接。
+   - 修复 `openai-http` SSE 提前 EOF 伪造 `finish_reason: "stop"` + `[DONE]` 的缺陷；流水线校验 `sawDone` 并在缓冲前导 `usage`/`host_summary` 事件后再提交响应头，中途断流按协议写错误帧且落库 `midstream_error:<code>`；错误 `type` 统一为 6 值标准枚举并脱敏未知 500。
+   - `client-config-merger`：OpenCode 切回 `provider.cortex`（保留历史自定义模型并按 `previousSyncedRoutes` 精确清理取消勾选的路由）；新增行级 TOML 语法校验（损坏 `config.toml` 直接中止不覆盖不建脏备份）并一并清理 `[model_providers.cortex.*]` 子表；备份文件立即 `chmod 0600`；`preview-write` 不再持久化偏好；`GET /clients` 不再隐式建 Key；`getKeyByName` 仅返回启用中的 Key。
+   - 下架未实现的 `qoder` 占位渠道，避免误添加触发自动签到失败。
+   - 删除未使用的多层 `scope_grants` 授权逻辑，`deleteKey` 清理关联行而非写入 `scope='*'`；SQLite 增加 `PRAGMA busy_timeout = 5000;`。
+2. **管理接口与设置修复**：
+   - 启动监听端口改为 `opts.port > CORTEX_PORT > app_settings.listen_address > 3425`；`PUT /settings` 支持数字/字符串端口校验、窗口整数取整及沙箱部分更新保留。
+   - `GET /admin/api/requests` 透传 `cursorTs`/`cursorId` keyset 游标并校验 `limit`；CSV 导出规范转义。
+   - `PUT /models` 与 `model-catalog` 保留显式清空的 `null` 窗口/最大输出（不再被旧缓存 `??` 复活）并校验正整数。
+   - `POST /channels` 保存用户输入实例名；`PUT /channels/:id/settings` 校验渠道存在并支持更新 `openai:*` 的 `name`/`baseUrl`/`apiKey`/`effortFieldPath`。
+   - `POST/PUT /routes` 对 `pinModel` 显式返回 400，严格校验 `strategy`、`toolPolicy` 与每条候选的 `effort`；路由编辑器新增 `host` / `raw` 实时琥珀色预警。
+   - `GET /doctor` 改为真实检查 SQLite、本地 13 个 SVG 图标与 Codex CLI 定位；`PUT /keys/:id` 仅在传入布尔值时更新 `enabled`。
+3. **架构解耦收口**：
+   - `SwrCache` 下沉至 `@cortex/contracts`（`@cortex/storage` 保留 re-export），L3 渠道族实现零 `@cortex/storage` 导入；加强 `scripts/check-deps.ts` 检查子路径与相对路径跨包逃逸。
+   - 选路、`GET /v1/models`、路由 `effectiveContext` 与客户端预览改用纯内存 `peekModel`（零阻塞网络 I/O）。
+   - `BackendAdmin` 新增可选 `close()`、`DynamicChannelRegistry` 新增 `closeAll()`，网关关闭时统一释放后端运行时与活跃连接；`probeCache` 改为网关实例作用域；`RoutingPipeline` 封装 `getCooldown` / `clearCooldown`；`SessionPool` 增加 `.unref()` 定时空闲回收。
+4. **打通 Anthropic `/v1/messages` 与 OpenAI `/v1/responses` 全量协议**：
+   - 完整实现双向工具调用（`tool_use`/`tool_result`、`function_call`/`function_call_output`）、图片块、`tool_choice`、`max_tokens`/`previous_response_id` 校验与 `msg_`/`resp_` 规范 ID。
+   - 新增 `createAnthropicSseEncoder` 与 `createOpenAIResponsesSseEncoder` 并在网关按 `stream: true` 真实流式输出 SSE（不含 `[DONE]`），同时补齐 `x-cortex-request-id` 等响应头。
+   - 思考档位优先级保持**客户端选定档位优先，路由档位作默认**。
+
+---
+
 ## 2026-12-30 — 修复热力图悬停滚动条、浮层防裁切与 Token 中文万/亿单位
 
 1. **修复热力图悬停出现横向滚动条**（`apps/admin/styles/app.css`）：

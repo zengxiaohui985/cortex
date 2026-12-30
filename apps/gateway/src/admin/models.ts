@@ -2,6 +2,21 @@ import { CortexError, type EffortMapping, type EffortMode } from "@cortex/contra
 import { autoMapCellsFromWords } from "@cortex/protocol";
 import { readJsonBody, sendJson, type AdminRouteHandler } from "./context.ts";
 
+function parseOptionalPosInt(
+  value: unknown,
+  param: string,
+  fallback: number | null,
+): number | null {
+  if (value === undefined) return fallback;
+  if (value === null) return null;
+  if (typeof value !== "number" || !Number.isInteger(value) || value <= 0) {
+    throw new CortexError("invalid_request", `${param} 必须为正整数或 null`, {
+      details: { param },
+    });
+  }
+  return value;
+}
+
 export const handleModelRoutes: AdminRouteHandler = async ({
   req,
   res,
@@ -59,18 +74,16 @@ export const handleModelRoutes: AdminRouteHandler = async ({
     deps.config.upsertModelOverride({
       backendId,
       modelId,
-      contextTokens:
-        typeof body.contextTokens === "number" && body.contextTokens > 0
-          ? body.contextTokens
-          : body.contextTokens === null
-            ? null
-            : (base?.context.contextTokens ?? null),
-      maxOutputTokens:
-        typeof body.maxOutputTokens === "number" && body.maxOutputTokens > 0
-          ? body.maxOutputTokens
-          : body.maxOutputTokens === null
-            ? null
-            : (base?.context.maxOutputTokens ?? null),
+      contextTokens: parseOptionalPosInt(
+        body.contextTokens,
+        "contextTokens",
+        base?.context.contextTokens ?? null,
+      ),
+      maxOutputTokens: parseOptionalPosInt(
+        body.maxOutputTokens,
+        "maxOutputTokens",
+        base?.context.maxOutputTokens ?? null,
+      ),
       effortMapping: { mode: effortMode, nativeWords, cells },
     });
     deps.catalog.invalidate(backendId);
@@ -102,18 +115,16 @@ export const handleModelRoutes: AdminRouteHandler = async ({
     deps.config.upsertModelOverride({
       backendId,
       modelId,
-      contextTokens:
-        body.contextTokens === null
-          ? null
-          : typeof body.contextTokens === "number" && body.contextTokens > 0
-            ? body.contextTokens
-            : (existing?.context.contextTokens ?? null),
-      maxOutputTokens:
-        body.maxOutputTokens === null
-          ? null
-          : typeof body.maxOutputTokens === "number" && body.maxOutputTokens > 0
-            ? body.maxOutputTokens
-            : (existing?.context.maxOutputTokens ?? null),
+      contextTokens: parseOptionalPosInt(
+        body.contextTokens,
+        "contextTokens",
+        existing?.context.contextTokens ?? null,
+      ),
+      maxOutputTokens: parseOptionalPosInt(
+        body.maxOutputTokens,
+        "maxOutputTokens",
+        existing?.context.maxOutputTokens ?? null,
+      ),
       effortMapping: cells ? { mode, nativeWords, cells } : null,
     });
     deps.catalog.invalidate(backendId);

@@ -24,8 +24,9 @@ import {
   parseToolEnvelopeResponse,
 } from "@cortex/protocol";
 import { SwrCache } from "@cortex/contracts";
+import { getPlatformAdapter } from "@cortex/platform";
 import { appendDebugTrace, createFrameCollector } from "../../shared/debug-trace.ts";
-import { detectImageDimensions } from "../../shared/local-files.ts";
+import { detectImageDimensions, readOwnedPrivateFile } from "../../shared/local-files.ts";
 import { SessionCache, canonicalMessageHash, isStrictPrefix } from "../../shared/session-cache.ts";
 import { TraeAuthManager, findTraeElectronBin, type TraeAuthSession } from "./auth.ts";
 import {
@@ -315,41 +316,49 @@ export class TraeBackend implements Backend, BackendAdmin {
     };
   }
 
-  async getExtraStatus(): Promise<Record<string, unknown>> {
-    const cfg = this.readBridgeConfig();
-    const [bridgeLoggedIn, bridgeRunning] = await Promise.all([
-      this.bridgeAuthMgr.readSession().then(Boolean).catch(() => false),
-      cfg
-        ? this.bridgeHealthCache.getOrFetch(cfg.baseUrl, () => this.checkBridgeHealth(cfg.baseUrl))
-        : Promise.resolve(false),
-    ]);
-    return {
-      kind: "trae_bridge",
-      bridgeInitialized: Boolean(cfg),
-      bridgeLoggedIn,
-      bridgeRunning,
-      bridgeRoot: this.bridgeRoot,
-    };
+  private async seedBridgeStorageFromDesktop(opts?: {
+    force?: boolean;
+  }): Promise<{ seeded: boolean; reason: string }> {
+    const desktopDir = this.authMgr.getDataDir();
+    if (!desktopDir) return { seeded: false, reason: "desktop_dir_missing" };
+    const bridgeDir = path.join(this.bridgeRoot, "user-data");
+    const srcPath = path.join(desktopDir, "User", "globalStorage", "storage.json");
+    const dstDir = path.join(bridgeDir, "User", "globalStorage");
+    const dstPath = path.join(dstDir, "storage.json");
+    if (getPlatformAdapter().fs.pathsEqual(path.resolve(srcPath), path.resolve(dstPath))) {
+      return { seeded: false, reason: "same_path" };
+    }
+    if (!opts?.force) {
+      const existingBridge = await this.bridgeAuthMgr
+        .readSession({ bypassCache: true })
+        .catch(() => null);
+      if (existingBridge) {
+        return { seeded: false, reason: "bridge_already_logged_in" };
+      }
+    }
+    const desktopSess = await this.authMgr.readSession({ bypassCache: true }).catch(() => null);
+    if (!desktopSess || !existsSync(srcPath)) {
+      return { seeded: false, reason: "desktop_not_logged_in" };
+    }
+    const raw = await readOwnedPrivateFile(srcPath, 8 * 1024 * 1024);
+    mkdirSync(dstDir, { recursive: true, mode: 0o700 });
+    const tmpPath = `${dstPath}.cortex-tmp-${randomBytes(6).toString("hex")}`;
+    writeFileSync(tmpPath, raw, { mode: 0o600 });
+    getPlatformAdapter().fs.replaceFileAtomicSync(tmpPath, dstPath, raw);
+    this.authCache.invalidate();
+    this.quotaCache.invalidate();
+    this.catalogCache.invalidate();
+    return { seeded: true, reason: "seeded_from_desktop" };
   }
 
-  async runAction(action: string): Promise<Record<string, unknown>> {
-    if (action !== "bootstrap_bridge_login") {
-      throw new CortexError("invalid_request", `未知 TRAE 操作: ${action}`);
-    }
-    this.authCache.invalidate();
-    this.bridgeHealthCache.invalidate();
-    this.quotaCache.invalidate();
+  private spawnBridgeSupervisor(mode: "background" | "visible"): void {
     const electronBin = findTraeElectronBin();
     if (!electronBin) {
       throw new CortexError(
         "channel_unavailable",
-        "未检测到 Trae CN 桌面端安装，无法启动隔离 Bridge 登录窗口（可设置 CORTEX_TRAE_ELECTRON_BIN）",
+        "未检测到 Trae CN 桌面端安装，无法启动隔离 Bridge（可设置 CORTEX_TRAE_ELECTRON_BIN）",
         { httpStatus: 503 },
       );
-    }
-    const cfg = this.ensureBridgeConfig();
-    if (await this.isBridgeProcessAlive(cfg.baseUrl)) {
-      return { ok: true, alreadyRunning: true, bridgeRoot: this.bridgeRoot, message: "隔离 Bridge 已在运行或启动中" };
     }
     const scriptPath = path.join(
       path.dirname(fileURLToPath(import.meta.url)),
@@ -365,6 +374,7 @@ export class TraeBackend implements Backend, BackendAdmin {
           ...process.env,
           TRAE_BRIDGE_ROOT: this.bridgeRoot,
           CORTEX_TRAE_ELECTRON_BIN: electronBin,
+          TRAE_BRIDGE_WINDOW_MODE: mode,
         },
         detached: true,
         stdio: ["ignore", outFd, outFd],
@@ -374,12 +384,192 @@ export class TraeBackend implements Backend, BackendAdmin {
     } finally {
       closeSync(outFd);
     }
+  }
+
+  private async controlBridgeWindow(
+    cfg: { baseUrl: string; token: string },
+    action: "show" | "hide",
+  ): Promise<{ ok: boolean; windowMode?: string }> {
+    const res = await this.fetchImpl(`${cfg.baseUrl}/window`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        ...(cfg.token ? { authorization: `Bearer ${cfg.token}` } : {}),
+      },
+      body: JSON.stringify({ action }),
+      signal: AbortSignal.timeout(5_000),
+    });
+    if (!res.ok) {
+      throw new CortexError("upstream_error", `TRAE Bridge 窗口控制失败 (HTTP ${res.status})`);
+    }
+    return (await res.json()) as { ok: boolean; windowMode?: string };
+  }
+
+  private async stopBridgeProcess(cfg: { baseUrl: string; token: string }): Promise<void> {
+    if (await this.isBridgeProcessAlive(cfg.baseUrl)) {
+      await this.fetchImpl(`${cfg.baseUrl}/shutdown`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          ...(cfg.token ? { authorization: `Bearer ${cfg.token}` } : {}),
+        },
+        body: JSON.stringify({ killElectron: true }),
+        signal: AbortSignal.timeout(5_000),
+      }).catch(() => {});
+      const deadline = Date.now() + 6_000;
+      while (Date.now() < deadline) {
+        if (!(await this.isBridgeProcessAlive(cfg.baseUrl))) break;
+        await new Promise((r) => setTimeout(r, 300));
+      }
+    }
+    const bridgeUserData = path.join(this.bridgeRoot, "user-data");
+    const pf = getPlatformAdapter();
+    const strayPid = await pf.process
+      .findProcessPidByArg(`--user-data-dir=${bridgeUserData}`)
+      .catch(() => null);
+    if (strayPid) {
+      pf.process.killProcessTree(strayPid, "SIGTERM");
+      await new Promise((r) => setTimeout(r, 500));
+    }
+    this.sessionCache.clear();
+    this.authCache.invalidate();
+    this.bridgeHealthCache.invalidate();
+    this.quotaCache.invalidate();
+    this.catalogCache.invalidate();
+  }
+
+  private async getBridgeHealthInfo(baseUrl: string): Promise<{
+    alive: boolean;
+    connected: boolean;
+    windowMode: "background" | "visible" | "stopped";
+  }> {
+    try {
+      const res = await this.fetchImpl(`${baseUrl}/health`, {
+        signal: AbortSignal.timeout(1_500),
+      });
+      if (!res.ok) return { alive: false, connected: false, windowMode: "stopped" };
+      const json = (await res.json()) as {
+        ok?: boolean;
+        windowMode?: string;
+        bridge?: { connected?: boolean };
+      };
+      if (!json.ok) return { alive: false, connected: false, windowMode: "stopped" };
+      return {
+        alive: true,
+        connected: Boolean(json.bridge?.connected),
+        windowMode: json.windowMode === "visible" ? "visible" : "background",
+      };
+    } catch {
+      return { alive: false, connected: false, windowMode: "stopped" };
+    }
+  }
+
+  async getExtraStatus(): Promise<Record<string, unknown>> {
+    const cfg = this.readBridgeConfig();
+    const [bridgeSess, desktopSess, health] = await Promise.all([
+      this.bridgeAuthMgr.readSession().catch(() => null),
+      this.authMgr.readSession().catch(() => null),
+      cfg
+        ? this.getBridgeHealthInfo(cfg.baseUrl)
+        : Promise.resolve({ alive: false, connected: false, windowMode: "stopped" as const }),
+    ]);
+    const accountMismatch = Boolean(
+      bridgeSess && desktopSess && bridgeSess.uid && desktopSess.uid && bridgeSess.uid !== desktopSess.uid,
+    );
     return {
-      ok: true,
-      alreadyRunning: false,
+      kind: "trae_bridge",
+      bridgeInitialized: Boolean(cfg),
+      bridgeLoggedIn: Boolean(bridgeSess),
+      desktopLoggedIn: Boolean(desktopSess),
+      accountMismatch,
+      bridgeRunning: health.connected || health.alive,
+      windowMode: health.windowMode,
       bridgeRoot: this.bridgeRoot,
-      message: "已自动初始化配置并拉起隔离 Trae CN 登录窗口，请扫码登录",
     };
+  }
+
+  async runAction(action: string): Promise<Record<string, unknown>> {
+    this.authCache.invalidate();
+    this.bridgeHealthCache.invalidate();
+    this.quotaCache.invalidate();
+
+    if (action === "start_bridge_background") {
+      const cfg = this.ensureBridgeConfig();
+      if (await this.isBridgeProcessAlive(cfg.baseUrl)) {
+        const res = await this.controlBridgeWindow(cfg, "hide").catch(() => ({ ok: false }));
+        return {
+          ok: true,
+          alreadyRunning: true,
+          windowMode: "background",
+          hidden: res.ok,
+          bridgeRoot: this.bridgeRoot,
+          message: "隔离 Bridge 已在后台运行",
+        };
+      }
+      const seed = await this.seedBridgeStorageFromDesktop();
+      this.spawnBridgeSupervisor("background");
+      return {
+        ok: true,
+        alreadyRunning: false,
+        seeded: seed.seeded,
+        windowMode: "background",
+        bridgeRoot: this.bridgeRoot,
+        message: seed.seeded
+          ? "已复用桌面登录态，并在后台静默启动 Bridge"
+          : "已在后台启动隔离 Bridge",
+      };
+    }
+
+    if (action === "hide_bridge_window") {
+      const cfg = this.readBridgeConfig();
+      if (!cfg || !(await this.isBridgeProcessAlive(cfg.baseUrl))) {
+        return { ok: true, windowMode: "stopped", message: "Bridge 当前未运行" };
+      }
+      await this.controlBridgeWindow(cfg, "hide");
+      return { ok: true, windowMode: "background", message: "已将 Bridge 窗口隐藏到后台" };
+    }
+
+    if (action === "sync_desktop_account") {
+      const desktopSess = await this.authMgr.readSession({ bypassCache: true }).catch(() => null);
+      if (!desktopSess) {
+        throw new CortexError("invalid_request", "未检测到已登录的桌面版 Trae CN，无法同步账号");
+      }
+      const cfg = this.ensureBridgeConfig();
+      await this.stopBridgeProcess(cfg);
+      await this.seedBridgeStorageFromDesktop({ force: true });
+      this.spawnBridgeSupervisor("background");
+      return {
+        ok: true,
+        synced: true,
+        windowMode: "background",
+        bridgeRoot: this.bridgeRoot,
+        message: "已同步桌面当前账号并在后台重启 Bridge",
+      };
+    }
+
+    if (action === "show_bridge_window" || action === "bootstrap_bridge_login") {
+      const cfg = this.ensureBridgeConfig();
+      if (await this.isBridgeProcessAlive(cfg.baseUrl)) {
+        await this.controlBridgeWindow(cfg, "show");
+        return {
+          ok: true,
+          alreadyRunning: true,
+          windowMode: "visible",
+          bridgeRoot: this.bridgeRoot,
+          message: "已唤出后台 Bridge 窗口",
+        };
+      }
+      this.spawnBridgeSupervisor("visible");
+      return {
+        ok: true,
+        alreadyRunning: false,
+        windowMode: "visible",
+        bridgeRoot: this.bridgeRoot,
+        message: "已打开隔离 Trae CN 窗口，登录后可隐藏到后台运行",
+      };
+    }
+
+    throw new CortexError("invalid_request", `未知 TRAE 操作: ${action}`);
   }
 
   private readBridgeConfig(): { baseUrl: string; token: string; connectSessionId: string } | null {
@@ -431,7 +621,10 @@ export class TraeBackend implements Backend, BackendAdmin {
     }
   }
 
-  private async ensureBridgeRunning(cfg: { baseUrl: string }): Promise<void> {
+  private async ensureBridgeRunning(
+    cfg: { baseUrl: string },
+    mode: "background" | "visible" = "background",
+  ): Promise<void> {
     if (await this.checkBridgeHealth(cfg.baseUrl)) return;
     if (!this.autoStartBridge) {
       throw new CortexError("channel_unavailable", "TRAE Bridge 未运行", {
@@ -441,35 +634,10 @@ export class TraeBackend implements Backend, BackendAdmin {
     }
     if (this.startLock) return this.startLock;
     this.startLock = (async () => {
-      const electronBin = findTraeElectronBin();
-      if (!electronBin) {
-        throw new CortexError("channel_unavailable", "未找到 Trae CN Electron 可执行文件", {
-          httpStatus: 503,
-        });
+      if (!(await this.bridgeAuthMgr.readSession({ bypassCache: true }).catch(() => null))) {
+        await this.seedBridgeStorageFromDesktop().catch(() => {});
       }
-      const scriptPath = path.join(
-        path.dirname(fileURLToPath(import.meta.url)),
-        "bridge-runtime",
-        "bridge.mjs",
-      );
-      const logsDir = path.join(this.bridgeRoot, "logs");
-      mkdirSync(logsDir, { recursive: true, mode: 0o700 });
-      const outFd = openSync(path.join(logsDir, "supervisor.log"), "a", 0o600);
-      try {
-        const child = spawn(process.execPath, [scriptPath], {
-          env: {
-            ...process.env,
-            TRAE_BRIDGE_ROOT: this.bridgeRoot,
-            CORTEX_TRAE_ELECTRON_BIN: electronBin,
-          },
-          detached: true,
-          stdio: ["ignore", outFd, outFd],
-          windowsHide: true,
-        });
-        child.unref();
-      } finally {
-        closeSync(outFd);
-      }
+      this.spawnBridgeSupervisor(mode);
       const deadline = Date.now() + 45_000;
       while (Date.now() < deadline) {
         await new Promise((r) => setTimeout(r, 800));
@@ -689,18 +857,24 @@ export class TraeBackend implements Backend, BackendAdmin {
     return this.authCache.getOrFetch("auth", async () => {
       const bridgeSess = await this.bridgeAuthMgr.readSession().catch(() => null);
       const cfg = this.readBridgeConfig();
-      const bridgeUp = cfg
-        ? await this.bridgeHealthCache.getOrFetch(cfg.baseUrl, () => this.checkBridgeHealth(cfg.baseUrl))
-        : false;
-      if (bridgeSess) {
-        const identityParts = [bridgeSess.username, bridgeSess.mobile || bridgeSess.email].filter(
+      const health = cfg
+        ? await this.getBridgeHealthInfo(cfg.baseUrl)
+        : { alive: false, connected: false, windowMode: "stopped" as const };
+      const formatIdentity = (sess: TraeAuthSession) => {
+        const identityParts = [sess.username, sess.mobile || sess.email].filter(
           (x): x is string => Boolean(x && x.trim()),
         );
-        const identity =
-          identityParts.length > 0
-            ? identityParts.join(" · ")
-            : `UID ${bridgeSess.uid ? bridgeSess.uid.slice(-6) : "cn"}`;
-        const stateTag = bridgeUp ? "在线" : "已登录";
+        return identityParts.length > 0
+          ? identityParts.join(" · ")
+          : `UID ${sess.uid ? sess.uid.slice(-6) : "cn"}`;
+      };
+      if (bridgeSess) {
+        const identity = formatIdentity(bridgeSess);
+        const stateTag = health.connected
+          ? health.windowMode === "visible"
+            ? "窗口显示中"
+            : "后台在线"
+          : "已登录（按需后台启动）";
         const suffix = bridgeSess.planTier ? `${bridgeSess.planTier} · ${stateTag}` : stateTag;
         return {
           authenticated: true,
@@ -710,12 +884,17 @@ export class TraeBackend implements Backend, BackendAdmin {
       }
       const desktopSess = await this.authMgr.readSession().catch(() => null);
       if (desktopSess) {
+        const identity = formatIdentity(desktopSess);
+        const suffix = desktopSess.planTier
+          ? `${desktopSess.planTier} · 复用桌面登录（按需后台启动）`
+          : "复用桌面登录（按需后台启动）";
         return {
-          authenticated: false,
-          accountLabel: "隔离 Bridge 未登录（请在配置中启动登录）",
+          authenticated: true,
+          accountLabel: `${identity} · ${suffix}`,
+          ...(desktopSess.expiresAtMs > 0 ? { expiresAt: desktopSess.expiresAtMs } : {}),
         };
       }
-      return { authenticated: false, accountLabel: "未登录 Trae（请启动隔离 Bridge 登录）" };
+      return { authenticated: false, accountLabel: "未登录 Trae（请登录桌面端或打开窗口扫码）" };
     });
   }
 
@@ -781,20 +960,35 @@ export class TraeBackend implements Backend, BackendAdmin {
   }
 
   async *execute(resolved: ResolvedBackendRequest): AsyncIterable<CanonicalEvent> {
-    const cfg = this.readBridgeConfig();
-    const bridgeSess = cfg
-      ? await this.bridgeAuthMgr.getValidSession().catch(() => null)
+    const cfg = this.readBridgeConfig() ?? (this.bridgeUrlOverride ? null : this.ensureBridgeConfig());
+    let bridgeSess = cfg
+      ? await this.bridgeAuthMgr.readSession().catch(() => null)
       : null;
+
+    if (cfg && !this.bridgeUrlOverride && !bridgeSess) {
+      const running = await this.isBridgeProcessAlive(cfg.baseUrl);
+      if (!running) {
+        const seeded = await this.seedBridgeStorageFromDesktop().catch(() => ({
+          seeded: false,
+          reason: "error",
+        }));
+        if (seeded.seeded) {
+          bridgeSess = await this.bridgeAuthMgr.readSession({ bypassCache: true }).catch(() => null);
+        }
+      }
+    }
 
     if (!cfg || (!this.bridgeUrlOverride && !bridgeSess)) {
       throw new CortexError(
         "channel_unavailable",
-        "TRAE Bridge 尚未完成隔离登录：请前往管理台「渠道 → TRAE → 配置」点击「启动隔离 Bridge 登录」扫码登录",
+        "TRAE 未登录：请先登录 Trae CN 桌面端，或在管理台「渠道 → TRAE → 配置」打开窗口扫码登录一次",
         { httpStatus: 503, retryable: false },
       );
     }
 
-    const activeSess = bridgeSess ?? (await this.authMgr.getValidSession());
+    const activeSess = this.bridgeUrlOverride
+      ? (bridgeSess ?? (await this.authMgr.readSession()))
+      : bridgeSess;
     if (!activeSess) {
       throw new CortexError("auth_required", "未找到有效 Trae 登录态", { httpStatus: 401 });
     }

@@ -2,7 +2,6 @@
 // Lives permanently under data/trae-bridge/ (never deleted by cleanup scripts).
 // Spawns unmodified official Electron with isolated HOME / user-data-dir / extensions-dir,
 // then bridges local loopback HTTP <-> window.vscode.ahaIpc("ai-agent") via CDP.
-import { spawn } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
@@ -20,8 +19,8 @@ const extDir = path.join(ROOT, "extensions");
 const logsDir = path.join(ROOT, "logs");
 fs.mkdirSync(logsDir, { recursive: true, mode: 0o700 });
 const logPath = path.join(logsDir, "bridge.log");
-const electronOut = fs.openSync(path.join(logsDir, "electron-stdout.log"), "a", 0o600);
-const electronErr = fs.openSync(path.join(logsDir, "electron-stderr.log"), "a", 0o600);
+const electronOutPath = path.join(logsDir, "electron-stdout.log");
+const electronErrPath = path.join(logsDir, "electron-stderr.log");
 
 function log(...args) {
   const line = `[${new Date().toISOString()}] ${args.map((a) => (typeof a === "string" ? a : JSON.stringify(a))).join(" ")}\n`;
@@ -32,6 +31,39 @@ function log(...args) {
 let electronChild = null;
 let electronExited = null;
 let adoptedElectron = false;
+let directElectronPid = false;
+let realElectronPid = null;
+let windowMode = process.env.TRAE_BRIDGE_WINDOW_MODE === "visible" ? "visible" : "background";
+
+function isPidAlive(pid) {
+  if (!pid || !Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function resolveElectronPid() {
+  if (realElectronPid && isPidAlive(realElectronPid)) return realElectronPid;
+  if (directElectronPid && electronChild?.pid && isPidAlive(electronChild.pid)) {
+    realElectronPid = electronChild.pid;
+    return realElectronPid;
+  }
+  const found = await pf.process.findProcessPidByArg(`--user-data-dir=${userDataDir}`);
+  if (found) realElectronPid = found;
+  return found;
+}
+
+async function enforceHiddenIfBackground() {
+  if (windowMode !== "background") return;
+  const pid = await resolveElectronPid();
+  if (pid) {
+    const ok = await pf.process.setProcessWindowVisibility(pid, "hidden");
+    if (ok) log(`hid isolated Electron window pid=${pid}`);
+  }
+}
 
 async function probeExistingCdp(timeoutMs = 2000) {
   return new Promise((resolve) => {
@@ -56,8 +88,10 @@ async function startElectron() {
   const existing = await probeExistingCdp();
   if (existing) {
     adoptedElectron = true;
+    directElectronPid = false;
     electronChild = { pid: null, exitCode: null, adopted: true };
     log("adopted existing isolated Electron via CDP port", cfg.cdpPort, existing.Browser || "");
+    void enforceHiddenIfBackground();
     return;
   }
   if (!ELECTRON_BIN) {
@@ -78,26 +112,38 @@ async function startElectron() {
     "--remote-allow-origins=*",
     "--no-first-run",
     "--no-default-browser-check",
+    "--disable-background-timer-throttling",
+    "--disable-backgrounding-occluded-windows",
+    "--disable-renderer-backgrounding",
   ];
-  electronChild = spawn(ELECTRON_BIN, args, {
+  const launched = pf.process.spawnGuiApp(ELECTRON_BIN, args, {
     env,
     cwd: homeDir,
-    stdio: ["ignore", electronOut, electronErr],
-    ...pf.process.guiSpawnOptions,
+    stdoutPath: electronOutPath,
+    stderrPath: electronErrPath,
+    mode: windowMode,
   });
+  electronChild = launched.child;
+  directElectronPid = launched.directPid;
+  realElectronPid = launched.directPid ? launched.child.pid : null;
   electronExited = new Promise((resolve) => electronChild.once("exit", (code, signal) => resolve({ code, signal })));
   electronChild.once("exit", (code, signal) => {
     log("electron exited", { code, signal });
     if (code && code !== 0) {
       try {
-        const stderrText = fs.readFileSync(path.join(logsDir, "electron-stderr.log"), "utf8");
+        const stderrText = fs.readFileSync(electronErrPath, "utf8");
         const tail = stderrText.trim().split(/\r?\n/).slice(-20).join("\n");
         if (tail) log("electron stderr tail:\n" + tail);
       } catch {}
     }
     shutdownBridge("electron exited");
   });
-  log(`electron spawned pid=${electronChild.pid} bin=${ELECTRON_BIN}`);
+  log(`electron spawned mode=${windowMode} directPid=${directElectronPid} pid=${electronChild.pid} bin=${ELECTRON_BIN}`);
+  if (windowMode === "background") {
+    for (const delay of [1500, 4000]) {
+      setTimeout(() => { void enforceHiddenIfBackground(); }, delay).unref();
+    }
+  }
 }
 
 let shuttingDown = false;
@@ -332,6 +378,7 @@ async function connectCdpSinglePass() {
       if (r === "ok" || r === "already") {
         pageBridgeReady = true;
         log("bridge injected on target", t.url, r);
+        void enforceHiddenIfBackground();
         return c;
       }
     } catch (e) {
@@ -421,9 +468,10 @@ server = http.createServer(async (req, res) => {
       const harnessHttp = await probeHarnessHttp();
       return sendJson(res, 200, {
         ok: true,
-        electronPid: electronChild && electronChild.exitCode === null && !adoptedElectron ? electronChild.pid : null,
+        electronPid: realElectronPid ?? (electronChild && electronChild.exitCode === null && !adoptedElectron ? electronChild.pid : null),
         adoptedElectron,
         electronExitCode: electronChild ? electronChild.exitCode : null,
+        windowMode,
         bridge,
         harnessHttp,
       });
@@ -433,6 +481,37 @@ server = http.createServer(async (req, res) => {
     if (origin && !String(origin).startsWith("http://127.0.0.1")) return sendJson(res, 403, { error: "origin rejected" });
     const auth = req.headers.authorization || "";
     if (auth !== `Bearer ${cfg.bridgeToken}`) return sendJson(res, 401, { error: "unauthorized" });
+
+    if (u.pathname === "/window" && req.method === "POST") {
+      const body = await readBody(req);
+      const action = body.action === "show" ? "show" : "hide";
+      windowMode = action === "show" ? "visible" : "background";
+      const pid = await resolveElectronPid();
+      const ok = pid
+        ? await pf.process.setProcessWindowVisibility(pid, action === "show" ? "visible" : "hidden")
+        : false;
+      log(`window action=${action} pid=${pid} ok=${ok}`);
+      return sendJson(res, 200, { ok, windowMode, pid });
+    }
+
+    if (u.pathname === "/shutdown" && req.method === "POST") {
+      const body = await readBody(req).catch(() => ({}));
+      const killElectron = body.killElectron !== false;
+      let killedPid = null;
+      if (killElectron) {
+        const pid = await pf.process.findProcessPidByArg(`--user-data-dir=${userDataDir}`);
+        if (pid) {
+          killedPid = pid;
+          pf.process.killProcessTree(pid, "SIGTERM");
+          setTimeout(() => {
+            if (isPidAlive(pid)) pf.process.killProcessTree(pid, "SIGKILL");
+          }, 4000).unref();
+        }
+      }
+      sendJson(res, 200, { ok: true, killedPid });
+      setTimeout(() => shutdownBridge("requested via /shutdown"), 80).unref();
+      return;
+    }
 
     if (u.pathname === "/rpc" && req.method === "POST") {
       const body = await readBody(req);

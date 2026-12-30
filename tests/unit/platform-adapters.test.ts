@@ -176,6 +176,12 @@ describe("platform adapters registry and dual-platform isolation", () => {
       ),
       "D:\\Trae CN\\Trae.exe",
     );
+
+    for (const adapter of [darwinPlatformAdapter, win32PlatformAdapter]) {
+      assert.equal(typeof adapter.process.spawnGuiApp, "function");
+      assert.equal(typeof adapter.process.findProcessPidByArg, "function");
+      assert.equal(typeof adapter.process.setProcessWindowVisibility, "function");
+    }
   });
 
   it("locates PhanthyWork, LobsterAI, WorkBuddy, Antigravity, and Codex cleanly on both platforms", () => {

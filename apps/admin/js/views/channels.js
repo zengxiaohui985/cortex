@@ -112,14 +112,93 @@ export async function mount(root, ctx, refreshTry = 0) {
     const stopPoll = () => { if (pollTimer) { clearInterval(pollTimer); pollTimer = null; } };
     const EXTRA_SECTION_HANDLERS = {
       trae_bridge: {
-        render: (ch) => `<div class="kv-row"><span class="kv-k">隔离 Bridge</span><span class="kv-v">${ch.extra.bridgeLoggedIn ? (ch.extra.bridgeRunning ? "已登录 · 运行中" : "已登录（按需拉起）") : "未登录（请点击下方按钮启动隔离窗口扫码登录）"}</span></div>
-          <div class="kv-row"><span class="kv-k">Bridge 目录</span><span class="kv-v mono" style="font-size:11px;">${escHtml(ch.extra.bridgeRoot || "")}</span></div>
-          <div style="margin-top:12px;"><button class="btn" id="cd-trae-boot" style="width:100%;">${ch.extra.bridgeLoggedIn ? "重启 / 打开隔离 Bridge" : "启动隔离 Bridge 登录"}</button></div>`,
+        render: (ch) => {
+          const ex = ch.extra || {};
+          const runText = ex.bridgeRunning
+            ? ex.windowMode === "visible"
+              ? "窗口显示中"
+              : "后台运行中"
+            : "未启动（推理时自动后台启动）";
+          const authText = ex.bridgeLoggedIn
+            ? ex.accountMismatch
+              ? "已登录（与桌面当前账号不一致）"
+              : "已登录（独立隔离副本）"
+            : ex.desktopLoggedIn
+              ? "桌面已登录（启动自动复用，免扫码）"
+              : "未登录（需扫码一次）";
+          const btns = [];
+          if (!ex.bridgeRunning && ex.desktopLoggedIn) {
+            btns.push(`<button class="btn btn-primary" id="cd-trae-bg" style="flex:1;">后台启动（免扫码）</button>`);
+            btns.push(`<button class="btn" id="cd-trae-show">打开窗口</button>`);
+          } else if (!ex.bridgeRunning) {
+            btns.push(`<button class="btn btn-primary" id="cd-trae-show" style="flex:1;">打开窗口扫码登录</button>`);
+          } else if (ex.windowMode === "visible") {
+            btns.push(`<button class="btn btn-primary" id="cd-trae-hide" style="flex:1;">隐藏到后台</button>`);
+          } else {
+            btns.push(`<button class="btn" id="cd-trae-show" style="flex:1;">打开窗口（扫码/排障）</button>`);
+          }
+          if (ex.desktopLoggedIn && (ex.bridgeLoggedIn || ex.accountMismatch)) {
+            btns.push(`<button class="btn" id="cd-trae-sync">同步桌面账号</button>`);
+          }
+          return `<div class="kv-row"><span class="kv-k">后台 Bridge</span><span class="kv-v">${escHtml(runText)}</span></div>
+            <div class="kv-row"><span class="kv-k">登录状态</span><span class="kv-v"${ex.accountMismatch ? ' style="color:var(--amber);"' : ""}>${escHtml(authText)}</span></div>
+            <div class="kv-row"><span class="kv-k">Bridge 目录</span><span class="kv-v mono" style="font-size:11px;">${escHtml(ex.bridgeRoot || "")}</span></div>
+            <div class="notice-strip" style="margin-top:10px;"><span>日常在后台静默运行，不会弹窗打扰；请勿手动关闭隔离窗口（若关闭，下次请求会自动在后台重拉）。</span></div>
+            <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap;">${btns.join("")}</div>`;
+        },
         bind: (ch) => {
-          document.getElementById("cd-trae-boot")?.addEventListener("click", async () => {
+          const ex = ch.extra || {};
+          const startLoginHidePoll = () => {
+            stopPoll();
+            pollTimer = setInterval(async () => {
+              if (!document.getElementById("cd-trae-show") && !document.getElementById("cd-trae-hide")) {
+                stopPoll();
+                return;
+              }
+              try {
+                const fresh = await apiGet("/channels");
+                const latest = (fresh.items || []).find((x) => x.id === ch.id);
+                if (latest?.extra?.bridgeLoggedIn && latest?.extra?.bridgeRunning) {
+                  stopPoll();
+                  await apiPost(`/channels/${encodeURIComponent(ch.id)}/action`, { action: "hide_bridge_window" }).catch(() => {});
+                  ctx.toast("Trae 登录成功，已自动隐藏到后台运行");
+                  ctx.closeDrawer();
+                  mount(root, ctx);
+                }
+              } catch {
+                stopPoll();
+              }
+            }, 2500);
+          };
+          document.getElementById("cd-trae-bg")?.addEventListener("click", async () => {
             try {
-              const r = await apiPost(`/channels/${encodeURIComponent(ch.id)}/action`, { action: "bootstrap_bridge_login" });
-              ctx.toast(r.message || "已启动隔离 Bridge");
+              const r = await apiPost(`/channels/${encodeURIComponent(ch.id)}/action`, { action: "start_bridge_background" });
+              ctx.toast(r.message || "已在后台启动 Bridge");
+              ctx.closeDrawer();
+              mount(root, ctx);
+            } catch (err) { ctx.toast(err.message); }
+          });
+          document.getElementById("cd-trae-show")?.addEventListener("click", async () => {
+            try {
+              const r = await apiPost(`/channels/${encodeURIComponent(ch.id)}/action`, { action: "show_bridge_window" });
+              ctx.toast(r.message || "已打开 Bridge 窗口");
+              if (!ex.bridgeLoggedIn) startLoginHidePoll();
+            } catch (err) { ctx.toast(err.message); }
+          });
+          document.getElementById("cd-trae-hide")?.addEventListener("click", async () => {
+            try {
+              const r = await apiPost(`/channels/${encodeURIComponent(ch.id)}/action`, { action: "hide_bridge_window" });
+              ctx.toast(r.message || "已隐藏到后台");
+              ctx.closeDrawer();
+              mount(root, ctx);
+            } catch (err) { ctx.toast(err.message); }
+          });
+          document.getElementById("cd-trae-sync")?.addEventListener("click", async () => {
+            try {
+              const r = await apiPost(`/channels/${encodeURIComponent(ch.id)}/action`, { action: "sync_desktop_account" });
+              ctx.toast(r.message || "已同步桌面账号并在后台重启 Bridge");
+              ctx.closeDrawer();
+              mount(root, ctx);
             } catch (err) { ctx.toast(err.message); }
           });
         },

@@ -1,3 +1,5 @@
+import type { ChildProcess } from "node:child_process";
+
 export type SupportedPlatform = "darwin" | "win32";
 
 export interface ListeningProcessPort {
@@ -59,6 +61,14 @@ export interface PlatformCliAdapter {
   buildServicePathEnv(nodeBin: string, env?: NodeJS.ProcessEnv): string;
 }
 
+export interface GuiSpawnOptions {
+  env: NodeJS.ProcessEnv;
+  cwd: string;
+  stdoutPath: string;
+  stderrPath: string;
+  mode: "background" | "visible";
+}
+
 export interface PlatformProcessAdapter {
   readonly guiSpawnOptions: { detached: boolean; windowsHide: boolean };
   readonly baseSystemEnvKeys: readonly string[];
@@ -69,6 +79,13 @@ export interface PlatformProcessAdapter {
     homeDir: string,
     opts?: { ensureDirs?: boolean },
   ): NodeJS.ProcessEnv;
+  spawnGuiApp(
+    binPath: string,
+    args: string[],
+    opts: GuiSpawnOptions,
+  ): { child: ChildProcess; directPid: boolean };
+  findProcessPidByArg(requiredArg: string, excludeArg?: string): Promise<number | null>;
+  setProcessWindowVisibility(pid: number, visibility: "hidden" | "visible"): Promise<boolean>;
 }
 
 export interface PlatformDesktopAdapter {

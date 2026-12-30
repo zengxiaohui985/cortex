@@ -272,7 +272,7 @@ export class TraeAuthManager {
     return this.dataDirOverride ?? findTraeDataDir();
   }
 
-  async readSession(): Promise<TraeAuthSession | null> {
+  async readSession(opts?: { bypassCache?: boolean }): Promise<TraeAuthSession | null> {
     const dataDir = this.getDataDir();
     const resourcesDir = this.resourcesDirOverride ?? findTraeAppResourcesDir();
     if (!dataDir || !resourcesDir) return null;
@@ -280,7 +280,12 @@ export class TraeAuthManager {
     if (!existsSync(storagePath)) return null;
 
     const st = statSync(storagePath);
-    if (this.cached && this.cached.mtimeMs === st.mtimeMs && this.cached.size === st.size) {
+    if (
+      !opts?.bypassCache &&
+      this.cached &&
+      this.cached.mtimeMs === st.mtimeMs &&
+      this.cached.size === st.size
+    ) {
       return this.cached.session;
     }
 
@@ -391,18 +396,13 @@ export class TraeAuthManager {
     return session;
   }
 
+  /**
+   * Read-only session access: NEVER calls ExchangeToken from Node.
+   * Token refresh is owned exclusively by the official Electron main process
+   * that loaded this profile's storage.json.
+   */
   async getValidSession(opts?: { forceRefresh?: boolean }): Promise<TraeAuthSession | null> {
-    const sess = await this.readSession();
-    if (!sess) return null;
-    const nearExpiry = sess.expiresAtMs > 0 && sess.expiresAtMs <= Date.now() + 5 * 60_000;
-    if ((opts?.forceRefresh || nearExpiry) && sess.refreshToken) {
-      try {
-        return await this.refresh(sess);
-      } catch {
-        return opts?.forceRefresh ? null : sess;
-      }
-    }
-    return sess;
+    return this.readSession({ bypassCache: opts?.forceRefresh });
   }
 
   private async refresh(base: TraeAuthSession): Promise<TraeAuthSession> {

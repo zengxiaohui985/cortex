@@ -1,8 +1,10 @@
-import { execFile, execFileSync } from "node:child_process";
+import { execFile, execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  closeSync,
   existsSync,
   mkdirSync,
+  openSync,
   readFileSync,
   realpathSync,
   renameSync,
@@ -395,6 +397,101 @@ export const darwinPlatformAdapter: PlatformAdapter = {
         ...baseEnv,
         HOME: homeDir,
       };
+    },
+    spawnGuiApp(
+      binPath: string,
+      args: string[],
+      opts: {
+        env: NodeJS.ProcessEnv;
+        cwd: string;
+        stdoutPath: string;
+        stderrPath: string;
+        mode: "background" | "visible";
+      },
+    ): { child: ChildProcess; directPid: boolean } {
+      const appMatch = /^(.+\.app)\/Contents\/MacOS\/[^/]+$/.exec(binPath);
+      if (opts.mode === "background" && appMatch) {
+        const appBundle = appMatch[1];
+        const openArgs = ["-n", "-j", "-g", "-W", "-a", appBundle];
+        for (const [k, v] of Object.entries(opts.env)) {
+          if (v === undefined || k === "ELECTRON_RUN_AS_NODE") continue;
+          if (k === "HOME" || k === "HARNESS_LISTEN_ADDR" || process.env[k] !== v) {
+            openArgs.push("--env", `${k}=${v}`);
+          }
+        }
+        openArgs.push("-o", opts.stdoutPath, "--stderr", opts.stderrPath, "--args", ...args);
+        const child = spawn("/usr/bin/open", openArgs, {
+          cwd: opts.cwd,
+          stdio: "ignore",
+          detached: true,
+        });
+        return { child, directPid: false };
+      }
+      const outFd = openSync(opts.stdoutPath, "a", 0o600);
+      const errFd = openSync(opts.stderrPath, "a", 0o600);
+      try {
+        const child = spawn(binPath, args, {
+          env: opts.env,
+          cwd: opts.cwd,
+          stdio: ["ignore", outFd, errFd],
+          detached: true,
+          windowsHide: false,
+        });
+        return { child, directPid: true };
+      } finally {
+        closeSync(outFd);
+        closeSync(errFd);
+      }
+    },
+    async findProcessPidByArg(
+      requiredArg: string,
+      excludeArg: string = "--type=",
+    ): Promise<number | null> {
+      if (!requiredArg) return null;
+      const out = await new Promise<string>((resolve) => {
+        execFile(
+          "/bin/ps",
+          ["-ax", "-o", "pid=,command="],
+          { timeout: 4_000, maxBuffer: 4 * 1024 * 1024 },
+          (err, stdout) => resolve(err ? "" : String(stdout)),
+        );
+      });
+      for (const line of out.split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (!trimmed || !trimmed.includes(requiredArg)) continue;
+        if (excludeArg && trimmed.includes(excludeArg)) continue;
+        const m = /^(\d+)\s+/.exec(trimmed);
+        if (!m) continue;
+        const pid = Number(m[1]);
+        if (Number.isInteger(pid) && pid > 0) return pid;
+      }
+      return null;
+    },
+    async setProcessWindowVisibility(
+      pid: number,
+      visibility: "hidden" | "visible",
+    ): Promise<boolean> {
+      if (!Number.isInteger(pid) || pid <= 0) return false;
+      const actionJs =
+        visibility === "hidden" ? "app.hide();" : "app.unhide(); app.activateWithOptions(3);";
+      const script = [
+        'ObjC.import("AppKit");',
+        `var app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(${pid});`,
+        "if (app && !app.isNil()) {",
+        `  ${actionJs}`,
+        '  "ok";',
+        "} else {",
+        '  "miss";',
+        "}",
+      ].join(" ");
+      try {
+        const { stdout } = await execFileAsync("/usr/bin/osascript", ["-l", "JavaScript", "-e", script], {
+          timeout: 4_000,
+        });
+        return stdout.trim() === "ok";
+      } catch {
+        return false;
+      }
     },
   },
 

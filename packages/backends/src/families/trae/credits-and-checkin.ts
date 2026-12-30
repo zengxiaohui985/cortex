@@ -38,7 +38,7 @@ export async function fetchTraeCredits(
   let res = await doCall(sess);
   if (res.status === 401) {
     const refreshed = await authMgr.getValidSession({ forceRefresh: true });
-    if (refreshed) res = await doCall(refreshed);
+    if (refreshed && refreshed.jwt !== sess.jwt) res = await doCall(refreshed);
   }
   if (!res.ok) {
     return { type: "usage_only", label: "额度查询失败", detail: `HTTP ${res.status}` };
@@ -130,7 +130,7 @@ export async function runTraeCheckin(
   let statusRes = await post("status", curSess);
   if (statusRes.status === 401) {
     const ref = await authMgr.getValidSession({ forceRefresh: true });
-    if (ref) {
+    if (ref && ref.jwt !== curSess.jwt) {
       curSess = ref;
       statusRes = await post("status", curSess);
     }

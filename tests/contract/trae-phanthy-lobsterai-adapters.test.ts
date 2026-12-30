@@ -14,6 +14,7 @@ import type { CanonicalEvent, CanonicalRequest } from "@cortex/contracts";
 import { startCortexGateway } from "../../apps/gateway/src/main.ts";
 import { TraeAuthManager } from "../../packages/backends/src/families/trae/auth.ts";
 import { parseTraeBridgeModelList } from "../../packages/backends/src/families/trae/catalog.ts";
+import { fetchTraeCredits } from "../../packages/backends/src/families/trae/credits-and-checkin.ts";
 import {
   LOBSTERAI_OFFICIAL_SYSTEM_PROMPT,
   encodeLobsterAIExternalUserMessage,
@@ -710,8 +711,8 @@ describe("real TRAE, PhanthyWork, LobsterAI adapters & zero fake metrics", () =>
       assert.ok(bootCfg.connectSessionId.length >= 10);
 
       const authStatus = await backend.getAuthStatus();
-      assert.equal(authStatus.authenticated, false);
-      assert.ok(authStatus.accountLabel.includes("隔离 Bridge 未登录"));
+      assert.equal(authStatus.authenticated, true);
+      assert.ok(authStatus.accountLabel.includes("复用桌面登录"));
 
       calledUrls.length = 0;
       await assert.rejects(
@@ -734,7 +735,11 @@ describe("real TRAE, PhanthyWork, LobsterAI adapters & zero fake metrics", () =>
         (err: unknown) =>
           Boolean(err && typeof err === "object" && (err as { code?: string }).code === "channel_unavailable"),
       );
-      assert.deepEqual(calledUrls, [], "execute() must NEVER call Direct HTTP or any remote URL before Bridge login");
+      assert.deepEqual(
+        calledUrls.filter((u) => !u.startsWith("http://127.0.0.1:61915/health")),
+        [],
+        "execute() must NEVER call Direct HTTP or any remote URL before Bridge login",
+      );
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
@@ -1412,7 +1417,7 @@ describe("real TRAE, PhanthyWork, LobsterAI adapters & zero fake metrics", () =>
       fetchImpl: async () => new Response(JSON.stringify({ ok: false }), { status: 503 }),
     });
     const traeStatus = await traeBackend.getAuthStatus();
-    assert.equal(traeStatus.accountLabel, "曾同学 · 158******15 · Free · 已登录");
+    assert.equal(traeStatus.accountLabel, "曾同学 · 158******15 · Free · 已登录（按需后台启动）");
     fs.rmSync(traeTmp, { recursive: true, force: true });
 
     // 2. LobsterAI kv['auth_user'] nickname + personal mode
@@ -1869,5 +1874,171 @@ describe("real TRAE, PhanthyWork, LobsterAI adapters & zero fake metrics", () =>
     assert.equal(phModels.find((m) => m.id === "Phano-6.3a")?.paidOnly, true);
     assert.equal(phModels.find((m) => m.id === "Phano-6.3a")?.paidLabel, "Ultra");
     assert.equal(Boolean(phModels.find((m) => m.id === "glm-5.3-flash")?.paidOnly), false);
+  });
+
+  it("TRAE reuses desktop storage.json read-only, never calls ExchangeToken, and controls /window & /shutdown", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cortex-trae-bg-"));
+    const desktopDir = path.join(tmp, "desktop");
+    const bridgeRoot = path.join(tmp, "bridge");
+    const desktopStorageDir = path.join(desktopDir, "User", "globalStorage");
+    fs.mkdirSync(desktopStorageDir, { recursive: true });
+    const srcStoragePath = path.join(desktopStorageDir, "storage.json");
+    const makePlainStorage = (uid: string, jwt: string) =>
+      JSON.stringify({
+        "iCubeAuthInfo://icube.cloudide": JSON.stringify({
+          userId: uid,
+          token: jwt,
+          refreshToken: `ref-${uid}`,
+          expiredAt: Date.now() + 60_000, // within 5m near-expiry window
+        }),
+        device_id: "dev-shared",
+      });
+    fs.writeFileSync(srcStoragePath, makePlainStorage("uid-desk", "jwt-v1"), "utf8");
+    const srcBefore = fs.readFileSync(srcStoragePath, "utf8");
+
+    try {
+      const calls: Array<{ url: string; method?: string; body?: unknown; auth?: string | null }> = [];
+      let bridgeAlive = true;
+      let creditsCall = 0;
+      const fakeFetch: typeof fetch = async (input, init) => {
+        const url = String(input);
+        const h = new Headers(init?.headers);
+        calls.push({
+          url,
+          method: init?.method,
+          body: init?.body ? JSON.parse(String(init.body)) : undefined,
+          auth: h.get("authorization"),
+        });
+        if (url.includes("/oauth/ExchangeToken")) {
+          throw new Error("Node must NEVER call ExchangeToken!");
+        }
+        if (url.endsWith("/ide_user_ent_usage")) {
+          creditsCall += 1;
+          if (creditsCall === 1) {
+            // Simulate official Electron refreshing storage.json on disk after 401
+            fs.writeFileSync(srcStoragePath, makePlainStorage("uid-desk", "jwt-v2"), "utf8");
+            return new Response("unauthorized", { status: 401 });
+          }
+          return new Response(
+            JSON.stringify({ code: 0, total_balance: 500, user_entitlement_pack_list: [] }),
+            { status: 200 },
+          );
+        }
+        if (url.endsWith("/health")) {
+          if (!bridgeAlive) return new Response("down", { status: 503 });
+          return new Response(
+            JSON.stringify({ ok: true, windowMode: "background", bridge: { connected: true } }),
+            { status: 200 },
+          );
+        }
+        if (url.endsWith("/window")) {
+          const b = JSON.parse(String(init?.body || "{}")) as { action?: string };
+          return new Response(
+            JSON.stringify({ ok: true, windowMode: b.action === "show" ? "visible" : "background" }),
+            { status: 200 },
+          );
+        }
+        if (url.endsWith("/shutdown")) {
+          bridgeAlive = false;
+          return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        }
+        return new Response("not found", { status: 404 });
+      };
+
+      const makeProduct = () => ({
+        packageType: "TRAE_CN" as const,
+        line: "trae" as const,
+        solo: false,
+        accountHost: "https://api.trae.cn",
+        agentHost: "https://trae-api-cn.mchost.guru",
+        clientVersion: "3.4.38",
+        ideVersionCode: "20261124",
+        resourcesDir: tmp,
+      });
+
+      const deskAuth = new TraeAuthManager({ dataDir: desktopDir, fetchImpl: fakeFetch });
+      deskAuth.readSession = async (opts) => {
+        const raw = JSON.parse(fs.readFileSync(srcStoragePath, "utf8")) as Record<string, string>;
+        const auth = JSON.parse(raw["iCubeAuthInfo://icube.cloudide"]) as {
+          userId: string;
+          token: string;
+          refreshToken: string;
+          expiredAt: number;
+        };
+        if (opts?.bypassCache || auth.token) {
+          return {
+            uid: auth.userId,
+            jwt: auth.token,
+            refreshToken: auth.refreshToken,
+            expiresAtMs: auth.expiredAt,
+            deviceId: "dev-shared",
+            machineId: "mach-1",
+            devicePrivateKeyPem: null,
+            devicePublicKeyPem: null,
+            product: makeProduct(),
+            dataDir: desktopDir,
+          };
+        }
+        return null;
+      };
+
+      // 1. Near-expiry + 401 re-reads disk jwt-v2 without ever calling ExchangeToken
+      const quota = await fetchTraeCredits(deskAuth, fakeFetch);
+      assert.equal(quota.type, "points");
+      if (quota.type === "points") assert.equal(quota.remaining, 500);
+      assert.ok(!calls.some((c) => c.url.includes("ExchangeToken")));
+      const usageAuths = calls
+        .filter((c) => c.url.endsWith("/ide_user_ent_usage"))
+        .map((c) => c.auth);
+      assert.deepEqual(usageAuths, ["Cloud-IDE-JWT jwt-v1", "Cloud-IDE-JWT jwt-v2"]);
+
+      // Restore original desktop file snapshot
+      fs.writeFileSync(srcStoragePath, srcBefore, "utf8");
+
+      // 2. show_bridge_window / bootstrap_bridge_login sends POST /window {action:"show"} when alive
+      const backend = new TraeBackend({
+        dataDir: tmp,
+        bridgeRoot,
+        authManager: deskAuth,
+        fetchImpl: fakeFetch,
+        autoStartBridge: false,
+      });
+      const cfg = backend.ensureBridgeConfig();
+      const showRes = await backend.runAction("bootstrap_bridge_login");
+      assert.equal(showRes.windowMode, "visible");
+      assert.ok(
+        calls.some(
+          (c) =>
+            c.url === `${cfg.baseUrl}/window` &&
+            c.method === "POST" &&
+            c.auth === `Bearer ${cfg.token}` &&
+            (c.body as { action?: string })?.action === "show",
+        ),
+      );
+
+      const hideRes = await backend.runAction("hide_bridge_window");
+      assert.equal(hideRes.windowMode, "background");
+      assert.ok(
+        calls.some(
+          (c) =>
+            c.url === `${cfg.baseUrl}/window` &&
+            (c.body as { action?: string })?.action === "hide",
+        ),
+      );
+
+      // 3. Direct seed copies storage.json atomically with 0600 (read-only on desktop source)
+      const bridgeStoragePath = path.join(bridgeRoot, "user-data", "User", "globalStorage", "storage.json");
+      const seedRes = await (
+        backend as unknown as { seedBridgeStorageFromDesktop(o?: { force?: boolean }): Promise<{ seeded: boolean }> }
+      ).seedBridgeStorageFromDesktop();
+      assert.equal(seedRes.seeded, true);
+      assert.equal(fs.readFileSync(bridgeStoragePath, "utf8"), srcBefore);
+      assert.equal(fs.readFileSync(srcStoragePath, "utf8"), srcBefore);
+      if (process.platform !== "win32") {
+        assert.equal((fs.statSync(bridgeStoragePath).mode & 0o777).toString(8), "600");
+      }
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });

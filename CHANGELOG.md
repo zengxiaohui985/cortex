@@ -1,5 +1,23 @@
 # Changelog
 
+## 2026-12-30 — TRAE Bridge 后台静默运行、自动复用桌面登录态与只读 Token
+
+1. **平台适配层扩展后台启动与窗口显隐**（`packages/platform/src/adapters/{types,darwin,win32}.ts`）：
+   - `PlatformProcessAdapter` 新增 `spawnGuiApp`、`findProcessPidByArg`、`setProcessWindowVisibility`。
+   - macOS 使用 `open -n -j -g -W` 后台无焦点启动 + AppKit JXA `NSRunningApplication.hide()` / `unhide()`（零辅助功能弹窗）；Windows 使用 `windowsHide` + 隐藏 PowerShell Win32 `ShowWindow`（`SW_HIDE` / `SW_RESTORE`）；全程遵守 `check-deps.ts` 平台隔离门禁。
+2. **Bridge 守护进程后台化与受控端点**（`packages/backends/src/families/trae/bridge-runtime/bridge.mjs`）：
+   - 追加 3 个 Chromium 防后台节流参数（`--disable-background-timer-throttling`、`--disable-backgrounding-occluded-windows`、`--disable-renderer-backgrounding`）。
+   - 支持 `TRAE_BRIDGE_WINDOW_MODE=background|visible`，并在后台模式启动后与 CDP 注入后自动确保窗口隐藏（用户主动唤出后不再强行隐藏）。
+   - 新增带 `Bearer bridgeToken` 鉴权的 `POST /window`（`show`/`hide`）与 `POST /shutdown`（精确匹配 `--user-data-dir=` 后再结束隔离 Electron，绝不误杀桌面 Trae）。
+3. **只读 Token 与自动复用桌面登录态**（`packages/backends/src/families/trae/{auth,credits-and-checkin,index}.ts`）：
+   - 移除 Cortex Node 侧私刷 `ExchangeToken` 的风险，`TraeAuthManager.getValidSession` 改为纯只读磁盘（遇 401 时仅当磁盘出现新 JWT 才重试），刷新权唯一归属官方 Electron 主进程。
+   - 新增 `seedBridgeStorageFromDesktop`：隔离 Bridge 未登录而桌面已登录时，启动前以只读源原子复制 `storage.json` 到隔离目录（`0600`），免扫码直接使用；推理前自动触发预置与后台启动；`getAuthStatus` 如实展示「复用桌面登录（按需后台启动）」。
+   - 修复 `show_bridge_window` / `bootstrap_bridge_login` 在 Bridge 已运行时直接早退的问题，改为唤出后台窗口；新增 `start_bridge_background`、`hide_bridge_window`、`sync_desktop_account`。
+4. **管理台 TRAE 配置抽屉精简**（`apps/admin/js/views/channels.js`）：
+   - 清晰展示后台运行状态与登录来源（复用/独立/账号不一致），按状态精简为「后台启动（免扫码）」「打开窗口」「隐藏到后台」「同步桌面账号」，并在首次扫码登录成功后自动隐藏回后台。
+
+---
+
 ## 2026-12-30 — 安全加固、架构解耦收口与打通 Anthropic / Responses 全量协议
 
 1. **安全与数据正确性修复**：

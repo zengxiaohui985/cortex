@@ -1,7 +1,9 @@
-import { execFile, execFileSync, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn, type ChildProcess } from "node:child_process";
 import {
+  closeSync,
   existsSync,
   mkdirSync,
+  openSync,
   readFileSync,
   realpathSync,
   renameSync,
@@ -556,6 +558,108 @@ export const win32PlatformAdapter: PlatformAdapter = {
         APPDATA: appData,
         LOCALAPPDATA: localAppData,
       };
+    },
+    spawnGuiApp(
+      binPath: string,
+      args: string[],
+      opts: {
+        env: NodeJS.ProcessEnv;
+        cwd: string;
+        stdoutPath: string;
+        stderrPath: string;
+        mode: "background" | "visible";
+      },
+    ): { child: ChildProcess; directPid: boolean } {
+      const outFd = openSync(opts.stdoutPath, "a", 0o600);
+      const errFd = openSync(opts.stderrPath, "a", 0o600);
+      try {
+        const child = spawn(binPath, args, {
+          env: opts.env,
+          cwd: opts.cwd,
+          stdio: ["ignore", outFd, errFd],
+          detached: false,
+          windowsHide: opts.mode === "background",
+        });
+        return { child, directPid: true };
+      } finally {
+        closeSync(outFd);
+        closeSync(errFd);
+      }
+    },
+    async findProcessPidByArg(
+      requiredArg: string,
+      excludeArg: string = "--type=",
+    ): Promise<number | null> {
+      if (!requiredArg) return null;
+      const reqEsc = requiredArg.replaceAll("'", "''");
+      const excEsc = excludeArg.replaceAll("'", "''");
+      const ps = [
+        `$req = '${reqEsc}'.ToLowerInvariant();`,
+        `$exc = '${excEsc}'.ToLowerInvariant();`,
+        "$p = Get-CimInstance Win32_Process | Where-Object {",
+        "  $c = [string]$_.CommandLine;",
+        "  if (-not $c) { return $false }",
+        "  $cl = $c.ToLowerInvariant();",
+        "  return $cl.Contains($req) -and ($exc -eq '' -or -not $cl.Contains($exc));",
+        "} | Select-Object -First 1 -ExpandProperty ProcessId;",
+        "if ($p) { Write-Output $p }",
+      ].join(" ");
+      try {
+        const { stdout } = await execFileAsync(
+          "powershell.exe",
+          ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps],
+          { timeout: 5_000, windowsHide: true },
+        );
+        const pid = Number(stdout.trim());
+        return Number.isInteger(pid) && pid > 0 ? pid : null;
+      } catch {
+        return null;
+      }
+    },
+    async setProcessWindowVisibility(
+      pid: number,
+      visibility: "hidden" | "visible",
+    ): Promise<boolean> {
+      if (!Number.isInteger(pid) || pid <= 0) return false;
+      const swCode = visibility === "hidden" ? 0 : 9;
+      const fgLine = visibility === "visible" ? "[void][CortexWin]::SetForegroundWindow($h);" : "";
+      const ps = [
+        "Add-Type -TypeDefinition @'",
+        "using System;",
+        "using System.Runtime.InteropServices;",
+        "public class CortexWin {",
+        "  public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);",
+        '  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc cb, IntPtr lParam);',
+        '  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);',
+        '  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);',
+        '  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);',
+        '  [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);',
+        "}",
+        "'@;",
+        `$target = [uint32]${pid};`,
+        "$script:hits = 0;",
+        "[CortexWin]::EnumWindows({ param($h, $l)",
+        "  [uint32]$p = 0;",
+        "  [void][CortexWin]::GetWindowThreadProcessId($h, [ref]$p);",
+        "  if ($p -eq $target -and [CortexWin]::GetWindow($h, 4) -eq [IntPtr]::Zero) {",
+        `    [void][CortexWin]::ShowWindow($h, ${swCode});`,
+        `    ${fgLine}`,
+        "    $script:hits++;",
+        "  }",
+        "  return $true;",
+        "}, [IntPtr]::Zero) | Out-Null;",
+        "if ($script:hits -gt 0) { 'ok' } else { 'miss' }",
+      ].join("\n");
+      try {
+        const { stdout } = await execFileAsync(
+          "powershell.exe",
+          ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps],
+          { timeout: 5_000, windowsHide: true },
+        );
+        return stdout.trim() === "ok";
+      } catch {
+        return false;
+      }
     },
   },
 

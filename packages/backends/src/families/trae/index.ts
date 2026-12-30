@@ -762,6 +762,10 @@ export class TraeBackend implements Backend, BackendAdmin {
     });
   }
 
+  invalidateCatalogCache(): void {
+    this.catalogCache.invalidate();
+  }
+
   async listCatalogModels(): Promise<ModelDescriptor[]> {
     const parsed = await this.loadParsedModels();
     return parsed.map((p) => p.descriptor);

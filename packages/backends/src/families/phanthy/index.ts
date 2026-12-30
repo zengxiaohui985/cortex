@@ -260,6 +260,10 @@ export class PhanthyBackend implements Backend, BackendAdmin {
     );
   }
 
+  invalidateCatalogCache(): void {
+    this.modelCache.invalidate();
+  }
+
   async listCatalogModels(): Promise<ModelDescriptor[]> {
     const ctrl = await this.discovery.resolveControlUrl();
     const models = await this.modelCache.getOrFetch("models", () =>

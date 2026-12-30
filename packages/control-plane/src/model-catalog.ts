@@ -60,6 +60,9 @@ export class ModelCatalogService implements ModelCatalogReader {
   async listCatalogForChannel(backendId: string, forceRefresh = false): Promise<ModelDescriptor[]> {
     const admin = this.registry.getAdmin(backendId);
     if (!admin) return [];
+    if (forceRefresh) {
+      admin.invalidateCatalogCache?.();
+    }
     return this.cache.getOrFetch(
       backendId,
       () => admin.listCatalogModels(),

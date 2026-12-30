@@ -985,4 +985,27 @@ describe("WorkBuddy CN cloud + standalone codebuddy CLI ACP adapter", () => {
     assert.equal(highM?.creditBadge, "x6.67");
     assert.equal(Boolean(highM?.paidOnly), false);
   });
+
+  it("ensureCodeBuddyIntlProductConfig falls back to built-in domain-only overlay for Windows .cmd shims and overwrites stale files", () => {
+    const tmp = mkdtempSync(path.join(os.tmpdir(), "wb-intl-cmd-shim-"));
+    try {
+      const fakeOutDir = path.join(tmp, "intl");
+      mkdirSync(fakeOutDir, { recursive: true });
+      const existingPath = path.join(fakeOutDir, "product-intl.json");
+      writeFileSync(existingPath, JSON.stringify({ productName: "Old", models: [{ id: "stale" }] }));
+
+      const fakeCmd = path.join(tmp, "codebuddy.cmd");
+      writeFileSync(fakeCmd, '@echo off\r\nnode "%dp0%\\node_modules\\@tencent-ai\\codebuddy-code\\bin\\codebuddy" %*\r\n');
+
+      const outPath = ensureCodeBuddyIntlProductConfig(fakeCmd, fakeOutDir);
+      assert.equal(outPath, existingPath);
+      const written = JSON.parse(readFileSync(existingPath, "utf8")) as Record<string, unknown>;
+      assert.equal(written.productName, "WorkBuddy");
+      assert.equal(written.endpoint, "https://www.workbuddy.ai");
+      assert.equal("models" in written, false);
+      assert.equal("agents" in written, false);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

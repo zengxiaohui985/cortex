@@ -1,5 +1,18 @@
 # Changelog
 
+## 2026-12-30 — 修复 Windows `service:restart` 卡住与 WorkBuddy 国际版模型刷新
+
+1. **防止 Windows `npm run service:restart` 卡住**（`packages/platform/src/adapters/win32.ts`、`scripts/service.ts`）：
+   - `runCmd()` 增加默认 `8s` 超时与 `killSignal: "SIGKILL"`。
+   - `stopWindowsGatewayProcesses()` 改为先用 `netstat.exe` 定位监听端口 PID，再只对相关 PID 跑带 `-NonInteractive` 和 `6s` 超时的精简 PowerShell 清理（超时后用 `taskkill.exe` 兜底）。
+   - `scripts/service.ts` 命令完成后显式 `process.exit(0)`，避免 keep-alive / `unref()` 句柄拖住退出。
+2. **修复 WorkBuddy 国际版拉取不到最新模型与刷新穿透缓存**：
+   - `packages/backends/src/families/workbuddy/acp-runtime.ts`：`ensureCodeBuddyIntlProductConfig()` 解析 Windows `.cmd`/`.bat` 包装脚本；当无法定位 `product.json` 时写入内置最小 `WorkBuddy` 国际版域名覆盖（绝不含静态 `models`/`agents`）；替换旧文件时兼容 Windows `EPERM` 覆盖。
+   - `packages/contracts/src/channel.ts`、`packages/control-plane/src/model-catalog.ts` 及 5 大动态渠道后端：新增可选 `invalidateCatalogCache()`，`refresh=1` 时同时击穿网关层与适配器层缓存；WorkBuddy 在 `probe()`、OAuth 授权完成与注销时同步清理模型缓存。
+3. **测试覆盖**（`tests/contract/workbuddy-cn-adapter.test.ts`）：新增 Windows `.cmd` shim 回退覆盖与旧 `product-intl.json` 覆盖单测。
+
+---
+
 ## 2026-12-30 — 全渠道付费 / 订阅 / 档位 / 积分倍率标识（TRAE、LobsterAI、PhanthyWork、WorkBuddy）
 
 基于实测上游目录返回值扩展统一 `ModelDescriptor` 标识字段（零臆造）：

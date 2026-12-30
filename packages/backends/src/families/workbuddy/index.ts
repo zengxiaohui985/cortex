@@ -374,6 +374,7 @@ export class WorkBuddyBackend implements Backend, BackendAdmin {
   async probe(): Promise<ProbeResult> {
     this.authCache.invalidate();
     this.quotaCache.invalidate();
+    this.modelCache.invalidate();
     const start = Date.now();
     let rt: CodeBuddyAcpLike | null = null;
     try {
@@ -461,6 +462,7 @@ export class WorkBuddyBackend implements Backend, BackendAdmin {
         onAuthorized: () => {
           this.authCache.invalidate();
           this.quotaCache.invalidate("quota");
+          this.modelCache.invalidate();
           this.onCloudAuthorized?.();
         },
       });
@@ -470,6 +472,7 @@ export class WorkBuddyBackend implements Backend, BackendAdmin {
       await revokeCodeBuddyOAuth(this.secrets, this.region);
       this.authCache.invalidate();
       this.quotaCache.invalidate("quota");
+      this.modelCache.invalidate();
       return { ok: true, message: "已撤销云端授权" };
     }
     if (action === "oauth_status") {
@@ -525,6 +528,10 @@ export class WorkBuddyBackend implements Backend, BackendAdmin {
         throw retryErr;
       }
     }
+  }
+
+  invalidateCatalogCache(): void {
+    this.modelCache.invalidate();
   }
 
   async listCatalogModels(): Promise<ModelDescriptor[]> {

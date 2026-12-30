@@ -390,6 +390,10 @@ export class LobsterAIBackend implements Backend, BackendAdmin {
     });
   }
 
+  invalidateCatalogCache(): void {
+    this.modelCache.invalidate();
+  }
+
   async listCatalogModels(): Promise<ModelDescriptor[]> {
     const parsed = await this.loadParsedModels();
     return parsed.map((p) => p.descriptor);

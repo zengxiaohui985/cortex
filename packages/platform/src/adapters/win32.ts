@@ -49,12 +49,19 @@ function findExecutableInWinPath(
   return undefined;
 }
 
-function runCmd(cmd: string, args: string[], allowFail = false): { ok: boolean; out: string } {
+function runCmd(
+  cmd: string,
+  args: string[],
+  allowFail = false,
+  timeout = 8_000,
+): { ok: boolean; out: string } {
   try {
     const out = execFileSync(cmd, args, {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
+      timeout,
+      killSignal: "SIGKILL",
     });
     return { ok: true, out: out.trim() };
   } catch (err: unknown) {
@@ -249,6 +256,22 @@ function renderWindowsServiceScripts(ctx: ServiceContext): {
   return { cmdPath, vbsPath, startupVbsPath, stopFlagPath };
 }
 
+function listWinPortListenerPids(port: number): number[] {
+  const res = runCmd("netstat.exe", ["-ano", "-p", "tcp"], true, 4_000);
+  if (!res.out) return [];
+  const pids = new Set<number>();
+  const portSuffixRe = new RegExp(`:${port}$`);
+  for (const line of res.out.split(/\r?\n/)) {
+    if (!/LISTENING/i.test(line)) continue;
+    const parts = line.trim().split(/\s+/);
+    if (parts.length < 5) continue;
+    if (!portSuffixRe.test(parts[1])) continue;
+    const pid = Number(parts[parts.length - 1]);
+    if (Number.isInteger(pid) && pid > 0) pids.add(pid);
+  }
+  return [...pids];
+}
+
 function stopWindowsGatewayProcesses(dataDir: string, port: number): void {
   const stopFlagPath = path.join(dataDir, WIN_STOP_FLAG);
   try {
@@ -257,20 +280,35 @@ function stopWindowsGatewayProcesses(dataDir: string, port: number): void {
   } catch {
     // ignore
   }
-  const ps = [
-    `$p = ${port};`,
-    `$conns = Get-NetTCPConnection -LocalPort $p -State Listen -ErrorAction SilentlyContinue;`,
-    `foreach ($c in $conns) {`,
-    `  $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$($c.OwningProcess)" -ErrorAction SilentlyContinue;`,
-    `  if ($proc -and $proc.CommandLine -match 'apps[/\\\\]gateway[/\\\\]src[/\\\\]main\\.ts') {`,
-    `    Stop-Process -Id $proc.ProcessId -Force -ErrorAction SilentlyContinue;`,
-    `  }`,
-    `}`,
-    `Get-CimInstance Win32_Process -Filter "Name='cmd.exe'" -ErrorAction SilentlyContinue |`,
+  const listenerPids = listWinPortListenerPids(port);
+  const pidFilter = listenerPids.map((id) => `ProcessId=${id}`).join(" OR ");
+  const psLines = [
+    "$ErrorActionPreference = 'SilentlyContinue';",
+    ...(pidFilter
+      ? [
+          `$listeners = @(Get-CimInstance Win32_Process -Filter "${pidFilter}");`,
+          `foreach ($proc in $listeners) {`,
+          `  if ($proc.CommandLine -match 'apps[/\\\\]gateway[/\\\\]src[/\\\\]main\\.ts') {`,
+          `    Stop-Process -Id $proc.ProcessId -Force;`,
+          `  }`,
+          `}`,
+        ]
+      : []),
+    `Get-CimInstance Win32_Process -Filter "Name='cmd.exe'" |`,
     `  Where-Object { $_.CommandLine -match 'cortex-service\\.cmd' } |`,
-    `  ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue };`,
-  ].join(" ");
-  runCmd("powershell.exe", ["-NoProfile", "-Command", ps], true);
+    `  ForEach-Object { Stop-Process -Id $_.ProcessId -Force };`,
+  ];
+  const psRes = runCmd(
+    "powershell.exe",
+    ["-NoProfile", "-NonInteractive", "-Command", psLines.join(" ")],
+    true,
+    6_000,
+  );
+  if (!psRes.ok && listenerPids.length > 0) {
+    for (const pid of listenerPids) {
+      runCmd("taskkill.exe", ["/PID", String(pid), "/T", "/F"], true, 3_000);
+    }
+  }
 }
 
 export const win32PlatformAdapter: PlatformAdapter = {

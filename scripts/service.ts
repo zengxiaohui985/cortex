@@ -73,3 +73,4 @@ if (!handler) {
   process.exit(1);
 }
 await handler(ctx);
+process.exit(0);

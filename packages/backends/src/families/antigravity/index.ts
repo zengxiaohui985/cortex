@@ -340,6 +340,10 @@ export class AntigravityBackend implements Backend, BackendAdmin {
     );
   }
 
+  invalidateCatalogCache(): void {
+    this.catalogCache.invalidate();
+  }
+
   async listCatalogModels(): Promise<ModelDescriptor[]> {
     return this.catalogCache.getOrFetch("catalog", async () => {
       const raw = await this.listModelsFn(this.cliPath);

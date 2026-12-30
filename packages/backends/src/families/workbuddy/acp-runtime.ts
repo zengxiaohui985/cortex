@@ -86,12 +86,92 @@ export interface CodeBuddyAcpLike {
   stop(): Promise<void>;
 }
 
+const DEFAULT_WORKBUDDY_INTL_OVERLAY: Record<string, unknown> = {
+  productName: "WorkBuddy",
+  endpoint: "https://www.workbuddy.ai",
+  officialEndpoints: [
+    "https://copilot.tencent.com",
+    "https://staging-copilot.tencent.com",
+    "https://www.workbuddy.ai",
+    "https://staging-codebuddy.tencent.com",
+  ],
+  authentication: {
+    id: "Tencent-Cloud.coding-copilot",
+    type: "cli-external-link",
+    label: "TencentCloud",
+    attributes: {
+      usernameHeader: "X-User-Id",
+      usernameEncode: "URLEncode",
+      tokenHeader: "Authorization",
+      tokenType: "bearerToken",
+      startChatAfterCompleted: true,
+      prefixPath: "/plugin",
+      internalDomain: [
+        "copilot.tencent.com",
+        "staging-copilot.tencent.com",
+        "www.codebuddy.cn",
+        "staging.codebuddy.cn",
+        "www.workbuddy.cn",
+        "staging.workbuddy.cn",
+      ],
+      externalDomain: ["www.workbuddy.ai", "staging-codebuddy.tencent.com"],
+    },
+  },
+};
+
+function writeOverlayFileAtomic(outDir: string, outPath: string, patched: string): string {
+  if (existsSync(outPath)) {
+    try {
+      if (readFileSync(outPath, "utf8") === patched) {
+        return outPath;
+      }
+    } catch {
+      // rewrite below
+    }
+  }
+  mkdirSync(outDir, { recursive: true });
+  const tmpPath = `${outPath}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+  writeFileSync(tmpPath, patched, "utf8");
+  try {
+    renameSync(tmpPath, outPath);
+    return outPath;
+  } catch {
+    try {
+      rmSync(outPath, { force: true });
+      renameSync(tmpPath, outPath);
+      return outPath;
+    } catch {
+      try {
+        rmSync(tmpPath, { force: true });
+      } catch {
+        // ignore
+      }
+      writeFileSync(outPath, patched, "utf8");
+      return outPath;
+    }
+  }
+}
+
 export function ensureCodeBuddyIntlProductConfig(
   cliPath: string,
   outDir: string = path.join(os.homedir(), ".codebuddy-intl"),
 ): string | null {
   const outPath = path.join(outDir, "product-intl.json");
   const candidates: string[] = [];
+  if (/\.(?:cmd|bat)$/i.test(cliPath) && existsSync(cliPath)) {
+    try {
+      const shim = readFileSync(cliPath, "utf8");
+      const m = /([^"'\s]*@tencent-ai[/\\]codebuddy-code[/\\][^"'\s]*)/i.exec(shim);
+      if (m?.[1]) {
+        const cleaned = m[1].replaceAll("%dp0%", "").replaceAll("%~dp0", "");
+        const resolved = path.resolve(path.dirname(cliPath), cleaned);
+        candidates.push(path.join(path.dirname(resolved), "..", "product.json"));
+        candidates.push(path.join(path.dirname(resolved), "product.json"));
+      }
+    } catch {
+      // ignore unreadable shim
+    }
+  }
   try {
     const real = realpathSync(cliPath);
     candidates.push(path.join(path.dirname(real), "..", "product.json"));
@@ -120,34 +200,17 @@ export function ensureCodeBuddyIntlProductConfig(
           overlay[key] = patchDomain(parsed[key]);
         }
       }
-      const patched = `${JSON.stringify(overlay, null, 2)}\n`;
-      if (existsSync(outPath)) {
-        try {
-          if (readFileSync(outPath, "utf8") === patched) {
-            return outPath;
-          }
-        } catch {
-          // rewrite atomically below
-        }
-      }
-      mkdirSync(outDir, { recursive: true });
-      const tmpPath = `${outPath}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
-      writeFileSync(tmpPath, patched, "utf8");
-      try {
-        renameSync(tmpPath, outPath);
-      } catch {
-        try {
-          rmSync(tmpPath, { force: true });
-        } catch {
-          // ignore
-        }
-      }
-      return outPath;
+      return writeOverlayFileAtomic(outDir, outPath, `${JSON.stringify(overlay, null, 2)}\n`);
     } catch {
       // try next
     }
   }
-  return existsSync(outPath) ? outPath : null;
+  // Always emit a clean domain-only overlay even when product.json cannot be located via wrapper shims.
+  return writeOverlayFileAtomic(
+    outDir,
+    outPath,
+    `${JSON.stringify(DEFAULT_WORKBUDDY_INTL_OVERLAY, null, 2)}\n`,
+  );
 }
 
 function spawnCodeBuddyServe(

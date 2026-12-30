@@ -76,6 +76,7 @@ export interface BackendAdmin {
   getAuthStatus(): Promise<AuthStatus>;
   getQuota(): Promise<ChannelQuota>;
   listCatalogModels(signal?: AbortSignal): Promise<ModelDescriptor[]>;
+  invalidateCatalogCache?(): void;
   runCheckin?(opts: {
     day: string;
     action: "status" | "claim";

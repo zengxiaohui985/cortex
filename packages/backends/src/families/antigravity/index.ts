@@ -132,7 +132,7 @@ function buildPromptText(opts: {
   const sections: string[] = [];
   if (!opts.incremental) {
     sections.push(
-      "You are a model backend. Native tools are disabled. Answer only from the supplied conversation and attached media. Client tools, if described below, must be emitted strictly using the requested `<tool_call>` format for the caller to execute.",
+      "You are a model backend. Native tools are disabled. Answer only from the supplied conversation and attached media. Client tools, if described below, must be emitted strictly using the requested `<cortex_tool>` format for the caller to execute.",
     );
     if (opts.systemText.trim()) sections.push(opts.systemText.trim());
     if (opts.toolEnvelopePrompt) sections.push(opts.toolEnvelopePrompt);

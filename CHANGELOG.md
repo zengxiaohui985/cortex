@@ -1,5 +1,16 @@
 # Changelog
 
+## 2026-12-30 — 修复 macOS 隔离钥匙串弹窗与 TRAE 云端 `<tool_call>` 截胡
+
+1. **消除隔离 TRAE `bundleSeedID` 钥匙串弹窗**（`packages/platform/src/adapters/darwin.ts`、`packages/backends/src/families/trae/bridge-runtime/bridge.mjs`）：
+   - `darwin.buildIsolatedHomeEnv` 在 `ensureDirs: true` 时仅于隔离目录 `data/trae-bridge/home/Library/Keychains/` 下创建并解锁独立的空 `login.keychain-db`（绝不触碰用户真实 `~/Library/Keychains`）。
+   - Electron 启动参数补充 `--use-mock-keychain`，静音 Chromium 自身 Keychain 提示。
+2. **工具提示词改为非原生 `<cortex_tool>`，解析器保持双兼容**（`packages/protocol/src/tool-envelope.ts`、`packages/backends/src/families/antigravity/index.ts`）：
+   - 提示词改用 `<cortex_tool>{"name":"...","arguments":{}}</cortex_tool>`（无随机码、纯文本不包裹），并明确禁止原生函数调用或 `<tool_call>`，防止 TRAE 云端将工具调用截胡报错（`Tool's name ... is not available in given tool list`）。
+   - 解析器与退化循环检测同时兼容 `<cortex_tool>` 和原生 `<tool_call>` / `<minimax:tool_call>` / `<function=...><parameter=...>` / `<invoke>`（严格按本次声明的工具名白名单过滤），兼顾 TRAE 防截胡与 WorkBuddy 原生习惯兜底。
+
+---
+
 ## 2026-12-30 — 修复 TRAE Bridge 双端后台隐藏失效与启动弹窗守卫
 
 1. **macOS JXA 窗口隐藏修复**（`packages/platform/src/adapters/darwin.ts`）：

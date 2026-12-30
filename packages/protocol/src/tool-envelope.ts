@@ -1,9 +1,9 @@
 import type { ToolCall, ToolSpec } from "@cortex/contracts";
 
 const TOOL_CALL_BLOCK_RE =
-  /<(?:tool_call|minimax:tool_call)\b[^>]*>([\s\S]*?)<\/(?:tool_call|minimax:tool_call)>/gi;
-const TOOL_CALL_OPEN_RE = /<(?:tool_call|minimax:tool_call)\b[^>]*>/gi;
-const TOOL_CALL_CLOSE_RE = /<\/(?:tool_call|minimax:tool_call)>/gi;
+  /<(cortex_tool|tool_call|minimax:tool_call)\b[^>]*>([\s\S]*?)<\/\1>/gi;
+const TOOL_CALL_OPEN_RE = /<(?:cortex_tool|tool_call|minimax:tool_call)\b[^>]*>/gi;
+const TOOL_CALL_CLOSE_RE = /<\/(?:cortex_tool|tool_call|minimax:tool_call)>/gi;
 const XML_FUNCTION_RE =
   /<function(?:=|\s+name=["']?)([^"'>\s]+)["']?\s*>([\s\S]*?)(?=<function(?:=|\s+name=)|<\/function>|$)/gi;
 const XML_PARAMETER_RE =
@@ -38,22 +38,22 @@ export function buildToolEnvelopeSystemPrompt(
     (typeof toolChoice === "object" && toolChoice !== null && "function" in toolChoice);
 
   const lines = [
-    "These are client-owned functions. Never execute them yourself or fabricate results.",
+    "These are client-owned functions. Never execute them yourself, never invoke host or native tool calls, and never fabricate results.",
     `Definitions: ${JSON.stringify(defs)}`,
-    'To invoke a tool, emit a <tool_call> block containing a JSON object: <tool_call>{"name":"tool_name","arguments":{}}</tool_call>. You may emit multiple <tool_call> blocks if needed.',
+    'To invoke a client tool, output plain text containing a <cortex_tool> block: <cortex_tool>{"name":"tool_name","arguments":{}}</cortex_tool>. You may emit multiple <cortex_tool> blocks if needed. Do NOT use native function calling or <tool_call> tags.',
   ];
   if (forcedFnName) {
-    lines.push(`You MUST invoke the tool "${forcedFnName}" in this turn using <tool_call>.`);
+    lines.push(`You MUST invoke the tool "${forcedFnName}" in this turn using <cortex_tool>.`);
   } else if (forceTool) {
-    lines.push("You MUST invoke at least one available tool in this turn using <tool_call>.");
+    lines.push("You MUST invoke at least one available tool in this turn using <cortex_tool>.");
   } else {
-    lines.push("If no tool is needed, reply directly in plain text without <tool_call> tags.");
+    lines.push("If no tool is needed, reply directly in plain text without <cortex_tool> tags.");
   }
   return lines.join("\n");
 }
 
 export function buildToolEnvelopeReminder(): string {
-  return '[Tool format] To call a client tool, output <tool_call>{"name":"...","arguments":{}}</tool_call>. Otherwise reply directly in plain text.';
+  return '[Tool format] To call a client tool, output plain text <cortex_tool>{"name":"...","arguments":{}}</cortex_tool> (do NOT invoke native tools or <tool_call>). Otherwise reply directly in plain text.';
 }
 
 function isAllowedTool(name: string, declaredSet: Set<string>): boolean {
@@ -242,7 +242,7 @@ export function parseToolEnvelopeResponse(
   const extraTexts: string[] = [];
 
   TOOL_CALL_BLOCK_RE.lastIndex = 0;
-  let remaining = rawText.replace(TOOL_CALL_BLOCK_RE, (fullMatch, inner: string) => {
+  let remaining = rawText.replace(TOOL_CALL_BLOCK_RE, (fullMatch, _tag: string, inner: string) => {
     const res = parseToolCallInner(inner, declaredSet, calls.length);
     if (res.calls.length === 0) {
       return fullMatch;

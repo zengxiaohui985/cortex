@@ -251,13 +251,13 @@ describe("Antigravity CLI ACP adapter", () => {
         makeFakeSession({
           async prompt(blocks, opts) {
             const text = blocks[0]?.type === "text" ? blocks[0].text : "";
-            assert.ok(text.includes("<tool_call>"), "expected direct <tool_call> instruction in prompt");
+            assert.ok(text.includes("<cortex_tool>"), "expected <cortex_tool> instruction in prompt");
             opts?.hooks?.onReasoning?.("Planning tool call");
             return new Promise((resolve) => {
               resolvePrompt = (val) => resolve(val);
               setTimeout(() => {
                 resolvePrompt({
-                  content: '<tool_call>{"name":"get_time","arguments":{"tz":"UTC"}}</tool_call>',
+                  content: '<cortex_tool>{"name":"get_time","arguments":{"tz":"UTC"}}</cortex_tool>',
                   reasoning: "Planning tool call",
                   stopReason: "end_turn",
                   usage: { promptTokens: 80, completionTokens: 25, totalTokens: 105 },

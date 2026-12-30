@@ -139,6 +139,7 @@ async function startElectron() {
     "--remote-allow-origins=*",
     "--no-first-run",
     "--no-default-browser-check",
+    "--use-mock-keychain",
     "--disable-background-timer-throttling",
     "--disable-backgrounding-occluded-windows",
     "--disable-renderer-backgrounding",

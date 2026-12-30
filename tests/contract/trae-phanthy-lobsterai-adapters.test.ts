@@ -144,7 +144,7 @@ describe("real TRAE, PhanthyWork, LobsterAI adapters & zero fake metrics", () =>
           else if (p.method === "create_chat_session") data = { chat_session_id: "sess-1" };
           else if (p.method === "send_message") {
             const txt = JSON.stringify(p.data.content);
-            toolsSeen = txt.includes("<tool_call>");
+            toolsSeen = txt.includes("<cortex_tool>");
             data = { message_id: "reply-1" };
           }
           res.writeHead(200, { "content-type": "application/json" });
@@ -154,7 +154,7 @@ describe("real TRAE, PhanthyWork, LobsterAI adapters & zero fake metrics", () =>
         if (url === "/stream") {
           res.writeHead(200, { "content-type": "text/event-stream" });
           const ans = toolsSeen
-            ? 'Calling<tool_call>{"name":"ls","arguments":{}}</tool_call>'
+            ? 'Calling<cortex_tool>{"name":"ls","arguments":{}}</cortex_tool>'
             : "Hello from TRAE";
           // Emit the real nested harness envelope: params.data.data.{event, payload}
           const wrap = (event: string, payload: Record<string, unknown>) =>
@@ -1010,7 +1010,7 @@ describe("real TRAE, PhanthyWork, LobsterAI adapters & zero fake metrics", () =>
           }),
         );
         assert.deepEqual(createdIds, ["cs_1"]);
-        assert.ok(sentPayloads[0].text.includes("<tool_call>"));
+        assert.ok(sentPayloads[0].text.includes("<cortex_tool>"));
 
         // Turn 2: same hint + prefix + assistant reply + follow-up -> REUSES cs_1 & nonce1 with delta only
         await collect(
@@ -1038,7 +1038,7 @@ describe("real TRAE, PhanthyWork, LobsterAI adapters & zero fake metrics", () =>
         assert.equal(sentPayloads[1].chat_session_id, "cs_1");
         assert.ok(!sentPayloads[1].text.includes("first question"), "Turn 2 must send delta only");
         assert.ok(sentPayloads[1].text.includes("second question"));
-        assert.ok(sentPayloads[1].text.includes("<tool_call>"));
+        assert.ok(sentPayloads[1].text.includes("<cortex_tool>"));
 
         // Turn 3: foreign assistant detour in delta -> deletes cs_1 & creates cs_2
         await collect(

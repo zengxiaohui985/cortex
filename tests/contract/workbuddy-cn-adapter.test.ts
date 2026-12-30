@@ -287,13 +287,13 @@ describe("WorkBuddy CN cloud + standalone codebuddy CLI ACP adapter", () => {
             throw new CortexError("upstream_error", "session expired", { httpStatus: 409, retryable: true });
           }
 
-          if (text.includes("<tool_call>")) {
+          if (text.includes("<cortex_tool>")) {
             onUpdate?.({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "planning tool" } });
             onUpdate?.({
               sessionUpdate: "agent_message_chunk",
               content: {
                 type: "text",
-                text: 'checking<tool_call>{"name":"read_file","arguments":{"path":"a.txt"}}</tool_call>',
+                text: 'checking<cortex_tool>{"name":"read_file","arguments":{"path":"a.txt"}}</cortex_tool>',
               },
             });
             onUpdate?.({
@@ -510,7 +510,7 @@ describe("WorkBuddy CN cloud + standalone codebuddy CLI ACP adapter", () => {
         }
         if (method === "session/prompt") {
           const text = ((params.prompt as Array<{ text?: string }>) ?? []).map((b) => b.text ?? "").join("");
-          assert.ok(text.includes("<tool_call>"));
+          assert.ok(text.includes("<cortex_tool>"));
           // Push thinking chunk immediately while prompt is still in-flight
           onUpdate?.({
             sessionUpdate: "agent_thought_chunk",
@@ -521,7 +521,7 @@ describe("WorkBuddy CN cloud + standalone codebuddy CLI ACP adapter", () => {
             sessionUpdate: "agent_message_chunk",
             content: {
               type: "text",
-              text: 'ok<tool_call>{"name":"read_file","arguments":{"path":"b.txt"}}</tool_call>',
+              text: 'ok<tool_call><function=read_file><parameter=path>b.txt</tool_call>',
             },
           });
           promptResolved = true;
@@ -765,7 +765,7 @@ describe("WorkBuddy CN cloud + standalone codebuddy CLI ACP adapter", () => {
               });
               // Force real overlap between the two concurrent child processes
               await new Promise((r) => setTimeout(r, isTitle ? 30 : 60));
-              if (text.includes("<tool_call>")) {
+              if (text.includes("<cortex_tool>")) {
                 onUpdate?.({
                   sessionUpdate: "agent_message_chunk",
                   content: {

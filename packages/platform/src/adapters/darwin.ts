@@ -392,11 +392,54 @@ export const darwinPlatformAdapter: PlatformAdapter = {
         }
       }
     },
-    buildIsolatedHomeEnv(baseEnv: NodeJS.ProcessEnv, homeDir: string): NodeJS.ProcessEnv {
-      return {
+    buildIsolatedHomeEnv(
+      baseEnv: NodeJS.ProcessEnv,
+      homeDir: string,
+      opts?: { ensureDirs?: boolean },
+    ): NodeJS.ProcessEnv {
+      const isoEnv: NodeJS.ProcessEnv = {
         ...baseEnv,
         HOME: homeDir,
       };
+      if (opts?.ensureDirs) {
+        const keychainsDir = path.posix.join(homeDir, "Library", "Keychains");
+        const prefsDir = path.posix.join(homeDir, "Library", "Preferences");
+        const keychainPath = path.posix.join(keychainsDir, "login.keychain-db");
+        try {
+          mkdirSync(keychainsDir, { recursive: true, mode: 0o700 });
+          mkdirSync(prefsDir, { recursive: true, mode: 0o700 });
+          if (!existsSync(keychainPath)) {
+            execFileSync("/usr/bin/security", ["create-keychain", "-p", "", keychainPath], {
+              env: isoEnv,
+              stdio: "ignore",
+              timeout: 4_000,
+            });
+            execFileSync("/usr/bin/security", ["set-keychain-settings", keychainPath], {
+              env: isoEnv,
+              stdio: "ignore",
+              timeout: 4_000,
+            });
+            execFileSync("/usr/bin/security", ["list-keychains", "-d", "user", "-s", keychainPath], {
+              env: isoEnv,
+              stdio: "ignore",
+              timeout: 4_000,
+            });
+            execFileSync("/usr/bin/security", ["default-keychain", "-d", "user", "-s", keychainPath], {
+              env: isoEnv,
+              stdio: "ignore",
+              timeout: 4_000,
+            });
+          }
+          execFileSync("/usr/bin/security", ["unlock-keychain", "-p", "", keychainPath], {
+            env: isoEnv,
+            stdio: "ignore",
+            timeout: 4_000,
+          });
+        } catch {
+          // best-effort; never block spawn
+        }
+      }
+      return isoEnv;
     },
     spawnGuiApp(
       binPath: string,

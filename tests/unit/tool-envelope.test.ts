@@ -8,14 +8,15 @@ import {
 } from "@cortex/protocol";
 
 describe("tool-envelope protocol helper", () => {
-  it("builds direct <tool_call> instructions and toolChoice directives", () => {
+  it("builds <cortex_tool> instructions warning against native <tool_call>", () => {
     const prompt = buildToolEnvelopeSystemPrompt([
       { name: "read_file", description: "Read a file", parameters: { type: "object" } },
     ]);
-    assert.ok(prompt.includes("<tool_call>"));
+    assert.ok(prompt.includes("<cortex_tool>"));
+    assert.ok(prompt.includes("Do NOT use native function calling or <tool_call> tags."));
     assert.ok(!prompt.includes("gateway_result_"));
     assert.ok(!prompt.includes("gateway_text_"));
-    assert.ok(prompt.includes("plain text without <tool_call> tags"));
+    assert.ok(prompt.includes("plain text without <cortex_tool> tags"));
 
     const reqPrompt = buildToolEnvelopeSystemPrompt(
       [{ name: "read_file", parameters: { type: "object" } }],
@@ -28,10 +29,22 @@ describe("tool-envelope protocol helper", () => {
       { type: "function", function: { name: "read_file" } },
     );
     assert.ok(forcedPrompt.includes('MUST invoke the tool "read_file"'));
-    assert.ok(buildToolEnvelopeReminder().includes("<tool_call>"));
+    assert.ok(buildToolEnvelopeReminder().includes("<cortex_tool>"));
   });
 
-  it("parses JSON <tool_call> blocks including fenced and parallel calls", () => {
+  it("parses <cortex_tool> and JSON <tool_call> blocks including fenced and parallel calls", () => {
+    const cortexParsed = parseToolEnvelopeResponse(
+      'Searching.\n```json\n<cortex_tool>{"name":"websearch","arguments":{"query":"tibo"}}</cortex_tool>\n```\n<cortex_tool>{"name":"webfetch","arguments":{"url":"https://example.com"}}</cortex_tool>',
+      ["websearch", "webfetch"],
+    );
+    assert.equal(cortexParsed.text, "Searching.");
+    assert.equal(cortexParsed.calls.length, 2);
+    assert.equal(cortexParsed.calls[0].name, "websearch");
+    assert.deepEqual(JSON.parse(cortexParsed.calls[0].arguments), { query: "tibo" });
+    assert.equal(cortexParsed.calls[1].name, "webfetch");
+    assert.deepEqual(JSON.parse(cortexParsed.calls[1].arguments), { url: "https://example.com" });
+    assert.notEqual(cortexParsed.calls[0].id, cortexParsed.calls[1].id);
+
     const parsed = parseToolEnvelopeResponse(
       'Checking files.\n```xml\n<tool_call>{"name":"read_file","arguments":{"path":"a.ts"}}</tool_call>\n```\n<tool_call>{"name":"list_dir","arguments":{"path":"src"}}</tool_call>',
       ["read_file", "list_dir"],
@@ -99,15 +112,21 @@ describe("tool-envelope protocol helper", () => {
     assert.equal(plain.calls.length, 0);
   });
 
-  it("allows 3 parallel <tool_call> blocks and detects real degenerate loops", () => {
+  it("allows 3 parallel calls and detects real degenerate loops for both tags", () => {
     const threeParallel = [
-      '<tool_call>{"name":"a","arguments":{"i":1}}</tool_call>',
-      '<tool_call>{"name":"a","arguments":{"i":2}}</tool_call>',
-      '<tool_call>{"name":"a","arguments":{"i":3}}</tool_call>',
+      '<cortex_tool>{"name":"a","arguments":{"i":1}}</cortex_tool>',
+      '<cortex_tool>{"name":"a","arguments":{"i":2}}</cortex_tool>',
+      '<cortex_tool>{"name":"a","arguments":{"i":3}}</cortex_tool>',
     ].join("\n");
     assert.equal(detectDegenerateLoop("normal text\nline two"), null);
     assert.equal(detectDegenerateLoop(threeParallel), null);
+    assert.ok(detectDegenerateLoop("<cortex_tool>\n<cortex_tool>\n<cortex_tool>\n<cortex_tool>\n<cortex_tool>"));
     assert.ok(detectDegenerateLoop("<tool_call>\n<tool_call>\n<tool_call>\n<tool_call>\n<tool_call>"));
+    assert.ok(
+      detectDegenerateLoop(
+        Array.from({ length: 5 }, () => '<cortex_tool>{"name":"a","arguments":{}}</cortex_tool>').join("\n"),
+      ),
+    );
     assert.ok(
       detectDegenerateLoop(
         Array.from({ length: 5 }, () => '<tool_call>{"name":"a","arguments":{}}</tool_call>').join("\n"),

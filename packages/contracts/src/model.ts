@@ -38,6 +38,8 @@ export interface ModelDescriptor {
   backendId: string;
   context: ContextSpec;
   toolsHttp: boolean;
+  /** True when the upstream catalog explicitly restricts this model to paid/member tiers. */
+  paidOnly?: boolean;
   effort: {
     mode: EffortMode;
     nativeWords: string[];

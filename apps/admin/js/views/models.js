@@ -74,7 +74,8 @@ export async function mount(root, ctx) {
         ? '<option value="">正在拉取上游模型列表…</option>'
         : catItems.map((it) => {
             const ex = models.some((m) => m.channelId === selCh && m.id === it.id);
-            return `<option value="${escHtml(it.id)}" ${selModel === it.id ? "selected" : ""} ${ex ? "disabled" : ""}>${escHtml(it.id)}${ex ? "（已添加）" : ""}</option>`;
+            const paidLabel = it.paidOnly ? " [付费]" : "";
+            return `<option value="${escHtml(it.id)}" ${selModel === it.id ? "selected" : ""} ${ex ? "disabled" : ""}>${escHtml(it.id)}${paidLabel}${ex ? "（已添加）" : ""}</option>`;
           }).join("") + (isCustomCh ? `<option value="__custom__" ${selModel === "__custom__" ? "selected" : ""}>手动输入其他模型 ID...</option>` : "");
 
       bodyEl.innerHTML = `
@@ -88,6 +89,7 @@ export async function mount(root, ctx) {
         </div>
         ${loadErr ? `<div class="notice-strip amber" style="margin-bottom:12px;"><span>拉取上游模型列表失败：${escHtml(loadErr)}</span></div>` : ""}
         ${loading ? '<div class="muted" style="font-size:12.5px;padding:10px 0;">正在拉取上游模型列表，请稍候…</div>' : ""}
+        ${!loading && spec?.paidOnly ? '<div class="notice-strip amber" style="margin-bottom:12px;"><span>该模型需要上游渠道付费/会员权限，免费账号调用可能失败。</span></div>' : ""}
         ${!loading && spec?.isManual ? `<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:14px;">
           <div class="field" style="margin:0;"><label class="field-label">自定义模型 ID</label><input class="input mono" id="am-cid" value="${escHtml(customId)}" placeholder="model-id"></div>
           <div class="field" style="margin:0;"><label class="field-label">上游思考词（逗号分隔）</label><input class="input mono" id="am-cw" value="${escHtml(customWords)}" placeholder="low, medium, high"></div>
@@ -180,7 +182,8 @@ export async function mount(root, ctx) {
     const words = m.nativeWords || [];
     const ro = (m.effortMode === "fixed" || m.effortMode === "none") && !m.channelId.startsWith("openai:");
     ctx.openDrawer(`编辑模型映射 · ${m.id}`, `
-      <div class="kv-list" style="margin-bottom:14px;"><div class="kv-row"><span class="kv-k">所属渠道</span><span class="kv-v">${escHtml(chName(m.channelId))}</span></div></div>
+      <div class="kv-list" style="margin-bottom:14px;"><div class="kv-row"><span class="kv-k">所属渠道</span><span class="kv-v">${escHtml(chName(m.channelId))}${m.paidOnly ? '<span class="tag amber" style="margin-left:6px;">付费</span>' : ""}</span></div></div>
+      ${m.paidOnly ? '<div class="notice-strip amber" style="margin-bottom:12px;"><span>该模型需要上游渠道付费/会员权限，免费账号调用可能失败。</span></div>' : ""}
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:14px;">
         <div class="field" style="margin:0;"><label class="field-label">上下文窗口 (tokens)</label><input class="input mono" type="number" id="me-ctx" placeholder="留空表示未知" value="${m.contextTokens || ""}"></div>
         <div class="field" style="margin:0;"><label class="field-label">最大输出 (tokens)</label><input class="input mono" type="number" id="me-out" placeholder="留空表示未知" value="${m.maxOutputTokens || ""}"></div>
@@ -227,7 +230,7 @@ export async function mount(root, ctx) {
     card.innerHTML = `<div class="table-wrap"><table>
       <thead><tr><th>模型 ID</th><th>渠道</th><th>上下文</th><th>low</th><th>medium</th><th>high</th><th>max</th><th>关闭思考</th><th style="text-align:right;">操作</th></tr></thead>
       <tbody>${pg.items.map((m) => `<tr class="clickable" data-me="${escHtml(m.channelId)}::${escHtml(m.id)}">
-        <td class="mono" style="font-weight:600;">${escHtml(m.id)}</td><td>${escHtml(chName(m.channelId))}</td><td class="mono muted">${formatTokens(m.contextTokens)}</td>
+        <td class="mono" style="font-weight:600;">${escHtml(m.id)}${m.paidOnly ? '<span class="tag amber" style="margin-left:6px;font-family:inherit;font-weight:500;">付费</span>' : ""}</td><td>${escHtml(chName(m.channelId))}</td><td class="mono muted">${formatTokens(m.contextTokens)}</td>
         <td>${renderCell(m.cells?.low, m.effortMode)}</td><td>${renderCell(m.cells?.medium, m.effortMode)}</td><td>${renderCell(m.cells?.high, m.effortMode)}</td><td>${renderCell(m.cells?.max, m.effortMode)}</td><td>${renderCell(m.cells?.off, m.effortMode === "fixed" ? "fixed" : "mapped")}</td>
         <td style="text-align:right;" onclick="event.stopPropagation()"><button class="btn btn-ghost btn-sm" data-meb="${escHtml(m.channelId)}::${escHtml(m.id)}">编辑</button></td>
       </tr>`).join("") || '<tr><td colspan="9" class="muted" style="text-align:center;padding:24px;">暂未添加模型，点击右上角「添加模型」</td></tr>'}</tbody>

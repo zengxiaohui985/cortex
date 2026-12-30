@@ -179,6 +179,7 @@ export async function startCortexGateway(opts?: {
     warmupTimer = setTimeout(() => {
       warmupTimer = null;
       const added = config.listAddedChannels();
+      const configuredChannels = new Set(config.listModelOverrides().map((ov) => ov.backendId));
       void Promise.allSettled(
         added.flatMap((row) => {
           const admin = registry.getAdmin(row.channelId);
@@ -186,6 +187,9 @@ export async function startCortexGateway(opts?: {
             admin?.getAuthStatus(),
             quota.getQuota(row.channelId),
             admin?.getExtraStatus?.(),
+            configuredChannels.has(row.channelId)
+              ? catalog.listCatalogForChannel(row.channelId)
+              : undefined,
           ].filter(Boolean);
         }),
       );

@@ -1,5 +1,17 @@
 # Changelog
 
+## 2026-12-30 — 模型列表付费标识（TRAE 官方权限字段）
+
+1. **模型契约扩展**（`packages/contracts/src/model.ts`）：在 `ModelDescriptor` 新增可选字段 `paidOnly?: boolean`。
+2. **TRAE 付费模型解析**（`packages/backends/src/families/trae/catalog.ts`）：解析上游 `features.access` 字段，当 `enable === true` 且 `identity_list` 非空且不含 `0`（Free 身份）时标记 `paidOnly: true`（命中 `glm-5.4`、`minimax-m4-highspeed`、`kimi-k3.1-pro-highspeed`、`kimi-k3.1-pro`、`qwen4-max` 等付费专享模型）。
+3. **网关透传与预热**（`apps/gateway/src/admin-api.ts`、`apps/gateway/src/main.ts`）：`GET /channels/:id/catalog` 与 `GET /models` 返回 `paidOnly`，并在启动后及 `/models` 请求时非阻塞预热已配置模型渠道的目录缓存。
+4. **管理后台展示**（`apps/admin/js/views/models.js`）：
+   - 「添加模型」下拉项显示 `[付费]` 后缀，选中时顶部显示琥珀色权限提示（仍允许会员账号添加使用）。
+   - 「模型」列表 ID 右侧与「编辑模型映射」抽屉内展示 `付费` 标签及提示。
+5. **测试覆盖**（`tests/contract/trae-phanthy-lobsterai-adapters.test.ts`）：新增 `paidOnly` 解析单元测试。
+
+---
+
 ## 2026-12-30 — Windows 实机二次联调修复（LobsterAI 端口扫描超时、TRAE cmd 黑框与 PhanthyWork 模型网关提示）
 
 1. **优化 Windows 监听端口扫描顺序**（`packages/platform/src/adapters/win32.ts`）：

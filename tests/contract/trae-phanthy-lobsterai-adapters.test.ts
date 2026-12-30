@@ -13,6 +13,7 @@ import {
 import type { CanonicalEvent, CanonicalRequest } from "@cortex/contracts";
 import { startCortexGateway } from "../../apps/gateway/src/main.ts";
 import { TraeAuthManager } from "../../packages/backends/src/families/trae/auth.ts";
+import { parseTraeBridgeModelList } from "../../packages/backends/src/families/trae/catalog.ts";
 import {
   LOBSTERAI_OFFICIAL_SYSTEM_PROMPT,
   encodeLobsterAIExternalUserMessage,
@@ -1761,5 +1762,37 @@ describe("real TRAE, PhanthyWork, LobsterAI adapters & zero fake metrics", () =>
     assert.equal(cl.status, "claimed");
     assert.equal(cl.final, true);
     assert.equal(cl.earnedPoints, 100);
+  });
+
+  it("TRAE parseTraeBridgeModelList marks paid-only models from features.access.identity_list", () => {
+    const parsed = parseTraeBridgeModelList([
+      {
+        name: "glm-5.4",
+        selectable: true,
+        status: true,
+        features: { access: { enable: true, data: { identity_list: [5, 1, 2, 3, 100] } } },
+      },
+      {
+        name: "deepseek-v4.1-flash-1214",
+        selectable: true,
+        status: true,
+        features: { access: { enable: false, data: { identity_list: [0, 5, 1, 2, 3, 100] } } },
+      },
+      {
+        name: "custom-paid-but-free-allowed",
+        selectable: true,
+        status: true,
+        features: { access: { enable: true, data: { identity_list: [0, 1, 2] } } },
+      },
+    ]);
+    assert.equal(parsed.find((m) => m.descriptor.id === "glm-5.4")?.descriptor.paidOnly, true);
+    assert.equal(
+      Boolean(parsed.find((m) => m.descriptor.id === "deepseek-v4.1-flash-1214")?.descriptor.paidOnly),
+      false,
+    );
+    assert.equal(
+      Boolean(parsed.find((m) => m.descriptor.id === "custom-paid-but-free-allowed")?.descriptor.paidOnly),
+      false,
+    );
   });
 });

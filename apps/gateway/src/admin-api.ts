@@ -395,6 +395,7 @@ export async function handleAdminApi(
           effortMode: m.effort.mode,
           nativeWords: m.effort.nativeWords,
           toolsHttp: m.toolsHttp,
+          paidOnly: Boolean(m.paidOnly),
         })),
       });
       return true;
@@ -487,7 +488,12 @@ export async function handleAdminApi(
     // ---- Models ----
     if (method === "GET" && sub === "/models") {
       const backendId = searchParams.get("backendId") || undefined;
-      const list = await deps.catalog.listModels(backendId && backendId !== "all" ? backendId : undefined);
+      const filterId = backendId && backendId !== "all" ? backendId : undefined;
+      const list = await deps.catalog.listModels(filterId);
+      const warmIds = new Set(list.map((m) => m.backendId));
+      for (const id of warmIds) {
+        void deps.catalog.listCatalogForChannel(id).catch(() => {});
+      }
       sendJson(res, 200, {
         items: list.map((m) => ({
           id: m.id,
@@ -498,6 +504,7 @@ export async function handleAdminApi(
           nativeWords: m.effort.nativeWords,
           cells: m.effort.cells,
           toolsHttp: m.toolsHttp,
+          paidOnly: Boolean(m.paidOnly),
         })),
       });
       return true;

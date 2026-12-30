@@ -62,6 +62,14 @@ export function parseTraeBridgeModelList(rawList: unknown[]): ParsedTraeModel[] 
             .filter(Boolean)
         : [];
     const effortMode = nativeWords.length > 0 ? "mapped" : "none";
+    const access = (m.features as { access?: { enable?: boolean; data?: { identity_list?: unknown[] } } } | undefined)
+      ?.access;
+    const identityList = Array.isArray(access?.data?.identity_list) ? access.data.identity_list : [];
+    const paidOnly = Boolean(
+      access?.enable === true &&
+        identityList.length > 0 &&
+        !identityList.some((v) => Number(v) === 0),
+    );
     const meta: TraeBridgeModelMeta = {
       configName: String(m.config_name || id),
       modelName: id,
@@ -80,6 +88,7 @@ export function parseTraeBridgeModelList(rawList: unknown[]): ParsedTraeModel[] 
         backendId: "trae-bridge",
         context: { contextTokens: ctx, maxOutputTokens: maxOut, source: "catalog" },
         toolsHttp: false,
+        ...(paidOnly ? { paidOnly: true } : {}),
         effort: {
           mode: effortMode,
           nativeWords,

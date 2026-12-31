@@ -2,6 +2,10 @@ import type { ToolCall, ToolSpec } from "@cortex/contracts";
 
 const TOOL_CALL_BLOCK_RE =
   /<(cortex_tool|tool_call|minimax:tool_call)\b[^>]*>([\s\S]*?)<\/\1>/gi;
+const CORTEX_TOOL_OPEN_NAME = "<cortex_tool";
+const CORTEX_TOOL_OPEN_TAG_RE = /^<cortex_tool(?:\s[^>\n]{0,256})?>/i;
+const CORTEX_TOOL_BLOCK_START_RE = /^<cortex_tool(?:\s[^>\n]{0,256})?>([\s\S]*?)<\/cortex_tool>/i;
+const MAX_STREAM_TAG_CHARS = 512_000;
 const TOOL_CALL_OPEN_RE = /<(?:cortex_tool|tool_call|minimax:tool_call)\b[^>]*>/gi;
 const TOOL_CALL_CLOSE_RE = /<\/(?:cortex_tool|tool_call|minimax:tool_call)>/gi;
 const XML_FUNCTION_RE =
@@ -199,6 +203,59 @@ function parseInvokeTags(
   return { calls, text, extractedCount };
 }
 
+/**
+ * Escape raw unescaped control chars (newline/CR/tab) inside JSON string literals
+ * so multi-line arguments emitted verbatim by models can still be parsed safely.
+ */
+function escapeControlCharsInJsonStrings(raw: string): string {
+  let out = "";
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    if (!inString) {
+      if (ch === '"') inString = true;
+      out += ch;
+      continue;
+    }
+    if (escaped) {
+      escaped = false;
+      out += ch;
+      continue;
+    }
+    if (ch === "\\") {
+      escaped = true;
+      out += ch;
+      continue;
+    }
+    if (ch === '"') {
+      inString = false;
+      out += ch;
+      continue;
+    }
+    const code = raw.charCodeAt(i);
+    if (code < 0x20) {
+      if (ch === "\n") out += "\\n";
+      else if (ch === "\r") out += "\\r";
+      else if (ch === "\t") out += "\\t";
+      else out += `\\u${code.toString(16).padStart(4, "0")}`;
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
+
+function tryParseToolJson(raw: string): unknown {
+  try {
+    return JSON.parse(raw) as unknown;
+  } catch {
+    const repaired = escapeControlCharsInJsonStrings(raw);
+    if (repaired === raw) throw new SyntaxError("Invalid tool JSON");
+    return JSON.parse(repaired) as unknown;
+  }
+}
+
 function parseToolCallInner(
   inner: string,
   declaredSet: Set<string>,
@@ -207,10 +264,10 @@ function parseToolCallInner(
   const cleaned = stripOuterFence(inner);
   if (!cleaned) return { extraText: "", calls: [] };
 
-  // Path A: JSON object or array
+  // Path A: JSON object or array (tolerates unescaped control chars in string values)
   if (cleaned.startsWith("{") || cleaned.startsWith("[")) {
     try {
-      const parsed = JSON.parse(cleaned) as unknown;
+      const parsed = tryParseToolJson(cleaned);
       const res = normalizeParsedCalls(parsed, declaredSet, startIndex);
       if (res.calls.length > 0) return res;
     } catch {
@@ -342,4 +399,121 @@ export function detectDegenerateLoop(text: string): string | null {
     }
   }
   return null;
+}
+
+export type CortexToolStreamChunk =
+  | { type: "text_delta"; text: string }
+  | { type: "tool_call"; call: ToolCall };
+
+/**
+ * Streaming detector for native HTTP channels: intercepts only Cortex's private
+ * `<cortex_tool>...</cortex_tool>` envelope when the tool name matches this turn's
+ * declared whitelist, with zero buffering delay on normal text.
+ */
+export function createCortexToolStreamParser(declaredToolNames: string[]): {
+  push(chunk: string): CortexToolStreamChunk[];
+  flush(): CortexToolStreamChunk[];
+} {
+  const declaredSet = new Set(declaredToolNames.filter(Boolean));
+  if (declaredSet.size === 0) {
+    return {
+      push: (chunk: string) => (chunk ? [{ type: "text_delta", text: chunk }] : []),
+      flush: () => [],
+    };
+  }
+
+  let buf = "";
+  let totalCalls = 0;
+
+  return {
+    push(chunk: string): CortexToolStreamChunk[] {
+      if (!chunk) return [];
+      buf += chunk;
+      const out: CortexToolStreamChunk[] = [];
+
+      while (buf.length > 0) {
+        const lower = buf.toLowerCase();
+        const openIdx = lower.indexOf(CORTEX_TOOL_OPEN_NAME);
+
+        if (openIdx === -1) {
+          // Hold back trailing partial `<cortex_tool` prefix split across chunks.
+          const lastLt = buf.lastIndexOf("<");
+          if (
+            lastLt !== -1 &&
+            buf.length - lastLt < CORTEX_TOOL_OPEN_NAME.length &&
+            CORTEX_TOOL_OPEN_NAME.startsWith(lower.slice(lastLt))
+          ) {
+            if (lastLt > 0) {
+              out.push({ type: "text_delta", text: buf.slice(0, lastLt) });
+              buf = buf.slice(lastLt);
+            }
+            break;
+          }
+          out.push({ type: "text_delta", text: buf });
+          buf = "";
+          break;
+        }
+
+        if (openIdx > 0) {
+          out.push({ type: "text_delta", text: buf.slice(0, openIdx) });
+          buf = buf.slice(openIdx);
+        }
+
+        // Now `buf` starts with `<cortex_tool`. Ensure we wait if more open-tag chars are needed.
+        if (buf.length === CORTEX_TOOL_OPEN_NAME.length) {
+          break;
+        }
+        const nextCh = buf[CORTEX_TOOL_OPEN_NAME.length];
+        if (nextCh !== ">" && !/\s/.test(nextCh)) {
+          // Not actually `<cortex_tool>` (e.g. `<cortex_tool_foo>`), release prefix as plain text.
+          out.push({ type: "text_delta", text: buf.slice(0, CORTEX_TOOL_OPEN_NAME.length) });
+          buf = buf.slice(CORTEX_TOOL_OPEN_NAME.length);
+          continue;
+        }
+
+        const openMatch = CORTEX_TOOL_OPEN_TAG_RE.exec(buf);
+        if (!openMatch) {
+          // Release if unclosed attributes stretch past limit or hit newline before `>`.
+          const nlIdx = buf.indexOf("\n");
+          if ((nlIdx !== -1 && nlIdx < 280) || buf.length > 280) {
+            out.push({ type: "text_delta", text: buf.slice(0, CORTEX_TOOL_OPEN_NAME.length) });
+            buf = buf.slice(CORTEX_TOOL_OPEN_NAME.length);
+            continue;
+          }
+          break;
+        }
+
+        const blockMatch = CORTEX_TOOL_BLOCK_START_RE.exec(buf);
+        if (!blockMatch) {
+          if (buf.length > MAX_STREAM_TAG_CHARS) {
+            out.push({ type: "text_delta", text: buf.slice(0, CORTEX_TOOL_OPEN_NAME.length) });
+            buf = buf.slice(CORTEX_TOOL_OPEN_NAME.length);
+            continue;
+          }
+          break;
+        }
+
+        const res = parseToolCallInner(blockMatch[1], declaredSet, totalCalls);
+        if (res.calls.length === 0) {
+          out.push({ type: "text_delta", text: blockMatch[0] });
+        } else {
+          totalCalls += res.calls.length;
+          const extra = res.extraText.trim();
+          if (extra) out.push({ type: "text_delta", text: extra });
+          for (const call of res.calls) {
+            out.push({ type: "tool_call", call });
+          }
+        }
+        buf = buf.slice(blockMatch[0].length);
+      }
+
+      return out;
+    },
+    flush(): CortexToolStreamChunk[] {
+      if (!buf) return [];
+      const text = buf;
+      buf = "";
+      return [{ type: "text_delta", text }];
+    },
+  };
 }

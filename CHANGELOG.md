@@ -1,5 +1,16 @@
 # Changelog
 
+## 2026-12-31 — 原生 HTTP 渠道 `<cortex_tool>` 流式兜底解析与 JSON 换行容错
+
+1. **加固多行 JSON 工具参数解析**（`packages/protocol/src/tool-envelope.ts`）：
+   - `parseToolCallInner` 对直接解析失败的 JSON 自动转义字符串内的原始换行/回车/制表符等控制字符后重试，减少非原生渠道（Antigravity / WorkBuddy / TRAE）在长 `prompt` 下因换行漏出 `<cortex_tool>` 到多 Agent 历史的概率。
+2. **新增私有标签流式解析器并在网关编排层兜底**（`packages/protocol/src/tool-envelope.ts`、`packages/orchestrator/src/pipeline.ts`）：
+   - 新增 `createCortexToolStreamParser(declaredToolNames)`：**仅匹配网关私有 `<cortex_tool>...</cortex_tool>`**（不碰 `<tool_call>` 或 `<invoke>`），严格按本轮声明的工具名白名单过滤；普通文本零延迟透传，未闭合或未声明工具原样放行。
+   - `RoutingPipeline` 对 `hasTools === true` 的 `nativeHttp` 渠道（如 PhanthyWork）统一挂载该流式解析器：即便多 Agent 混用场景下被历史样本带偏吐出 `<cortex_tool>` 文本，也能当场还原为标准 `tool_call`（并还原隐私脱敏占位符、修正 `finishReason = "tool_calls"`）。
+3. **补充单元测试**（`tests/unit/tool-envelope.test.ts`、`tests/unit/error-logging.test.ts`）。
+
+---
+
 ## 2026-12-30 — 修复 TRAE 长上下文下工具声明被淹没及 `cloud_agent` `finish` 交接提示
 
 1. **调整 `Client tools` 插入位置**（`packages/backends/src/families/trae/index.ts`）：

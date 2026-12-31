@@ -240,4 +240,133 @@ describe("structured error logging & failure trace retention", () => {
     assert.equal(logged[0].channelId, "mock-ch");
     db.close();
   });
+
+  it("RoutingPipeline recovers <cortex_tool> calls emitted by nativeHttp channels with privacy restoration", async () => {
+    const db = openCortexDatabase(":memory:");
+    const config = new ConfigStore(db);
+    const requests = new RequestStore(db);
+
+    config.upsertChannelSetting("pwork-mock", {
+      enabled: true,
+      autoCheckin: false,
+    });
+    config.saveRoute({
+      name: "pwork-route",
+      strategy: "order",
+      toolPolicy: "enhanced",
+      enabled: true,
+      targets: [{ channelId: "pwork-mock", model: "kimi-k3.2-flash", effort: "high" }],
+    });
+
+    const desc: ChannelDescriptor = {
+      id: "pwork-mock",
+      catalogId: "pwork-mock",
+      name: "PhanthyMock",
+      family: "Codeo",
+      singleton: true,
+      supportedPresets: ["enhanced"],
+      toolPolicies: ["nativeHttp", "envelope"],
+      hostExec: false,
+      nativeHttp: true,
+      checkinMode: "none",
+      filterSelfSkills: true,
+      icon: "phanthy.svg",
+    };
+
+    let sawMaskedPhoneInPrompt = "";
+    const backend: Backend = {
+      descriptor: desc,
+      async *execute(resolved) {
+        const userTxt = String(resolved.request.messages[0]?.content ?? "");
+        const m = /cx1:phone:[A-Za-z0-9_-]+:/.exec(userTxt);
+        sawMaskedPhoneInPrompt = m ? m[0] : "13800138000";
+        yield {
+          type: "tool_call",
+          call: { id: "native_1", name: "spechub_workflow_next", arguments: "{}" },
+        };
+        yield { type: "text_delta", text: "Initializing.\n<cor" };
+        yield {
+          type: "text_delta",
+          text: `tex_tool>{"name":"task","arguments":{"prompt":"call ${sawMaskedPhoneInPrompt}\nline2","subagent_type":"spechub-development"}}</cortex_tool>`,
+        };
+        yield { type: "done", finishReason: "stop" };
+      },
+    };
+
+    const modelDesc: ModelDescriptor = {
+      id: "kimi-k3.2-flash",
+      backendId: "pwork-mock",
+      context: { contextTokens: 128000, maxOutputTokens: 16384, source: "catalog" },
+      toolsHttp: true,
+      effort: {
+        mode: "mapped",
+        nativeWords: ["high"],
+        cells: {
+          low: { value: null, exact: false },
+          medium: { value: null, exact: false },
+          high: { value: "high", exact: true },
+          max: { value: null, exact: false },
+          off: { value: null, exact: false },
+        },
+      },
+      source: "catalog",
+    };
+
+    const pipeline = new RoutingPipeline({
+      registry: {
+        list: () => [backend],
+        get: (id) => (id === "pwork-mock" ? backend : undefined),
+        getAdmin: () => undefined,
+      },
+      catalog: {
+        async getModel() {
+          return modelDesc;
+        },
+        async listModels() {
+          return [modelDesc];
+        },
+      },
+      config,
+      requests,
+    });
+
+    const { stream } = await pipeline.run(
+      {
+        protocol: "openai_chat",
+        model: "pwork-route",
+        messages: [{ role: "user", content: "call 13800138000 and dispatch task" }],
+        tools: [
+          { name: "spechub_workflow_next", parameters: { type: "object" } },
+          { name: "task", parameters: { type: "object" } },
+        ],
+        stream: true,
+        thinkingDisabled: false,
+      },
+      new AbortController().signal,
+    );
+
+    const events = [];
+    for await (const ev of stream) events.push(ev);
+
+    const text = events
+      .filter((e) => e.type === "text_delta")
+      .map((e) => (e as { type: "text_delta"; text: string }).text)
+      .join("");
+    const calls = events
+      .filter((e) => e.type === "tool_call")
+      .map((e) => (e as { type: "tool_call"; call: { id: string; name: string; arguments: string } }).call);
+    const done = events.find((e) => e.type === "done") as { type: "done"; finishReason: string } | undefined;
+
+    assert.equal(text, "Initializing.\n");
+    assert.ok(!text.includes("<cortex_tool>"));
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0].name, "spechub_workflow_next");
+    assert.equal(calls[1].name, "task");
+    assert.deepEqual(JSON.parse(calls[1].arguments), {
+      prompt: "call 13800138000\nline2",
+      subagent_type: "spechub-development",
+    });
+    assert.equal(done?.finishReason, "tool_calls");
+    db.close();
+  });
 });

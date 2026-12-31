@@ -9,7 +9,7 @@ import {
   type UsageInfo,
 } from "@cortex/contracts";
 import { PrivacySession } from "@cortex/privacy";
-import { cleanSystemPrompt } from "@cortex/protocol";
+import { cleanSystemPrompt, createCortexToolStreamParser } from "@cortex/protocol";
 import {
   scrubSensitiveText,
   type ConfigStore,
@@ -309,24 +309,63 @@ export class RoutingPipeline {
       };
 
       const self = this;
+      const declaredToolNames = hasTools
+        ? (rawReq.tools ?? []).map((t) => t.name).filter(Boolean)
+        : [];
+      const toolParser =
+        backend.descriptor.nativeHttp && declaredToolNames.length > 0
+          ? createCortexToolStreamParser(declaredToolNames)
+          : null;
       const textRestorer = privacy.createStreamRestorer();
       const reasoningRestorer = privacy.createStreamRestorer();
       let capturedUsage: UsageInfo | null = null;
       let hostSummary: Record<string, unknown> | null = null;
       let streamErr: CortexError | null = null;
       let sawDone = false;
+      let sawRecoveredToolCall = false;
 
       async function* wrappedStream(): AsyncIterable<CanonicalEvent> {
-        const handleEvent = (ev: CanonicalEvent): CanonicalEvent => {
-          if (ev.type === "done") sawDone = true;
+        const pushParsedItems = (
+          items: ReturnType<NonNullable<typeof toolParser>["push"]>,
+          out: CanonicalEvent[],
+        ): void => {
+          for (const item of items) {
+            if (item.type === "tool_call") {
+              sawRecoveredToolCall = true;
+              out.push({ type: "tool_call", call: privacy.restoreToolCall(item.call) });
+            } else {
+              const t = textRestorer.push(item.text);
+              if (t) out.push({ type: "text_delta", text: t });
+            }
+          }
+        };
+
+        const flushPendingText = (out: CanonicalEvent[]): void => {
+          const rTail = reasoningRestorer.flush();
+          if (rTail) out.push({ type: "reasoning_delta", text: rTail });
+          if (toolParser) {
+            pushParsedItems(toolParser.flush(), out);
+          }
+          const tTail = textRestorer.flush();
+          if (tTail) out.push({ type: "text_delta", text: tTail });
+        };
+
+        const transformEvent = (ev: CanonicalEvent): CanonicalEvent[] => {
           if (ev.type === "text_delta") {
-            return { type: "text_delta", text: textRestorer.push(ev.text) };
+            if (!toolParser) {
+              const t = textRestorer.push(ev.text);
+              return t ? [{ type: "text_delta", text: t }] : [];
+            }
+            const out: CanonicalEvent[] = [];
+            pushParsedItems(toolParser.push(ev.text), out);
+            return out;
           }
           if (ev.type === "reasoning_delta") {
-            return { type: "reasoning_delta", text: reasoningRestorer.push(ev.text) };
+            const r = reasoningRestorer.push(ev.text);
+            return r ? [{ type: "reasoning_delta", text: r }] : [];
           }
           if (ev.type === "tool_call") {
-            return { type: "tool_call", call: privacy.restoreToolCall(ev.call) };
+            return [{ type: "tool_call", call: privacy.restoreToolCall(ev.call) }];
           }
           if (ev.type === "usage") {
             capturedUsage = ev.usage;
@@ -336,7 +375,7 @@ export class RoutingPipeline {
               ev.usage.promptTokens,
               ev.usage.cachedTokens ?? 0,
             );
-            return ev;
+            return [ev];
           }
           if (ev.type === "host_summary") {
             hostSummary = {
@@ -345,32 +384,44 @@ export class RoutingPipeline {
               ...(ev.cmdPreview ? { cmdPreview: ev.cmdPreview } : {}),
               ...(ev.exitCode ? { exitCode: ev.exitCode } : {}),
             };
-            return ev;
+            return [ev];
           }
-          return ev;
+          if (ev.type === "done") {
+            sawDone = true;
+            const out: CanonicalEvent[] = [];
+            flushPendingText(out);
+            out.push({
+              type: "done",
+              finishReason:
+                sawRecoveredToolCall && ev.finishReason === "stop"
+                  ? "tool_calls"
+                  : ev.finishReason,
+            });
+            return out;
+          }
+          return [ev];
         };
 
         try {
           for (const ev of preCommitBuffer) {
-            yield handleEvent(ev);
+            for (const mapped of transformEvent(ev)) yield mapped;
           }
           if (committedEvent) {
-            yield handleEvent(committedEvent);
+            for (const mapped of transformEvent(committedEvent)) yield mapped;
           }
           while (true) {
             const step = await iter.next();
             if (step.done) break;
-            yield handleEvent(step.value);
+            for (const mapped of transformEvent(step.value)) yield mapped;
           }
           if (!sawDone && !signal.aborted) {
             throw new CortexError("upstream_error", "上游响应提前结束（未收到完成事件）", {
               retryable: false,
             });
           }
-          const rTail = reasoningRestorer.flush();
-          if (rTail) yield { type: "reasoning_delta", text: rTail };
-          const tTail = textRestorer.flush();
-          if (tTail) yield { type: "text_delta", text: tTail };
+          const tailEvents: CanonicalEvent[] = [];
+          flushPendingText(tailEvents);
+          for (const tail of tailEvents) yield tail;
         } catch (err) {
           streamErr =
             err instanceof CortexError

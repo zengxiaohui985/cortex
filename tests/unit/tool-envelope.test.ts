@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import {
   buildToolEnvelopeReminder,
   buildToolEnvelopeSystemPrompt,
+  createCortexToolStreamParser,
   detectDegenerateLoop,
   formatToolCallsAsEnvelope,
   parseToolEnvelopeResponse,
@@ -144,5 +145,77 @@ describe("tool-envelope protocol helper", () => {
       ),
     );
     assert.ok(detectDegenerateLoop(Array.from({ length: 15 }, () => "stuck line").join("\n")));
+  });
+
+  it("tolerates raw control characters inside JSON strings and streams <cortex_tool> cleanly", () => {
+    const withNewline =
+      'Dispatching\n<cortex_tool>{"name":"task","arguments":{"description":"fix","prompt":"line1\nline2\tindented"}}</cortex_tool>';
+    const reparsed = parseToolEnvelopeResponse(withNewline, ["task"]);
+    assert.equal(reparsed.text, "Dispatching");
+    assert.equal(reparsed.calls.length, 1);
+    assert.equal(reparsed.calls[0].name, "task");
+    assert.deepEqual(JSON.parse(reparsed.calls[0].arguments), {
+      description: "fix",
+      prompt: "line1\nline2\tindented",
+    });
+
+    // Streaming parser splits `<cortex_tool>` across chunk boundaries while passing plain text & <tool_call> through
+    const parser = createCortexToolStreamParser(["task"]);
+    const chunks = [
+      "Init <cortex_tool_foo>bar</cortex_tool_foo> ",
+      "<tool_call>{\"name\":\"task\",\"arguments\":{}}</tool_call>\n",
+      "Calling <cor",
+      "tex_tool>{\"name\":\"task\",\"arguments\":{\"prompt\":\"a\nb\"",
+      ",\"subagent_type\":\"dev\"}}</cortex_to",
+      "ol> done.",
+    ];
+    const emitted = chunks.flatMap((c) => parser.push(c));
+    emitted.push(...parser.flush());
+
+    const textCombined = emitted
+      .filter((e): e is { type: "text_delta"; text: string } => e.type === "text_delta")
+      .map((e) => e.text)
+      .join("");
+    const toolCalls = emitted
+      .filter((e) => e.type === "tool_call")
+      .map((e) => (e as { type: "tool_call"; call: { name: string; arguments: string } }).call);
+
+    assert.equal(
+      textCombined,
+      'Init <cortex_tool_foo>bar</cortex_tool_foo> <tool_call>{"name":"task","arguments":{}}</tool_call>\nCalling  done.',
+    );
+    assert.equal(toolCalls.length, 1);
+    assert.equal(toolCalls[0].name, "task");
+    assert.deepEqual(JSON.parse(toolCalls[0].arguments), {
+      prompt: "a\nb",
+      subagent_type: "dev",
+    });
+
+    // Undeclared tools & empty whitelists must never be intercepted
+    const undeclaredParser = createCortexToolStreamParser(["read"]);
+    const undeclaredOut = [
+      ...undeclaredParser.push('<cortex_tool>{"name":"task","arguments":{}}</cortex_tool>'),
+      ...undeclaredParser.flush(),
+    ];
+    assert.equal(undeclaredOut.length, 1);
+    assert.deepEqual(undeclaredOut[0], {
+      type: "text_delta",
+      text: '<cortex_tool>{"name":"task","arguments":{}}</cortex_tool>',
+    });
+
+    const emptyParser = createCortexToolStreamParser([]);
+    assert.deepEqual(
+      emptyParser.push('<cortex_tool>{"name":"task","arguments":{}}</cortex_tool>'),
+      [{ type: "text_delta", text: '<cortex_tool>{"name":"task","arguments":{}}</cortex_tool>' }],
+    );
+
+    // Unclosed tag flushes intact at stream end
+    const unclosedParser = createCortexToolStreamParser(["task"]);
+    const partial = unclosedParser.push("Hello <cortex_tool>{\"name\":\"task\"");
+    const flushed = unclosedParser.flush();
+    assert.deepEqual([...partial, ...flushed], [
+      { type: "text_delta", text: "Hello " },
+      { type: "text_delta", text: '<cortex_tool>{"name":"task"' },
+    ]);
   });
 });

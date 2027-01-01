@@ -131,6 +131,7 @@ export class RequestStore {
     search?: string;
     mode?: string;
     limit?: number;
+    offset?: number;
     cursorTs?: number;
     cursorId?: string;
   }): { items: RequestLogEntry[]; total: number; nextCursor?: { ts: number; id: string } } {
@@ -154,21 +155,24 @@ export class RequestStore {
 
     const keysetWhere = [...where];
     const keysetParams = [...params];
-    if (opts?.cursorTs != null && opts?.cursorId) {
+    const hasCursor = opts?.cursorTs != null && Boolean(opts?.cursorId);
+    if (hasCursor) {
       keysetWhere.push("(l.ts < ? OR (l.ts = ? AND l.request_id < ?))");
-      keysetParams.push(opts.cursorTs, opts.cursorTs, opts.cursorId);
+      keysetParams.push(opts!.cursorTs!, opts!.cursorTs!, opts!.cursorId!);
     }
 
     const limit = Math.min(200, Math.max(1, opts?.limit ?? 50));
+    const offset = hasCursor ? 0 : Math.max(0, Math.floor(opts?.offset ?? 0));
     const sql = `
       SELECT l.*, k.name AS client_name
       FROM request_logs l
       LEFT JOIN api_keys k ON k.id = l.api_key_id
       ${keysetWhere.length ? "WHERE " + keysetWhere.join(" AND ") : ""}
       ORDER BY l.ts DESC, l.request_id DESC
-      LIMIT ?
+      LIMIT ?${hasCursor ? "" : " OFFSET ?"}
     `;
-    const rows = this.db.prepare(sql).all(...keysetParams, limit) as Array<Record<string, unknown>>;
+    const queryParams = hasCursor ? [...keysetParams, limit] : [...keysetParams, limit, offset];
+    const rows = this.db.prepare(sql).all(...queryParams) as Array<Record<string, unknown>>;
     const items = rows.map((r) => this.mapRow(r));
     const last = items[items.length - 1];
     return {

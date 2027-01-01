@@ -107,12 +107,41 @@ export function renderQuotaBlock(q) {
   return `<div class="quota-usage-only"><span class="muted">${escHtml(q.label || "按量计费")}</span><span class="mono">${escHtml(q.detail || "无总额上限")}</span></div>`;
 }
 
+export function formatRequestTime(ts, nowMs = Date.now()) {
+  const num = Number(ts);
+  if (!Number.isFinite(num) || num <= 0) return "—";
+  const d = new Date(num);
+  const now = new Date(nowMs);
+  const pad = (n) => String(n).padStart(2, "0");
+  const mmdd = `${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const hhmmss = `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  return d.getFullYear() !== now.getFullYear() ? `${d.getFullYear()}-${mmdd} ${hhmmss}` : `${mmdd} ${hhmmss}`;
+}
+
+export function buildPageItems(page, totalPages) {
+  const total = Math.max(1, Math.floor(totalPages) || 1);
+  const cur = Math.min(total, Math.max(1, Math.floor(page) || 1));
+  if (total <= 7) {
+    return Array.from({ length: total }, (_, idx) => idx + 1);
+  }
+  if (cur <= 4) {
+    return [1, 2, 3, 4, 5, "...", total];
+  }
+  if (cur >= total - 3) {
+    return [1, "...", total - 4, total - 3, total - 2, total - 1, total];
+  }
+  return [1, "...", cur - 1, cur, cur + 1, "...", total];
+}
+
 export function renderPagerHtml(meta, key) {
   const sizes = [5, 10, 20, 50];
-  let pages = "";
-  for (let i = 1; i <= meta.totalPages; i += 1) {
-    pages += `<button class="pager-btn ${i === meta.page ? "active" : ""}" data-pg-key="${key}" data-pg-to="${i}">${i}</button>`;
-  }
+  const pages = buildPageItems(meta.page, meta.totalPages)
+    .map((item) =>
+      item === "..."
+        ? '<span class="pager-ellipsis" aria-hidden="true">…</span>'
+        : `<button class="pager-btn ${item === meta.page ? "active" : ""}" data-pg-key="${key}" data-pg-to="${item}">${item}</button>`,
+    )
+    .join("");
   return `<div class="pager">
     <span>共 ${meta.total} 条 · 显示 ${meta.from}–${meta.to}</span>
     <div class="pager-controls">

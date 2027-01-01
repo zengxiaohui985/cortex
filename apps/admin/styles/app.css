@@ -358,6 +358,7 @@
   .pager-btn:hover:not(:disabled) { background: var(--surface-subtle); }
   .pager-btn.active { background: var(--accent); border-color: var(--accent); color: #fff; }
   .pager-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+  .pager-ellipsis { padding: 0 4px; color: var(--text-tertiary); font-family: var(--mono); user-select: none; }
   .pager-size { height: 26px; font-size: 11.5px; padding: 0 6px; }
 
   /* Pills & Tags */

@@ -91,6 +91,18 @@ export const handleUsageAndRequestRoutes: AdminRouteHandler = async ({
       limit = parsed;
     }
 
+    const rawPage = searchParams.get("page");
+    let pageNum: number | undefined;
+    if (rawPage !== null && rawPage !== "") {
+      const parsed = Number(rawPage);
+      if (!Number.isInteger(parsed) || parsed < 1) {
+        throw new CortexError("invalid_request", "page 必须为大于等于 1 的整数", {
+          details: { param: "page" },
+        });
+      }
+      pageNum = parsed;
+    }
+
     const rawCursorTs = searchParams.get("cursorTs");
     let cursorTs: number | undefined;
     if (rawCursorTs !== null && rawCursorTs !== "") {
@@ -103,13 +115,24 @@ export const handleUsageAndRequestRoutes: AdminRouteHandler = async ({
       cursorTs = parsed;
     }
     const cursorId = searchParams.get("cursorId") || undefined;
+    if (pageNum !== undefined && (cursorTs !== undefined || cursorId !== undefined)) {
+      throw new CortexError("invalid_request", "page 与 cursorTs/cursorId 不能同时使用", {
+        details: { param: "page" },
+      });
+    }
+
     const search = searchParams.get("search") || undefined;
     const mode = searchParams.get("mode") || undefined;
+    const offset = pageNum !== undefined ? (pageNum - 1) * limit : 0;
     const channelNames = buildChannelNameMap(deps);
-    const page = deps.requests.list({ search, mode, limit, cursorTs, cursorId });
+    const pageData = deps.requests.list({ search, mode, limit, offset, cursorTs, cursorId });
+    const totalPages = Math.max(1, Math.ceil(pageData.total / limit));
     sendJson(res, 200, {
-      ...page,
-      items: page.items.map((entry) => formatRequestEntry(entry, channelNames)),
+      ...pageData,
+      page: pageNum ?? 1,
+      limit,
+      totalPages,
+      items: pageData.items.map((entry) => formatRequestEntry(entry, channelNames)),
     });
     return true;
   }

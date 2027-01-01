@@ -1,5 +1,18 @@
 # Changelog
 
+## 2027-01-02 — 请求日志真服务端分页、折叠页码条与完整日期展示
+
+1. **后端新增真实页码分页**（`packages/storage/src/request-store.ts`、`apps/gateway/src/admin/usage-requests.ts`）：
+   - `RequestStore.list` 支持 `offset` 分页参数（与原有 `cursorTs` + `cursorId` 游标分页完全兼容）。
+   - `GET /admin/api/requests` 支持 `page` 参数校验，返回真实 `total`、`page`、`limit`、`totalPages` 与对应页数据，突破原前端固定仅拉取最近 200 条的限制。
+2. **公共分页组件改为标准 `...` 折叠**（`apps/admin/js/format.js`、`apps/admin/styles/app.css`）：
+   - 新增 `buildPageItems`，超过 7 页时自动用 `...` 折叠，最多显示 7 个页码槽位，解决请求日志 / 模型 / 路由表页码按钮横向铺满换行的问题。
+3. **请求日志页改造与时间列补全日期**（`apps/admin/js/views/requests.js`、`apps/admin/js/format.js`）：
+   - 改为按页与每页条数向服务端实时翻页（含输入防抖、保焦、竞态序号保护），显示真实全库总条数；时间列新增 `formatRequestTime` 展示 `MM-DD HH:mm:ss`（跨年展示 `YYYY-MM-DD HH:mm:ss`），并在详情抽屉补充完整请求时间。
+4. **补充单元测试与集成测试**（`tests/unit/admin-format.test.ts`、`tests/integration/gateway-hardening.test.ts`）。
+
+---
+
 ## 2026-12-31 — 原生 HTTP 渠道 `<cortex_tool>` 流式兜底解析与 JSON 换行容错
 
 1. **加固多行 JSON 工具参数解析**（`packages/protocol/src/tool-envelope.ts`）：

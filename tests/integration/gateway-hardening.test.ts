@@ -155,9 +155,18 @@ describe("gateway security, hardening, and SSE protocol integration", () => {
       });
       assert.equal(noEffRes.status, 400);
 
-      // 3. /admin/api/requests rejects limit=abc with 400 (not 500)
+      // 3. /admin/api/requests rejects invalid limit/page params with 400 (not 500)
       const badLimit = await fetch(`${gw.url}/admin/api/requests?limit=abc`, { headers: adminHeaders });
       assert.equal(badLimit.status, 400);
+      const badPageZero = await fetch(`${gw.url}/admin/api/requests?page=0`, { headers: adminHeaders });
+      assert.equal(badPageZero.status, 400);
+      const badPageStr = await fetch(`${gw.url}/admin/api/requests?page=abc`, { headers: adminHeaders });
+      assert.equal(badPageStr.status, 400);
+      const mixedPageCursor = await fetch(
+        `${gw.url}/admin/api/requests?page=1&cursorTs=1700000000000&cursorId=req_1`,
+        { headers: adminHeaders },
+      );
+      assert.equal(mixedPageCursor.status, 400);
 
       // 4. Add channel (name preserved), model (clearing null persists), route, key
       const chRes = await fetch(`${gw.url}/admin/api/channels`, {
@@ -289,10 +298,21 @@ describe("gateway security, hardening, and SSE protocol integration", () => {
       assert.ok(!eofBody.includes('"finish_reason":"stop"'));
       assert.ok(!eofBody.includes("[DONE]"));
 
-      // 8. Cursor pagination works on /admin/api/requests
+      // 8. Cursor pagination & page-based server pagination both work on /admin/api/requests
       const page1 = (await (
         await fetch(`${gw.url}/admin/api/requests?limit=2`, { headers: adminHeaders })
-      ).json()) as { items: Array<{ id: string; cancelReason?: string | null }>; nextCursor?: { ts: number; id: string } };
+      ).json()) as {
+        total: number;
+        page: number;
+        limit: number;
+        totalPages: number;
+        items: Array<{ id: string; cancelReason?: string | null }>;
+        nextCursor?: { ts: number; id: string };
+      };
+      assert.equal(page1.total, 3);
+      assert.equal(page1.page, 1);
+      assert.equal(page1.limit, 2);
+      assert.equal(page1.totalPages, 2);
       assert.equal(page1.items.length, 2);
       assert.ok(page1.nextCursor);
       const page2 = (await (
@@ -303,6 +323,20 @@ describe("gateway security, hardening, and SSE protocol integration", () => {
       ).json()) as { items: Array<{ id: string }> };
       assert.equal(page2.items.length, 1);
       assert.ok(!page1.items.some((x) => x.id === page2.items[0].id));
+
+      const offsetPage2 = (await (
+        await fetch(`${gw.url}/admin/api/requests?limit=2&page=2`, { headers: adminHeaders })
+      ).json()) as {
+        total: number;
+        page: number;
+        totalPages: number;
+        items: Array<{ id: string }>;
+      };
+      assert.equal(offsetPage2.total, 3);
+      assert.equal(offsetPage2.page, 2);
+      assert.equal(offsetPage2.totalPages, 2);
+      assert.equal(offsetPage2.items.length, 1);
+      assert.equal(offsetPage2.items[0].id, page2.items[0].id);
 
       // Confirm midstream EOF was recorded with cancelReason = midstream_error:...
       assert.ok(

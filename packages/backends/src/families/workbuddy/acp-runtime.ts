@@ -58,6 +58,7 @@ export async function discoverCodeBuddyCli(
         timeout: 5_000,
         maxBuffer: 8192,
         windowsHide: inv.windowsHide,
+        ...(inv.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
       });
       const m = stdout.trim().match(/\d+\.\d+[^\s]*/);
       if (m) version = m[0];
@@ -78,6 +79,7 @@ export interface CodeBuddyAcpLike {
   readonly version: string;
   readonly cliAccountName: string | null;
   isAlive?(): boolean;
+  forceTerminateSync?(): void;
   request(
     method: string,
     params: Record<string, unknown>,
@@ -217,58 +219,27 @@ function spawnCodeBuddyServe(
       CODEBUDDY_DISABLE_IDE: "1",
       ...extraEnv,
     };
+    if (signal?.aborted) {
+      reject(
+        signal.reason instanceof Error
+          ? signal.reason
+          : new CortexError("cancelled", "请求已取消", { httpStatus: 499 }),
+      );
+      return;
+    }
     const inv = getPlatformAdapter().cli.resolveCommandInvocation(cli, args);
     const child = spawn(inv.command, inv.args, {
       cwd,
       env,
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: inv.windowsHide,
+      ...(inv.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
     });
 
     let settled = false;
     let lineBufOut = "";
     let lineBufErr = "";
-    const finish = (err: Error | null, val?: { child: ChildProcess; origin: string }) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      signal?.removeEventListener("abort", onAbort);
-      child.stdout?.off("data", onStdout);
-      child.stdout?.off("end", onStdoutEnd);
-      child.stderr?.off("data", onStderr);
-      child.stderr?.off("end", onStderrEnd);
-      if (err) {
-        try {
-          if (child.pid) getPlatformAdapter().process.killProcessTree(child.pid, "SIGKILL");
-          else child.kill("SIGTERM");
-        } catch {
-          // ignore
-        }
-        reject(err);
-      } else {
-        resolve(val!);
-      }
-    };
-    const onAbort = () => {
-      finish(
-        signal?.reason instanceof Error
-          ? signal.reason
-          : new CortexError("cancelled", "请求已取消", { httpStatus: 499 }),
-      );
-    };
-    if (signal?.aborted) {
-      onAbort();
-      return;
-    }
-    signal?.addEventListener("abort", onAbort, { once: true });
-    const timer = setTimeout(() => {
-      finish(
-        new CortexError("timeout", "CodeBuddy CLI 启动超时，请检查本机 codebuddy 命令和登录状态", {
-          httpStatus: 504,
-        }),
-      );
-    }, 25_000);
-    timer.unref?.();
+    let timer: ReturnType<typeof setTimeout> | null = null;
 
     const tryMatchLine = (line: string) => {
       const m = /https?:\/\/127\.0\.0\.1:(\d+)(?![0-9])/.exec(line);
@@ -301,6 +272,52 @@ function spawnCodeBuddyServe(
     const onStderrEnd = () => {
       if (lineBufErr) tryMatchLine(lineBufErr);
     };
+    const onAbort = () => {
+      finish(
+        signal?.reason instanceof Error
+          ? signal.reason
+          : new CortexError("cancelled", "请求已取消", { httpStatus: 499 }),
+      );
+    };
+    const finish = (err: Error | null, val?: { child: ChildProcess; origin: string }) => {
+      if (settled) return;
+      settled = true;
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      signal?.removeEventListener("abort", onAbort);
+      child.stdout?.off("data", onStdout);
+      child.stdout?.off("end", onStdoutEnd);
+      child.stderr?.off("data", onStderr);
+      child.stderr?.off("end", onStderrEnd);
+      if (err) {
+        try {
+          if (child.pid) getPlatformAdapter().process.killProcessTree(child.pid, "SIGKILL");
+          else child.kill("SIGKILL");
+        } catch {
+          // ignore
+        }
+        reject(err);
+      } else {
+        resolve(val!);
+      }
+    };
+
+    if (signal?.aborted) {
+      onAbort();
+      return;
+    }
+    signal?.addEventListener("abort", onAbort, { once: true });
+    timer = setTimeout(() => {
+      finish(
+        new CortexError("timeout", "CodeBuddy CLI 启动超时，请检查本机 codebuddy 命令和登录状态", {
+          httpStatus: 504,
+        }),
+      );
+    }, 25_000);
+    timer.unref?.();
+
     child.stdout?.on("data", onStdout);
     child.stdout?.once("end", onStdoutEnd);
     child.stderr?.on("data", onStderr);
@@ -598,15 +615,25 @@ export class CodeBuddyAcpRuntime implements CodeBuddyAcpLike {
       );
       return runtime;
     } catch (err) {
-      if (child) {
-        try {
-          child.kill("SIGTERM");
-        } catch {
-          // ignore
-        }
+      if (child && child.exitCode === null && child.signalCode === null) {
+        await new Promise<void>((resolve) => {
+          const t = setTimeout(resolve, 500);
+          t.unref?.();
+          child!.once("close", () => {
+            clearTimeout(t);
+            resolve();
+          });
+          try {
+            if (child!.pid) getPlatformAdapter().process.killProcessTree(child!.pid, "SIGKILL");
+            else child!.kill("SIGKILL");
+          } catch {
+            clearTimeout(t);
+            resolve();
+          }
+        });
       }
       try {
-        rmSync(cwd, { recursive: true, force: true });
+        rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
       } catch {
         // ignore
       }
@@ -765,6 +792,26 @@ export class CodeBuddyAcpRuntime implements CodeBuddyAcpLike {
     } finally {
       clearTimeout(timer);
       void reader?.cancel().catch(() => {});
+    }
+  }
+
+  forceTerminateSync(): void {
+    this.closed = true;
+    try {
+      if (this.child.exitCode === null && this.child.signalCode === null) {
+        if (this.child.pid) {
+          getPlatformAdapter().process.killProcessTree(this.child.pid, "SIGKILL");
+        } else {
+          this.child.kill("SIGKILL");
+        }
+      }
+    } catch {
+      // ignore
+    }
+    try {
+      rmSync(this.cwd, { recursive: true, force: true });
+    } catch {
+      // ignore
     }
   }
 

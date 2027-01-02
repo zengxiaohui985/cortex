@@ -13,6 +13,7 @@ export interface CommandInvocation {
   command: string;
   args: string[];
   windowsHide: boolean;
+  windowsVerbatimArguments?: boolean;
 }
 
 export interface ServiceContext {

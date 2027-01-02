@@ -112,17 +112,28 @@ export const handleModelRoutes: AdminRouteHandler = async ({
     }
     const catalog = await deps.catalog.listCatalogForChannel(backendId).catch(() => []);
     const base = catalog.find((m) => m.id === modelId);
-    const nativeWords = Array.isArray(body.nativeWords)
+    const rawNativeWords = Array.isArray(body.nativeWords)
       ? body.nativeWords.map(String)
       : (base?.effort.nativeWords ?? []);
-    const effortMode =
+    let effortMode =
       body.effortMode !== undefined
         ? validateEffortMode(body.effortMode)
-        : (base?.effort.mode ?? (nativeWords.length ? "mapped" : "none"));
+        : (base?.effort.mode ?? (rawNativeWords.length ? "mapped" : "none"));
     const cells =
       body.cells !== undefined
         ? validateCells(body.cells)
-        : (base?.effort.cells ?? autoMapCellsFromWords(nativeWords, effortMode));
+        : (base?.effort.cells ?? autoMapCellsFromWords(rawNativeWords, effortMode));
+    const cellWords = [
+      ...new Set(
+        Object.values(cells)
+          .map((c) => c.value)
+          .filter((v): v is string => typeof v === "string" && v.length > 0),
+      ),
+    ];
+    if (backendId.startsWith("openai:") && effortMode === "none" && cellWords.length > 0) {
+      effortMode = "mapped";
+    }
+    const nativeWords = rawNativeWords.length > 0 ? rawNativeWords : cellWords;
 
     deps.config.upsertModelOverride({
       backendId,
@@ -165,11 +176,28 @@ export const handleModelRoutes: AdminRouteHandler = async ({
     const existing =
       deps.catalog.getModelLocal(backendId, modelId) ?? (await deps.catalog.getModel(backendId, modelId));
     const cells = body.cells !== undefined ? validateCells(body.cells) : existing?.effort.cells;
-    const mode =
+    const cellWords = cells
+      ? [
+          ...new Set(
+            Object.values(cells)
+              .map((c) => c.value)
+              .filter((v): v is string => typeof v === "string" && v.length > 0),
+          ),
+        ]
+      : [];
+    let mode =
       body.effortMode !== undefined
         ? validateEffortMode(body.effortMode)
         : (existing?.effort.mode ?? "mapped");
-    const nativeWords = existing?.effort.nativeWords ?? [];
+    if (backendId.startsWith("openai:") && body.cells !== undefined) {
+      if (cellWords.length > 0 && mode === "none") {
+        mode = "mapped";
+      } else if (cellWords.length === 0 && body.effortMode === undefined && mode === "mapped") {
+        mode = "none";
+      }
+    }
+    const existingWords = existing?.effort.nativeWords ?? [];
+    const nativeWords = existingWords.length > 0 ? existingWords : cellWords;
     deps.config.upsertModelOverride({
       backendId,
       modelId,

@@ -17,7 +17,6 @@
       "@cortex/storage": ["./packages/storage/src/index.ts"],
       "@cortex/privacy": ["./packages/privacy/src/index.ts"],
       "@cortex/protocol": ["./packages/protocol/src/index.ts"],
-      "@cortex/session": ["./packages/session/src/index.ts"],
       "@cortex/control-plane": ["./packages/control-plane/src/index.ts"],
       "@cortex/backends": ["./packages/backends/src/index.ts"],
       "@cortex/orchestrator": ["./packages/orchestrator/src/index.ts"]

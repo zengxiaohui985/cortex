@@ -132,17 +132,6 @@ function checkFile(fileAbs: string): void {
       continue;
     }
 
-    // L2 session: L0 + L1 storage
-    if (rel.startsWith("packages/session/")) {
-      if (
-        effectivePkg &&
-        !["@cortex/session", "@cortex/contracts", "@cortex/storage"].includes(effectivePkg)
-      ) {
-        violations.push(`${rel}: L2 session forbidden import "${spec}"`);
-      }
-      continue;
-    }
-
     // L2 control-plane: L0 + L1
     if (rel.startsWith("packages/control-plane/")) {
       if (

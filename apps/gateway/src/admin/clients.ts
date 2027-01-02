@@ -82,6 +82,9 @@ async function resolveRouteTargetModels(
 ): Promise<ModelDescriptor[]> {
   const models: ModelDescriptor[] = [];
   for (const t of targets) {
+    const setting = deps.config.getChannelSetting(t.channelId);
+    if (!setting || !setting.enabled) continue;
+    if (!deps.registry.get(t.channelId) && !deps.registry.getAdmin(t.channelId)) continue;
     const cacheKey = `${t.channelId}\u0000${t.model}`;
     let m = cache.get(cacheKey);
     if (m === undefined) {
@@ -181,7 +184,7 @@ export async function syncConnectedCliClients(
   opts?: { renamedRoute?: { from: string; to: string }; removedRoute?: string },
 ): Promise<ClientSyncOutcome> {
   const prefs = deps.config.getClientPrefs();
-  const allRoutes = deps.config.listRoutes();
+  const allRoutes = deps.config.listRoutes().filter((r) => r.enabled);
   const validRouteSet = new Set(allRoutes.map((r) => r.name));
   const modelCache = new Map<string, ModelDescriptor | null>();
   const syncedClients: CliClientId[] = [];
@@ -229,8 +232,16 @@ export async function syncConnectedCliClients(
       }
     }
 
-    nextSynced = nextSynced.filter((name) => validRouteSet.has(name));
+    const filteredSynced = nextSynced.filter((name) => validRouteSet.has(name));
+    if (filteredSynced.length !== nextSynced.length) {
+      nextSynced = filteredSynced;
+      prefChanged = true;
+    }
     if (nextPrimary && !validRouteSet.has(nextPrimary)) {
+      nextPrimary = "";
+      prefChanged = true;
+    }
+    if (def.mode === "multi" && nextPrimary && !nextSynced.includes(nextPrimary)) {
       nextPrimary = "";
       prefChanged = true;
     }
@@ -239,19 +250,23 @@ export async function syncConnectedCliClients(
       prefChanged = true;
     }
 
+    const fallbackPrimary =
+      def.mode === "multi" ? (nextSynced[0] || "") : (nextSynced[0] || allRoutes[0]?.name || "");
     const updatedPref: ClientSyncPref = {
       syncedRoutes: nextSynced,
-      primaryRoute: nextPrimary || nextSynced[0] || allRoutes[0]?.name || "",
+      primaryRoute: nextPrimary || fallbackPrimary,
       fastRoute: nextFast,
       setAsDefault: Boolean(prevPref.setAsDefault),
       keyId: prevPref.keyId,
     };
-    if (prefChanged) {
-      deps.config.setClientPref(def.id, updatedPref);
-    }
 
     const cfgPath = resolveClientConfigPath(deps, def.id);
-    if (!existsSync(cfgPath)) continue;
+    if (!existsSync(cfgPath)) {
+      if (prefChanged) {
+        deps.config.setClientPref(def.id, updatedPref);
+      }
+      continue;
+    }
 
     try {
       const keySummary = await ensureClientKey(deps, def.keyName, def.id);
@@ -263,7 +278,12 @@ export async function syncConnectedCliClients(
         nextSynced,
         modelCache,
       );
-      const resolvedPrimary = updatedPref.primaryRoute || selectedRoutes[0]?.name || "";
+      const resolvedPrimary =
+        def.mode === "multi"
+          ? updatedPref.primaryRoute && selectedRoutes.some((r) => r.name === updatedPref.primaryRoute)
+            ? updatedPref.primaryRoute
+            : selectedRoutes[0]?.name || ""
+          : updatedPref.primaryRoute || selectedRoutes[0]?.name || "";
       const mergeInput = buildMergeInput(
         deps,
         def.id,
@@ -275,6 +295,8 @@ export async function syncConnectedCliClients(
         Boolean(updatedPref.setAsDefault && resolvedPrimary),
       );
       const written = await writeClientConfig(mergeInput);
+      // Persist updated prefs ONLY after disk write succeeds so failed writes keep
+      // previousSyncedRoutes intact for cleanup on the next successful sync.
       deps.config.setClientPref(def.id, {
         ...updatedPref,
         primaryRoute: mergeInput.primaryRoute,
@@ -297,7 +319,7 @@ export const handleClientRoutes: AdminRouteHandler = async ({ req, res, deps, me
 
   if (method === "GET" && sub === "/clients") {
     const prefs = deps.config.getClientPrefs();
-    const routes = deps.config.listRoutes();
+    const routes = deps.config.listRoutes().filter((r) => r.enabled);
     const firstRoute = routes[0]?.name ?? "";
     const items = [];
 
@@ -315,6 +337,7 @@ export const handleClientRoutes: AdminRouteHandler = async ({ req, res, deps, me
         configPath: cfgPath,
         keyId: key?.id ?? null,
         keyPrefix: key?.prefix ?? "首次写入时自动生成",
+        keyEnabled: key ? key.enabled : null,
         syncedRoutes: pref.syncedRoutes ?? routes.map((r) => r.name),
         primaryRoute: pref.primaryRoute ?? firstRoute,
         fastRoute: pref.fastRoute ?? firstRoute,
@@ -333,6 +356,7 @@ export const handleClientRoutes: AdminRouteHandler = async ({ req, res, deps, me
         configPath: g.configPath,
         keyId: key?.id ?? null,
         keyPrefix: key?.prefix ?? "首次复制时自动生成",
+        keyEnabled: key ? key.enabled : null,
         connected: false,
       });
     }
@@ -363,7 +387,7 @@ export const handleClientRoutes: AdminRouteHandler = async ({ req, res, deps, me
     const keySummary = await ensureClientKey(deps, def.keyName, def.id);
     const realKey = (await deps.keys.revealKey(keySummary.id)) ?? "";
 
-    const allRoutes = deps.config.listRoutes();
+    const allRoutes = deps.config.listRoutes().filter((r) => r.enabled);
     const routeSet = new Set(allRoutes.map((r) => r.name));
     const syncedNames = Array.isArray(body.syncedRoutes)
       ? body.syncedRoutes.map(String).filter((name) => routeSet.has(name))
@@ -390,13 +414,19 @@ export const handleClientRoutes: AdminRouteHandler = async ({ req, res, deps, me
     );
 
     const prevPref = deps.config.getClientPrefs()[clientId];
+    const resolvedPrimary =
+      def.mode === "multi"
+        ? rawPrimary && syncedNames.includes(rawPrimary)
+          ? rawPrimary
+          : selectedRoutes[0]?.name || ""
+        : rawPrimary || selectedRoutes[0]?.name || "";
     const mergeInput = buildMergeInput(
       deps,
       clientId,
       realKey,
       selectedRoutes,
       prevPref?.syncedRoutes,
-      rawPrimary || selectedRoutes[0]?.name || "",
+      resolvedPrimary,
       rawFast || undefined,
       body.setAsDefault === true,
     );

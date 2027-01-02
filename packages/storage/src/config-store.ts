@@ -511,6 +511,12 @@ export class ConfigStore {
     enabled?: boolean;
   }): RouteAlias {
     const alias = input.name.trim();
+    if (!alias) {
+      throw new CortexError("invalid_request", "路由名称不能为空");
+    }
+    if (alias.startsWith("route:")) {
+      throw new CortexError("invalid_request", "路由名称不能以 route: 开头");
+    }
     const profileId = `route:${alias}`;
     const now = Date.now();
     const profileJson = JSON.stringify({
@@ -527,10 +533,12 @@ export class ConfigStore {
 
     this.db.exec("BEGIN IMMEDIATE;");
     try {
-      if (input.previousAlias && input.previousAlias !== alias) {
-        const oldAlias = input.previousAlias.startsWith("route:")
+      const normalizedPrev = input.previousAlias
+        ? input.previousAlias.startsWith("route:")
           ? input.previousAlias.slice("route:".length)
-          : input.previousAlias;
+          : input.previousAlias
+        : undefined;
+      if (normalizedPrev && normalizedPrev !== alias) {
         const collision = this.db
           .prepare("SELECT 1 FROM route_aliases WHERE alias = ?")
           .get(alias);
@@ -539,8 +547,8 @@ export class ConfigStore {
             httpStatus: 409,
           });
         }
-        this.db.prepare("DELETE FROM route_aliases WHERE alias = ?").run(oldAlias);
-        this.db.prepare("DELETE FROM profiles WHERE id = ?").run(`route:${oldAlias}`);
+        this.db.prepare("DELETE FROM route_aliases WHERE alias = ?").run(normalizedPrev);
+        this.db.prepare("DELETE FROM profiles WHERE id = ?").run(`route:${normalizedPrev}`);
       }
       this.db
         .prepare(
@@ -570,8 +578,13 @@ export class ConfigStore {
     const alias = aliasOrId.startsWith("route:") ? aliasOrId.slice("route:".length) : aliasOrId;
     this.db.exec("BEGIN;");
     try {
-      this.db.prepare("DELETE FROM route_aliases WHERE alias = ?").run(alias);
+      const del = this.db.prepare("DELETE FROM route_aliases WHERE alias = ?").run(alias);
       this.db.prepare("DELETE FROM profiles WHERE id = ?").run(`route:${alias}`);
+      // Also allow cleaning up any legacy ghost row whose literal alias started with "route:".
+      if (del.changes === 0 && aliasOrId.startsWith("route:")) {
+        this.db.prepare("DELETE FROM route_aliases WHERE alias = ?").run(aliasOrId);
+        this.db.prepare("DELETE FROM profiles WHERE id = ?").run(`route:${aliasOrId}`);
+      }
       this.db.exec("COMMIT;");
     } catch (err) {
       this.db.exec("ROLLBACK;");

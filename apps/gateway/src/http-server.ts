@@ -143,6 +143,11 @@ export function createGatewayServer(opts: GatewayServerOptions): http.Server {
         for (const r of routes) {
           const models = [];
           for (const t of r.targets) {
+            const setting = adminDeps.config.getChannelSetting(t.channelId);
+            if (!setting || !setting.enabled) continue;
+            if (!adminDeps.registry.get(t.channelId) && !adminDeps.registry.getAdmin(t.channelId)) {
+              continue;
+            }
             const m = adminDeps.catalog.peekModel
               ? adminDeps.catalog.peekModel(t.channelId, t.model)
               : await adminDeps.catalog.getModel(t.channelId, t.model);
@@ -171,12 +176,20 @@ export function createGatewayServer(opts: GatewayServerOptions): http.Server {
         const v = req.headers[name];
         return typeof v === "string" && v.trim() ? v.trim() : undefined;
       };
+      const rawBodyCacheKey =
+        typeof body.prompt_cache_key === "string" &&
+        body.prompt_cache_key.trim().length > 0 &&
+        body.prompt_cache_key.trim().length <= 128 &&
+        !/[\0\r\n]/.test(body.prompt_cache_key)
+          ? `pck:${body.prompt_cache_key.trim()}`
+          : undefined;
       const rawSessionHint =
         pickHeader("x-cortex-session-hint") ??
         pickHeader("x-cortex-session-id") ??
         pickHeader("x-session-id") ??
         pickHeader("x-opencode-session-id") ??
-        pickHeader("x-conversation-id");
+        pickHeader("x-conversation-id") ??
+        rawBodyCacheKey;
       if (rawSessionHint && (/[\0\r\n]/.test(rawSessionHint) || rawSessionHint.length > 256)) {
         throw new CortexError("invalid_request", "无效的会话标识请求头");
       }

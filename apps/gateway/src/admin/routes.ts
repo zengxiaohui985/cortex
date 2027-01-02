@@ -18,6 +18,11 @@ function assertValidRouteName(name: string): string {
   if (!trimmed) {
     throw new CortexError("invalid_request", "请输入路由名称", { details: { param: "name" } });
   }
+  if (trimmed.startsWith("route:")) {
+    throw new CortexError("invalid_request", "路由名称不能以 route: 开头", {
+      details: { param: "name" },
+    });
+  }
   if (
     !SAFE_ROUTE_NAME_RE.test(trimmed) ||
     trimmed === "." ||
@@ -33,6 +38,22 @@ function assertValidRouteName(name: string): string {
     );
   }
   return trimmed;
+}
+
+function routeSupportsThinkingOff(
+  deps: Parameters<AdminRouteHandler>[0]["deps"],
+  targets: RouteTarget[],
+): boolean {
+  for (const t of targets) {
+    const setting = deps.config.getChannelSetting(t.channelId);
+    if (!setting || !setting.enabled) continue;
+    if (!deps.registry.get(t.channelId) && !deps.registry.getAdmin(t.channelId)) continue;
+    const m = deps.catalog.peekModel(t.channelId, t.model);
+    if (m?.effort.mode === "mapped" && m.effort.cells.off?.exact && m.effort.cells.off.value !== null) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function assertNoPinModel(body: Record<string, unknown>): void {
@@ -92,6 +113,7 @@ export const handleRouteAliasRoutes: AdminRouteHandler = async ({ req, res, deps
         maxOutputTokens: limits.max_output_tokens ?? null,
         reasoning: limits.reasoning,
         reasoningEfforts: limits.reasoning_efforts,
+        supportsThinkingOff: routeSupportsThinkingOff(deps, r.targets),
         hits: hitCounts.get(r.name) ?? 0,
       };
     });
@@ -135,6 +157,7 @@ export const handleRouteAliasRoutes: AdminRouteHandler = async ({ req, res, deps
       maxOutputTokens: limits.max_output_tokens ?? null,
       reasoning: limits.reasoning,
       reasoningEfforts: limits.reasoning_efforts,
+      supportsThinkingOff: routeSupportsThinkingOff(deps, saved.targets),
       clientSync,
     });
     return true;
@@ -179,15 +202,18 @@ export const handleRouteAliasRoutes: AdminRouteHandler = async ({ req, res, deps
       maxOutputTokens: limits.max_output_tokens ?? null,
       reasoning: limits.reasoning,
       reasoningEfforts: limits.reasoning_efforts,
+      supportsThinkingOff: routeSupportsThinkingOff(deps, saved.targets),
       clientSync,
     });
     return true;
   }
 
   if (method === "DELETE" && routeMatch) {
-    const routeName = decodeURIComponent(routeMatch[1]);
-    deps.config.deleteRoute(routeName);
-    const clientSync = await syncConnectedCliClients(deps, { removedRoute: routeName });
+    const rawRouteName = decodeURIComponent(routeMatch[1]);
+    const existing = deps.config.getRoute(rawRouteName);
+    const removedName = existing?.name ?? rawRouteName;
+    deps.config.deleteRoute(rawRouteName);
+    const clientSync = await syncConnectedCliClients(deps, { removedRoute: removedName });
     sendJson(res, 200, { ok: true, clientSync });
     return true;
   }

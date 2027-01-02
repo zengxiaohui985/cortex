@@ -42,7 +42,7 @@ function formatShanghaiTimestamp(ts: number): string {
     hour: "2-digit",
     minute: "2-digit",
     second: "2-digit",
-    hour12: false,
+    hourCycle: "h23",
   }).formatToParts(new Date(ts));
   const get = (t: string) => parts.find((p) => p.type === t)?.value ?? "00";
   const ms = String(ts % 1000).padStart(3, "0");

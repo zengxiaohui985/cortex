@@ -66,6 +66,7 @@ interface AntigravitySessionEntry {
   session: AgyAcpSessionLike;
   model: string;
   systemHash: string;
+  toolsSignature: string;
   msgHashes: string[];
 }
 
@@ -283,6 +284,14 @@ export class AntigravityBackend implements Backend, BackendAdmin {
     const hasTools = Boolean(req.tools && req.tools.length > 0);
     const useEnvelope = hasTools && resolved.preset === "enhanced";
     const declaredToolNames = (req.tools ?? []).map((t) => t.name);
+    const toolsSignature = sha256(
+      JSON.stringify({
+        preset: resolved.preset,
+        useEnvelope,
+        tools: useEnvelope ? (req.tools ?? []) : [],
+        toolChoice: useEnvelope ? (req.toolChoice ?? null) : null,
+      }),
+    );
 
     const sessionKey = req.callerSessionHint?.trim() || undefined;
     const systemHash = sha256(systemText);
@@ -297,6 +306,7 @@ export class AntigravityBackend implements Backend, BackendAdmin {
       cachedRaw &&
       cachedRaw.session.isAlive &&
       cachedRaw.systemHash === systemHash &&
+      cachedRaw.toolsSignature === toolsSignature &&
       isStrictPrefix(cachedRaw.msgHashes, msgHashes) &&
       (cachedRaw.model === resolved.actualModel ||
         (resolved.resolvedEffortWord !== null &&
@@ -319,9 +329,9 @@ export class AntigravityBackend implements Backend, BackendAdmin {
 
       if (this.activeProcesses >= this.maxActiveProcesses) {
         throw new CortexError(
-          "rate_limited",
+          "session_pool_saturated",
           `Antigravity ACP 并发进程数已达上限 (${this.maxActiveProcesses})，请稍后重试`,
-          { httpStatus: 429, retryable: true },
+          { httpStatus: 503, retryable: true },
         );
       }
       this.activeProcesses += 1;
@@ -354,6 +364,7 @@ export class AntigravityBackend implements Backend, BackendAdmin {
               session,
               model: targetModel,
               systemHash,
+              toolsSignature,
               msgHashes: [],
             };
             isIncremental = false;
@@ -433,7 +444,8 @@ export class AntigravityBackend implements Backend, BackendAdmin {
               frameCollector.push(JSON.stringify({ event: "usage", usage: finalUsage }), true);
             }
 
-            if (result.stopReason && result.stopReason !== "end_turn") {
+            const isLength = result.stopReason === "max_tokens";
+            if (result.stopReason && result.stopReason !== "end_turn" && !isLength) {
               queue.fail(
                 new CortexError(
                   "upstream_error",
@@ -469,13 +481,13 @@ export class AntigravityBackend implements Backend, BackendAdmin {
               if (finalUsage) queue.push({ type: "usage", usage: finalUsage });
               queue.push({
                 type: "done",
-                finishReason: parsed.calls.length > 0 ? "tool_calls" : "stop",
+                finishReason: isLength ? "length" : parsed.calls.length > 0 ? "tool_calls" : "stop",
               });
               queue.close();
               return;
             }
 
-            if (!result.content) {
+            if (!result.content && !result.reasoning) {
               queue.fail(
                 new CortexError("upstream_error", "Antigravity ACP 返回了空响应", {
                   httpStatus: 502,
@@ -486,7 +498,7 @@ export class AntigravityBackend implements Backend, BackendAdmin {
             }
 
             if (finalUsage) queue.push({ type: "usage", usage: finalUsage });
-            queue.push({ type: "done", finishReason: "stop" });
+            queue.push({ type: "done", finishReason: isLength ? "length" : "stop" });
             queue.close();
           } catch (err) {
             queue.fail(err);

@@ -48,20 +48,32 @@ function isPureEnvPlaceholder(val: string): boolean {
   return /^\$\{[A-Za-z_][A-Za-z0-9_.-]*\}$/.test(trimmed);
 }
 
+export interface PrivacySessionOptions {
+  /**
+   * Optional session-scoped HMAC key (>=16 bytes) derived by the orchestrator from
+   * (instanceSecret, apiKeyScope, sessionHint). Keeps placeholders byte-stable across
+   * turns of the same trusted session (preserving upstream KV prefix cache) while
+   * isolating different users/sessions and retaining zero plaintext across requests.
+   */
+  hmacKey?: Buffer;
+}
+
 /**
  * Reversible per-request/session privacy vault for the exact 6 finalized rules.
- * Uses per-session HMAC placeholders (`cx1:<rule>:<token>:`) and restores them
+ * Uses HMAC placeholders (`cx1:<rule>:<token>:`) and restores them
  * seamlessly in response text, reasoning, SSE chunks, and JSON tool arguments.
  */
 export class PrivacySession {
   private readonly settings: PrivacySettings;
-  private readonly hmacKey: Buffer = randomBytes(32);
+  private readonly hmacKey: Buffer;
   private readonly plainToPlaceholder = new Map<string, string>();
   private readonly placeholderToPlain = new Map<string, string>();
   private readonly counts = new Map<PrivacyRuleId, number>();
 
-  constructor(settings: PrivacySettings) {
+  constructor(settings: PrivacySettings, opts?: PrivacySessionOptions) {
     this.settings = settings;
+    this.hmacKey =
+      opts?.hmacKey && opts.hmacKey.length >= 16 ? opts.hmacKey : randomBytes(32);
   }
 
   private tokenFor(ruleId: PrivacyRuleId, plain: string): string {

@@ -107,7 +107,8 @@ export function decodeOpenAIResponsesRequest(
           typeof it.arguments === "string" ? it.arguments : JSON.stringify(it.arguments ?? {});
         const call: ToolCall = { id: callId, name, arguments: args };
         const prev = messages[messages.length - 1];
-        if (prev && prev.role === "assistant" && prev.toolCalls) {
+        if (prev && prev.role === "assistant") {
+          if (!prev.toolCalls) prev.toolCalls = [];
           prev.toolCalls.push(call);
         } else {
           messages.push({ role: "assistant", content: "", toolCalls: [call] });
@@ -152,13 +153,34 @@ export function decodeOpenAIResponsesRequest(
       : undefined;
   const eff = normalizeEffortInput(reasoningObj?.effort ?? outputConfig?.effort);
 
+  const normalizeResponsesToolChoice = (raw: unknown): unknown => {
+    if (raw === undefined || raw === null) return undefined;
+    if (typeof raw === "string") return raw;
+    if (typeof raw === "object" && !Array.isArray(raw)) {
+      const obj = raw as Record<string, unknown>;
+      if (obj.type === "function") {
+        if (typeof obj.name === "string" && obj.name.trim()) {
+          return { type: "function", function: { name: obj.name.trim() } };
+        }
+        const fn =
+          obj.function && typeof obj.function === "object"
+            ? (obj.function as Record<string, unknown>)
+            : null;
+        if (fn && typeof fn.name === "string" && fn.name.trim()) {
+          return { type: "function", function: { name: fn.name.trim() } };
+        }
+      }
+    }
+    return raw;
+  };
+
   return {
     protocol: "openai_responses",
     model,
     messages,
     systemText: undefined,
     tools: mapResponsesTools(body.tools),
-    toolChoice: body.tool_choice,
+    toolChoice: normalizeResponsesToolChoice(body.tool_choice),
     stream: body.stream === true,
     maxTokens:
       typeof body.max_output_tokens === "number" &&
@@ -258,6 +280,7 @@ export function encodeOpenAIResponsesResult(
     object: "response",
     created_at: createdAt,
     status: finishReason === "length" ? "incomplete" : "completed",
+    ...(finishReason === "length" ? { incomplete_details: { reason: "max_output_tokens" } } : {}),
     model,
     output,
     usage: buildResponsesUsage(inputTokens, outputTokens, cachedTokens),
@@ -384,9 +407,16 @@ export function createOpenAIResponsesSseEncoder(id: string, model: string): {
     out += closeReasoning();
     out += closeMessage();
     const status = finishReason === "length" ? "incomplete" : "completed";
-    out += sseEvent("response.completed", {
-      type: "response.completed",
-      response: baseResponse(status, completedOutput),
+    const terminalEvent = finishReason === "length" ? "response.incomplete" : "response.completed";
+    const finalResponse = {
+      ...baseResponse(status, completedOutput),
+      ...(finishReason === "length"
+        ? { incomplete_details: { reason: "max_output_tokens" } }
+        : {}),
+    };
+    out += sseEvent(terminalEvent, {
+      type: terminalEvent,
+      response: finalResponse,
     });
     return out;
   };

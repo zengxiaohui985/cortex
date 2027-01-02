@@ -28,11 +28,21 @@ export async function mount(root, ctx) {
       if (!wrap) return;
       const modeVal = document.getElementById("dr-mode")?.value || draft.toolPolicy;
       wrap.innerHTML = draft.targets.map((t, idx) => {
-        const ms = modelsFor(t.channelId);
-        if (ms.length && !ms.some((x) => x.id === t.model)) t.model = ms[0].id;
         const ch = channels.find((c) => c.id === t.channelId);
+        const ms = ch ? modelsFor(t.channelId) : [];
+        const modelValid = Boolean(ch && ms.some((x) => x.id === t.model));
+        if (ch && ms.length && !t.model) t.model = ms[0].id;
         const mod = ms.find((x) => x.id === t.model);
         const warnParts = [];
+        if (!ch) {
+          warnParts.push(`渠道「${t.channelId}」已被移除，请重新选择渠道与模型`);
+        } else if (!modelValid) {
+          warnParts.push(
+            t.model
+              ? `模型「${t.model}」已从该渠道移除，请重新选择有效模型`
+              : `该渠道暂无已添加模型，请先在「模型」页添加`,
+          );
+        }
         if (modeVal === "host" && ch && !ch.hostExec) {
           warnParts.push(`「${ch.name}」不支持托管执行 (hostExec)`);
         }
@@ -50,10 +60,12 @@ export async function mount(root, ctx) {
         const warnHtml = warnParts.length
           ? `<div style="margin:4px 0 2px 26px;font-size:11px;color:var(--amber);">${escHtml(warnParts.join("；"))}</div>`
           : "";
+        const chOpts = `${!ch ? `<option value="${escHtml(t.channelId)}" selected>已移除渠道 (${escHtml(t.channelId)})</option>` : ""}${channels.map((c) => `<option value="${escHtml(c.id)}" ${c.id === t.channelId ? "selected" : ""}>${escHtml(c.name)}</option>`).join("")}`;
+        const modelOpts = `${!modelValid && t.model ? `<option value="" selected>已移除模型 (${escHtml(t.model)})</option>` : ""}${ms.length ? ms.map((m) => `<option value="${escHtml(m.id)}" ${m.id === t.model ? "selected" : ""}>${escHtml(m.id)}</option>`).join("") : (!t.model ? '<option value="">（无已添加模型）</option>' : "")}`;
         return `<div class="target-wrap"><div class="target-row">
           <span class="target-idx">${idx + 1}</span>
-          <select class="select" data-tc="${idx}">${channels.map((c) => `<option value="${escHtml(c.id)}" ${c.id === t.channelId ? "selected" : ""}>${escHtml(c.name)}</option>`).join("")}</select>
-          <select class="select mono" data-tm="${idx}">${ms.length ? ms.map((m) => `<option value="${escHtml(m.id)}" ${m.id === t.model ? "selected" : ""}>${escHtml(m.id)}</option>`).join("") : '<option value="">（无已添加模型）</option>'}</select>
+          <select class="select" data-tc="${idx}">${chOpts}</select>
+          <select class="select mono" data-tm="${idx}">${modelOpts}</select>
           <select class="select" data-te="${idx}">
             <option value="low" ${t.effort === "low" ? "selected" : ""}>low</option>
             <option value="medium" ${t.effort === "medium" ? "selected" : ""}>medium</option>
@@ -119,6 +131,16 @@ export async function mount(root, ctx) {
     document.getElementById("dr-save").onclick = async () => {
       const name = document.getElementById("dr-name").value.trim();
       if (!name) { ctx.toast("请输入路由名称"); return; }
+      for (let i = 0; i < draft.targets.length; i += 1) {
+        const t = draft.targets[i];
+        const ch = channels.find((c) => c.id === t.channelId);
+        if (!ch) { ctx.toast(`候选 #${i + 1} 指向已移除的渠道，请重新选择`); return; }
+        const ms = modelsFor(t.channelId);
+        if (!t.model || !ms.some((m) => m.id === t.model)) {
+          ctx.toast(`候选 #${i + 1} 请选择有效的已添加模型`);
+          return;
+        }
+      }
       const body = { name, strategy: document.getElementById("dr-strat").value, toolPolicy: document.getElementById("dr-mode").value, targets: draft.targets, enabled: isEdit ? Boolean(existing.enabled) : true };
       try {
         const r = isEdit ? await apiPut(`/routes/${encodeURIComponent(existing.name)}`, body) : await apiPost("/routes", body);

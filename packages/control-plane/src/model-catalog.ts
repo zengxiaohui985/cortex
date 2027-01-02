@@ -171,6 +171,9 @@ export class ModelCatalogService implements ModelCatalogReader {
   computeRouteAdvertisedLimits(route: RouteAlias): AdvertisedModelLimits {
     const models: ModelDescriptor[] = [];
     for (const t of route.targets) {
+      const setting = this.config.getChannelSetting(t.channelId);
+      if (!setting || !setting.enabled) continue;
+      if (!this.registry.get(t.channelId) && !this.registry.getAdmin(t.channelId)) continue;
       const m = this.peekModel(t.channelId, t.model);
       if (m) models.push(m);
     }

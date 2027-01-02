@@ -174,7 +174,24 @@ async function startElectron() {
 }
 
 let shuttingDown = false;
-function shutdownBridge(reason) {
+function waitAndEscalateKill(pid, graceMs = 4000) {
+  if (!pid || !isPidAlive(pid)) return Promise.resolve();
+  try { pf.process.killProcessTree(pid, "SIGTERM"); } catch {}
+  return new Promise((resolve) => {
+    const deadline = Date.now() + graceMs;
+    const tick = () => {
+      if (!isPidAlive(pid)) return resolve();
+      if (Date.now() >= deadline) {
+        try { pf.process.killProcessTree(pid, "SIGKILL"); } catch {}
+        return resolve();
+      }
+      setTimeout(tick, 150);
+    };
+    setTimeout(tick, 150);
+  });
+}
+
+function shutdownBridge(reason, waitTask = null) {
   if (shuttingDown) return;
   shuttingDown = true;
   clearHideGuard();
@@ -183,22 +200,27 @@ function shutdownBridge(reason) {
   try { server?.close(); } catch {}
   try { server?.closeAllConnections?.(); } catch {}
   try { cdp?.close(); } catch {}
+  if (waitTask) {
+    Promise.resolve(waitTask)
+      .catch(() => {})
+      .finally(() => {
+        setTimeout(() => process.exit(0), 80).unref();
+      });
+    return;
+  }
   setTimeout(() => process.exit(0), 150).unref();
 }
 
-function killOwnElectron() {
+async function killOwnElectron() {
   // Never kill an adopted instance, and only kill our spawned instance when explicitly requested.
   if (adoptedElectron || process.env.KILL_BRIDGE_ELECTRON_ON_EXIT !== "1") return;
-  if (!electronChild || electronChild.exitCode !== null) return;
-  const pid = electronChild.pid;
-  pf.process.killProcessTree(pid, "SIGTERM");
-  setTimeout(() => {
-    pf.process.killProcessTree(pid, "SIGKILL");
-  }, 5000).unref();
+  const pid = await resolveElectronPid();
+  if (!pid || !isPidAlive(pid)) return;
+  await waitAndEscalateKill(pid, 5000);
 }
 
-process.on("SIGTERM", () => { killOwnElectron(); shutdownBridge("SIGTERM"); });
-process.on("SIGINT", () => { killOwnElectron(); shutdownBridge("SIGINT"); });
+process.on("SIGTERM", () => { shutdownBridge("SIGTERM", killOwnElectron()); });
+process.on("SIGINT", () => { shutdownBridge("SIGINT", killOwnElectron()); });
 
 // ---------------- CDP client ----------------
 class CdpClient {
@@ -597,18 +619,18 @@ server = http.createServer(async (req, res) => {
       const body = await readBody(req).catch(() => ({}));
       const killElectron = body.killElectron !== false;
       let killedPid = null;
+      let killTask = null;
       if (killElectron) {
-        const pid = await pf.process.findProcessPidByArg(`--user-data-dir=${userDataDir}`);
+        const pid =
+          (await resolveElectronPid()) ||
+          (await pf.process.findProcessPidByArg(`--user-data-dir=${userDataDir}`));
         if (pid) {
           killedPid = pid;
-          pf.process.killProcessTree(pid, "SIGTERM");
-          setTimeout(() => {
-            if (isPidAlive(pid)) pf.process.killProcessTree(pid, "SIGKILL");
-          }, 4000).unref();
+          killTask = waitAndEscalateKill(pid, 4000);
         }
       }
       sendJson(res, 200, { ok: true, killedPid });
-      setTimeout(() => shutdownBridge("requested via /shutdown"), 80).unref();
+      setTimeout(() => shutdownBridge("requested via /shutdown", killTask), 80);
       return;
     }
 

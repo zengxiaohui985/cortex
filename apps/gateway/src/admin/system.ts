@@ -1,4 +1,4 @@
-import { readdirSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { CortexError, PRIVACY_RULE_META, type PrivacySettings } from "@cortex/contracts";
 import { getPlatformAdapter, isSupportedPlatform } from "@cortex/platform";
@@ -210,8 +210,15 @@ export const handleSystemRoutes: AdminRouteHandler = async ({ req, res, deps, me
       }
     }
 
-    const codexBin = pf ? pf.apps.codex.locateBinary() : "";
-    const codexReady = Boolean(codexBin);
+    const rawCodexBin = pf ? pf.apps.codex.locateBinary() : "";
+    const resolvedCodexBin = !rawCodexBin
+      ? ""
+      : path.isAbsolute(rawCodexBin)
+        ? existsSync(rawCodexBin)
+          ? rawCodexBin
+          : ""
+        : (pf?.cli.findExecutableInPath([rawCodexBin]) ?? "");
+    const codexReady = Boolean(resolvedCodexBin);
 
     sendJson(res, 200, {
       items: [
@@ -221,7 +228,7 @@ export const handleSystemRoutes: AdminRouteHandler = async ({ req, res, deps, me
           ok: secretOk,
           detail: secretOk ? "已就绪" : "不可用",
         },
-        { name: "SQLite 数据库 (13 表)", ok: dbOk, detail: dbDetail },
+        { name: "SQLite 数据库 (10 表)", ok: dbOk, detail: dbDetail },
         {
           name: "系统平台",
           ok: supported,
@@ -230,7 +237,7 @@ export const handleSystemRoutes: AdminRouteHandler = async ({ req, res, deps, me
         {
           name: "Codex CLI 定位",
           ok: codexReady,
-          detail: codexReady ? codexBin : "未检测到（不影响其他渠道）",
+          detail: codexReady ? resolvedCodexBin : "未检测到（不影响其他渠道）",
         },
         {
           name: "本地品牌图标 (offline SVG)",

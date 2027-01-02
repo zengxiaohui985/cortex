@@ -95,7 +95,12 @@ export interface AgyAcpSessionLike {
 export type AgySpawnFn = (
   command: string,
   args: string[],
-  options: { cwd: string; env: NodeJS.ProcessEnv; windowsHide: boolean },
+  options: {
+    cwd: string;
+    env: NodeJS.ProcessEnv;
+    windowsHide: boolean;
+    windowsVerbatimArguments?: boolean;
+  },
 ) => ChildProcess;
 
 interface PendingRpc {
@@ -123,13 +128,19 @@ export function stripAnsi(text: string): string {
 function defaultSpawn(
   command: string,
   args: string[],
-  options: { cwd: string; env: NodeJS.ProcessEnv; windowsHide: boolean },
+  options: {
+    cwd: string;
+    env: NodeJS.ProcessEnv;
+    windowsHide: boolean;
+    windowsVerbatimArguments?: boolean;
+  },
 ): ChildProcess {
   return spawn(command, args, {
     cwd: options.cwd,
     env: options.env,
     stdio: ["pipe", "pipe", "pipe"],
     windowsHide: options.windowsHide,
+    ...(options.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
   });
 }
 
@@ -137,9 +148,13 @@ function resolveAgySpawn(
   bin: string,
   args: string[],
   platform?: NodeJS.Platform,
-): { command: string; args: string[] } {
+): { command: string; args: string[]; windowsVerbatimArguments?: boolean } {
   const inv = getPlatformAdapter(platform).cli.resolveCommandInvocation(bin, args);
-  return { command: inv.command, args: inv.args };
+  return {
+    command: inv.command,
+    args: inv.args,
+    ...(inv.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+  };
 }
 
 export function locateAgyBinary(
@@ -205,6 +220,7 @@ export async function discoverAgyCli(
       timeout: 5_000,
       maxBuffer: 8192,
       windowsHide: true,
+      ...(target.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
       env: buildAgyEnv(),
     });
     const m = stripAnsi(stdout).match(/\d+\.\d+[^\s]*/);
@@ -261,6 +277,7 @@ export async function checkAgyLoginStatus(cliPath?: string): Promise<AgyLoginSta
       timeout: DEFAULT_LOGIN_TIMEOUT_MS,
       maxBuffer: 32 * 1024,
       windowsHide: true,
+      ...(target.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
       env: buildAgyEnv(),
     });
     return parseAgyLoginStatus(stdout ?? "", stderr ?? "", true);
@@ -420,6 +437,7 @@ export async function fetchAgyCliQuota(cliPath?: string): Promise<ChannelQuota> 
       timeout: DEFAULT_USAGE_TIMEOUT_MS,
       maxBuffer: 256 * 1024,
       windowsHide: true,
+      ...(target.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
       env: buildAgyEnv(),
     });
     const combined = `${stdout ?? ""}\n${stderr ?? ""}`;
@@ -564,6 +582,7 @@ export async function listAgyCliModels(cliPath?: string): Promise<AgyRawModelEnt
       timeout: DEFAULT_MODELS_TIMEOUT_MS,
       maxBuffer: 256 * 1024,
       windowsHide: true,
+      ...(target.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
       env: buildAgyEnv(),
     });
     const combined = `${stdout ?? ""}\n${stderr ?? ""}`;
@@ -782,6 +801,7 @@ export class AgyAcpSession implements AgyAcpSessionLike {
   }): Promise<AgyAcpSession> {
     options?.signal?.throwIfAborted();
     const discovered = await discoverAgyCli(options?.cliPath);
+    options?.signal?.throwIfAborted();
     if (!discovered) {
       throw new CortexError(
         "channel_unavailable",
@@ -822,11 +842,13 @@ export class AgyAcpSession implements AgyAcpSessionLike {
         "--disable-telemetry",
       ];
       const spawnTarget = resolveAgySpawn(discovered.cli, args);
+      options?.signal?.throwIfAborted();
       const spawnFn = options?.spawnFn ?? defaultSpawn;
       const proc = spawnFn(spawnTarget.command, spawnTarget.args, {
         cwd,
         env: buildAgyEnv(),
         windowsHide: true,
+        ...(spawnTarget.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
       });
 
       const session = new AgyAcpSession({
@@ -845,6 +867,10 @@ export class AgyAcpSession implements AgyAcpSessionLike {
       const onAbort = () => {
         void session.close();
       };
+      if (options?.signal?.aborted) {
+        await session.close();
+        options.signal.throwIfAborted();
+      }
       options?.signal?.addEventListener("abort", onAbort, { once: true });
 
       try {
@@ -921,9 +947,7 @@ export class AgyAcpSession implements AgyAcpSessionLike {
     });
     this.proc.stderr?.on("data", (chunk: Buffer) => {
       const text = chunk.toString("utf8");
-      if (this.stderrTail.length < MAX_STDERR_BYTES) {
-        this.stderrTail = (this.stderrTail + text).slice(-MAX_STDERR_BYTES);
-      }
+      this.stderrTail = (this.stderrTail + text).slice(-MAX_STDERR_BYTES);
     });
     this.proc.once("error", (err) => {
       this.failAll(
@@ -1337,7 +1361,6 @@ export class AgyAcpSession implements AgyAcpSessionLike {
 
   private async closeOnce(): Promise<void> {
     if (this.closed) return;
-    this.closed = true;
     const sid = this.sessionId;
     if (sid && this.proc.exitCode === null && !this.proc.killed) {
       try {
@@ -1351,6 +1374,7 @@ export class AgyAcpSession implements AgyAcpSessionLike {
         // best effort
       }
     }
+    this.closed = true;
     this.failAll(
       new CortexError("cancelled", "Antigravity ACP session closed", {
         httpStatus: 499,

@@ -19,7 +19,7 @@ function formatNextCheckin(ms) {
     day: "2-digit",
     hour: "2-digit",
     minute: "2-digit",
-    hour12: false,
+    hourCycle: "h23",
   }).formatToParts(new Date(ms));
   const get = (t) => parts.find((p) => p.type === t)?.value || "00";
   return `${get("month")}-${get("day")} ${get("hour")}:${get("minute")}`;
@@ -40,7 +40,11 @@ export async function mount(root, ctx, refreshTry = 0) {
         const dot = !c.enabled || c.status === "offline" ? "gray" : c.status === "online" ? "green" : "amber";
         let ci = "";
         if (c.checkinMode === "auto") {
-          const tag = c.checkinStatus === "done" ? `<span class="tag green">已签到 ${escHtml(c.checkinReward)}</span>` : `<span class="tag amber">待签到</span>`;
+          const tag = c.checkinStatus === "done"
+            ? `<span class="tag green">已签到 ${escHtml(c.checkinReward)}</span>`
+            : c.checkinStatus === "failed"
+              ? `<span class="tag red">签到失败</span>`
+              : `<span class="tag amber">待签到</span>`;
           const nextLine = c.enabled && c.autoCheckin && c.nextCheckinAt && c.quota?.label !== "待接入"
             ? `<div class="ch-checkin-next">下次自动签到 · ${escHtml(formatNextCheckin(c.nextCheckinAt))}</div>`
             : "";
@@ -113,8 +117,19 @@ export async function mount(root, ctx, refreshTry = 0) {
     catch (err) { ctx.toast(err.message); }
   });
   root.querySelectorAll("[data-ci]").forEach((b) => b.onclick = async () => {
-    try { await apiPost(`/channels/${encodeURIComponent(b.dataset.ci)}/checkin`, { action: "claim" }); ctx.toast("签到已完成"); mount(root, ctx); }
-    catch (err) { ctx.toast(err.message); }
+    try {
+      const r = await apiPost(`/channels/${encodeURIComponent(b.dataset.ci)}/checkin`, { action: "claim" });
+      const oc = r?.outcome;
+      if (oc?.status === "failed") {
+        const reason = oc.detail?.error || oc.detail?.message || oc.detail?.reason || "请检查登录状态";
+        ctx.toast(`签到失败：${reason}`);
+      } else if (oc?.status === "claimed") {
+        ctx.toast(oc.earnedPoints ? `签到成功 +${oc.earnedPoints}` : "签到已完成");
+      } else {
+        ctx.toast("已更新签到状态");
+      }
+      mount(root, ctx);
+    } catch (err) { ctx.toast(err.message); }
   });
   root.querySelectorAll("[data-launch]").forEach((b) => b.onclick = () => {
     const id = b.dataset.launch;
@@ -122,8 +137,17 @@ export async function mount(root, ctx, refreshTry = 0) {
     document.getElementById("ph-no").onclick = ctx.closeModal;
     document.getElementById("ph-ok").onclick = async () => {
       try {
-        await apiPost(`/channels/${encodeURIComponent(id)}/checkin`, { action: "claim", confirmDesktopLaunch: true });
-        ctx.closeModal(); ctx.toast("已唤起桌面端"); mount(root, ctx);
+        const r = await apiPost(`/channels/${encodeURIComponent(id)}/checkin`, { action: "claim", confirmDesktopLaunch: true });
+        ctx.closeModal();
+        const oc = r?.outcome;
+        if (oc?.status === "failed") {
+          ctx.toast(`唤起失败：${oc.detail?.detail || oc.detail?.error || "未找到桌面端"}`);
+        } else if (oc?.status === "already_running_desktop") {
+          ctx.toast("桌面端已在运行");
+        } else {
+          ctx.toast("已唤起桌面端");
+        }
+        mount(root, ctx);
       } catch (err) { ctx.toast(err.message); }
     };
   });
@@ -327,7 +351,7 @@ export async function mount(root, ctx, refreshTry = 0) {
   if (data.pendingRefresh && refreshTry < 3) {
     const t = setTimeout(() => {
       if (ctx.isCurrent && !ctx.isCurrent()) return;
-      if (document.querySelector(".modal-backdrop.open,.drawer-backdrop.open")) return;
+      if (document.querySelector("#modal-backdrop.open,#drawer-backdrop.open,.backdrop.open,.drawer-backdrop.open")) return;
       void mount(root, ctx, refreshTry + 1);
     }, 1800);
     ctx.onUnmount?.(() => clearTimeout(t));

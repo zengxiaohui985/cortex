@@ -254,13 +254,33 @@ export class CheckinService {
     }
 
     const day = this.getTodayDay();
+    const existing = this.store.get(day, channelId, "default");
     const outcome = await admin.runCheckin({
       day,
       action,
       confirmDesktopLaunch: opts?.confirmDesktopLaunch,
       silentAutoClose: opts?.silentAutoClose,
     });
-    this.store.record(day, channelId, "default", outcome);
+    const preserveClaimed =
+      existing &&
+      existing.status === "claimed" &&
+      existing.final &&
+      outcome.status !== "claimed";
+    const preserveDesktop =
+      existing &&
+      (existing.status === "desktop_started" || existing.status === "already_running_desktop") &&
+      action === "status";
+    if (!preserveClaimed && !preserveDesktop) {
+      const mergedOutcome: CheckinOutcome =
+        existing && existing.status === "claimed" && outcome.status === "claimed"
+          ? {
+              ...outcome,
+              earnedPoints: outcome.earnedPoints ?? existing.earnedPoints ?? undefined,
+              pointsBalance: outcome.pointsBalance ?? existing.pointsBalance ?? undefined,
+            }
+          : outcome;
+      this.store.record(day, channelId, "default", mergedOutcome);
+    }
 
     const shouldRoll =
       (outcome.status === "claimed" && outcome.final && ch.descriptor.checkinMode === "auto") ||
@@ -394,6 +414,8 @@ export class CheckinService {
           .getAuthStatus()
           .catch(() => ({ authenticated: false, accountLabel: "" }));
         if (!this.schedulerActive || gen !== this.schedulerGeneration) return;
+        const freshAfterAuth = this.config.getChannelSetting(channelId);
+        if (!freshAfterAuth?.enabled || !freshAfterAuth.autoCheckin) return;
         if (!auth.authenticated) {
           // Unadapted or logged-out channel: advance silently to tomorrow without recording bogus failure
           const nextPlan = this.ensureChannelPlan(channelId, { targetDay: tomorrow, forceReroll: true });
@@ -408,6 +430,8 @@ export class CheckinService {
         }
       }
       if (!this.schedulerActive || gen !== this.schedulerGeneration) return;
+      const freshAfterRun = this.config.getChannelSetting(channelId);
+      if (!freshAfterRun?.enabled || !freshAfterRun.autoCheckin) return;
       const afterPlan = this.config.getCheckinChannelPlan(channelId);
       if (!afterPlan || (afterPlan.day <= plan.day && !afterPlan.fired)) {
         this.config.setCheckinChannelPlan(channelId, {

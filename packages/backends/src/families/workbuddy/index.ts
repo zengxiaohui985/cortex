@@ -67,6 +67,7 @@ interface WorkBuddySessionEntry {
   acpSessionId: string;
   model: string;
   systemHash: string;
+  toolsSignature: string;
   msgHashes: string[];
   effortWord: string | null;
   runtime: CodeBuddyAcpLike;
@@ -164,6 +165,7 @@ export class WorkBuddyBackend implements Backend, BackendAdmin {
   private readonly idleMs: number;
   private warmRuntime: CodeBuddyAcpLike | null = null;
   private warmTimer: NodeJS.Timeout | null = null;
+  private readonly onProcessExit: () => void;
 
   constructor(opts?: WorkBuddyBackendOptions) {
     this.region = opts?.region ?? "cn";
@@ -205,9 +207,18 @@ export class WorkBuddyBackend implements Backend, BackendAdmin {
         void this.disposeRuntime(entry.runtime);
       },
     });
-    process.once("exit", () => {
-      this.close();
-    });
+    this.onProcessExit = () => {
+      if (this.warmTimer) {
+        clearTimeout(this.warmTimer);
+        this.warmTimer = null;
+      }
+      this.warmRuntime = null;
+      for (const rt of this.liveRuntimes) {
+        rt.forceTerminateSync?.();
+      }
+      this.liveRuntimes.clear();
+    };
+    process.once("exit", this.onProcessExit);
   }
 
   private async spawnRuntime(signal?: AbortSignal): Promise<CodeBuddyAcpLike> {
@@ -269,6 +280,7 @@ export class WorkBuddyBackend implements Backend, BackendAdmin {
   }
 
   async close(): Promise<void> {
+    process.off("exit", this.onProcessExit);
     cancelCodeBuddyOAuth(this.region);
     if (this.warmTimer) {
       clearTimeout(this.warmTimer);
@@ -288,6 +300,9 @@ export class WorkBuddyBackend implements Backend, BackendAdmin {
     const start = Date.now();
     let rt: CodeBuddyAcpLike | null = null;
     try {
+      if (this.warmRuntime && this.warmRuntime.isAlive && !this.warmRuntime.isAlive()) {
+        await this.disposeRuntime(this.warmRuntime);
+      }
       const version = this.warmRuntime
         ? this.warmRuntime.version
         : await (async () => {
@@ -488,6 +503,14 @@ export class WorkBuddyBackend implements Backend, BackendAdmin {
     const msgHashes = nonSystemMessages.map(canonicalMessageHash);
     const useEnvelope = Boolean(req.tools?.length) && resolved.preset !== "raw";
     const declaredToolNames = useEnvelope ? (req.tools ?? []).map((t) => t.name) : [];
+    const toolsSignature = sha256(
+      JSON.stringify({
+        preset: resolved.preset,
+        useEnvelope,
+        tools: useEnvelope ? (req.tools ?? []) : [],
+        toolChoice: useEnvelope ? (req.toolChoice ?? null) : null,
+      }),
+    );
     const sessionKey = req.callerSessionHint;
 
     let cached = sessionKey ? this.sessionCache.take(sessionKey) : undefined;
@@ -495,6 +518,7 @@ export class WorkBuddyBackend implements Backend, BackendAdmin {
       cached &&
       (cached.model !== resolved.actualModel ||
         cached.systemHash !== systemHash ||
+        cached.toolsSignature !== toolsSignature ||
         !isStrictPrefix(cached.msgHashes, msgHashes))
     ) {
       void this.disposeRuntime(cached.runtime);
@@ -581,6 +605,7 @@ export class WorkBuddyBackend implements Backend, BackendAdmin {
             acpSessionId: sessionId,
             model: resolved.actualModel,
             systemHash,
+            toolsSignature,
             msgHashes: [],
             effortWord: appliedEffort ? requestedEffort : null,
             runtime: rt,
@@ -666,7 +691,8 @@ export class WorkBuddyBackend implements Backend, BackendAdmin {
         )
         .then((res) => {
           const fin = res as { stopReason?: string };
-          if (fin.stopReason && fin.stopReason !== "end_turn") {
+          const isLength = fin.stopReason === "max_tokens";
+          if (fin.stopReason && fin.stopReason !== "end_turn" && !isLength) {
             queue.fail(
               new CortexError(
                 "upstream_error",
@@ -698,14 +724,14 @@ export class WorkBuddyBackend implements Backend, BackendAdmin {
             if (totalUsage) queue.push({ type: "usage", usage: totalUsage });
             queue.push({
               type: "done",
-              finishReason: parsed.calls.length > 0 ? "tool_calls" : "stop",
+              finishReason: isLength ? "length" : parsed.calls.length > 0 ? "tool_calls" : "stop",
             });
             queue.close();
             return;
           }
           const totalUsage = sumUsage([...usageByMsg.values()]);
           if (totalUsage) queue.push({ type: "usage", usage: totalUsage });
-          queue.push({ type: "done", finishReason: "stop" });
+          queue.push({ type: "done", finishReason: isLength ? "length" : "stop" });
           queue.close();
         })
         .catch((err) => {

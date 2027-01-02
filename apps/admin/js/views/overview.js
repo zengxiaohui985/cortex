@@ -49,10 +49,11 @@ export async function mount(root, ctx, refreshTry = 0) {
 
   root.querySelector("#ov-go-ch")?.addEventListener("click", () => ctx.navigate("channels"));
   if (data.pendingRefresh && refreshTry < 3) {
-    setTimeout(() => {
+    const t = setTimeout(() => {
       if (ctx.isCurrent && !ctx.isCurrent()) return;
-      if (document.querySelector(".modal-backdrop.open,.drawer-backdrop.open")) return;
+      if (document.querySelector("#modal-backdrop.open,#drawer-backdrop.open,.backdrop.open,.drawer-backdrop.open")) return;
       void mount(root, ctx, refreshTry + 1);
     }, 1800);
+    ctx.onUnmount?.(() => clearTimeout(t));
   }
 }

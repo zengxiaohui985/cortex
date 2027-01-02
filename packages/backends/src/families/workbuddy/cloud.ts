@@ -234,12 +234,20 @@ export async function startCodeBuddyOAuth(opts: {
           }
         }
         await new Promise<void>((resolve) => {
-          const t = setTimeout(resolve, 2_000);
-          t.unref?.();
-          controller.signal.addEventListener("abort", () => {
+          const onAbort = () => {
             clearTimeout(t);
             resolve();
-          }, { once: true });
+          };
+          const t = setTimeout(() => {
+            controller.signal.removeEventListener("abort", onAbort);
+            resolve();
+          }, 2_000);
+          t.unref?.();
+          if (controller.signal.aborted) {
+            onAbort();
+            return;
+          }
+          controller.signal.addEventListener("abort", onAbort, { once: true });
         });
       }
       if (controller.signal.aborted) return;

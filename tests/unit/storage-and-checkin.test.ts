@@ -14,12 +14,15 @@ import {
 } from "@cortex/storage";
 import { CheckinService } from "@cortex/control-plane";
 
-describe("SQLite 13 tables, checkin CHECK constraints & real success rate", () => {
-  it("creates strictly 13 core tables (no tool_ledger) and uses idx_request_logs_day", () => {
+describe("SQLite 10 tables, checkin CHECK constraints & real success rate", () => {
+  it("creates strictly 10 core tables (no dead tables) and uses idx_request_logs_day", () => {
     const db = openCortexDatabase(":memory:");
     const tables = listCoreTables(db);
-    assert.equal(tables.length, 13, "Expected 13 tables, got: " + tables.join(","));
+    assert.equal(tables.length, 10, "Expected 10 tables, got: " + tables.join(","));
     assert.ok(!tables.includes("tool_ledger"), "tool_ledger must be deleted");
+    assert.ok(!tables.includes("workspace_roots"), "workspace_roots must be deleted");
+    assert.ok(!tables.includes("scope_grants"), "scope_grants must be deleted");
+    assert.ok(!tables.includes("quota_snapshots"), "quota_snapshots must be deleted");
 
     const plan = db
       .prepare("EXPLAIN QUERY PLAN SELECT COUNT(*) FROM request_logs WHERE day = ?")

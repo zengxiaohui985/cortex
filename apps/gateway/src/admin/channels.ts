@@ -143,6 +143,7 @@ export const handleChannelRoutes: AdminRouteHandler = async ({
       const hasConfigUpdate =
         typeof body.baseUrl === "string" ||
         typeof body.apiKey === "string" ||
+        body.clearApiKey === true ||
         typeof body.effortFieldPath === "string" ||
         typeof body.name === "string";
       if (oa && hasConfigUpdate) {
@@ -190,6 +191,9 @@ export const handleChannelRoutes: AdminRouteHandler = async ({
           effortFieldPath: nextEffortFieldPath,
           defaultContextTokens: oa.defaultContextTokens,
         });
+        deps.catalog.invalidate(chId);
+        deps.pipeline.clearCooldown(chId);
+        deps.probeCache.delete(chId);
       }
     }
     deps.config.upsertChannelSetting(chId, {
@@ -252,6 +256,8 @@ export const handleChannelRoutes: AdminRouteHandler = async ({
   if (method === "DELETE" && chDelMatch) {
     const chId = decodeURIComponent(chDelMatch[1]);
     deps.probeCache.delete(chId);
+    deps.catalog.invalidate(chId);
+    deps.pipeline.clearCooldown(chId);
     deps.config.removeChannelSetting(chId);
     deps.config.deleteCheckinChannelPlan(chId);
     deps.checkin.rescheduleChannel(chId);

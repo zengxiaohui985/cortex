@@ -84,6 +84,58 @@ function resolveNpmCmdShimTarget(binPath: string): string | null {
   }
 }
 
+function quoteWinCmdArg(arg: string, isExecutable: boolean): string {
+  if (isExecutable) {
+    if (/[%"\r\n\0]/.test(arg)) {
+      throw new Error("Windows batch 可执行路径包含非法字符");
+    }
+    return arg.length === 0 || /[ \t&|<>^()!]/.test(arg) ? `"${arg}"` : arg;
+  }
+  if (arg.length > 0 && /^[A-Za-z0-9._:/\\=@,+~-]+$/.test(arg)) {
+    return arg;
+  }
+  if (arg.length === 0) {
+    return '""';
+  }
+  if (!/[%"!]/.test(arg)) {
+    return `"${arg.replace(/(\\*)$/, "$1$1")}"`;
+  }
+  // Neutralize %, !, " outside double quotes while keeping spaces and &|<>^() safely quoted.
+  let out = "";
+  let chunk = "";
+  const flushChunk = () => {
+    if (!chunk) return;
+    out += `"${chunk.replace(/(\\*)$/, "$1$1")}"`;
+    chunk = "";
+  };
+  let i = 0;
+  while (i < arg.length) {
+    const ch = arg[i];
+    if (ch === "%" || ch === "!") {
+      flushChunk();
+      out += `^${ch}`;
+      i += 1;
+      continue;
+    }
+    if (ch === '"') {
+      // Pull any trailing backslashes out of `chunk` so CRT gets 2k+1 backslashes before `"`.
+      let bsCount = 0;
+      while (bsCount < chunk.length && chunk[chunk.length - 1 - bsCount] === "\\") {
+        bsCount += 1;
+      }
+      if (bsCount > 0) chunk = chunk.slice(0, -bsCount);
+      flushChunk();
+      out += `${"\\".repeat(bsCount * 2)}\\^"`;
+      i += 1;
+      continue;
+    }
+    chunk += ch;
+    i += 1;
+  }
+  flushChunk();
+  return out || '""';
+}
+
 function resolveWinSystemExe(exeName: string, env: NodeJS.ProcessEnv = process.env): string {
   const sysRoot = env.SystemRoot || env.windir || "C:\\Windows";
   const candidates =
@@ -554,10 +606,14 @@ export const win32PlatformAdapter: PlatformAdapter = {
             windowsHide: true,
           };
         }
+        const cmdLine = [quoteWinCmdArg(bin, true), ...args.map((a) => quoteWinCmdArg(a, false))].join(
+          " ",
+        );
         return {
           command: env.ComSpec || env.COMSPEC || "cmd.exe",
-          args: ["/d", "/s", "/c", bin, ...args],
+          args: ["/d", "/s", "/c", `"${cmdLine}"`],
           windowsHide: true,
+          windowsVerbatimArguments: true,
         };
       }
       return { command: bin, args, windowsHide: true };
@@ -864,7 +920,7 @@ export const win32PlatformAdapter: PlatformAdapter = {
       const encoded = Buffer.from(psScript, "utf16le").toString("base64");
       return new Promise<SilentDesktopSessionResult>((resolve) => {
         const child = spawn(
-          "powershell.exe",
+          resolveWinSystemExe("powershell.exe"),
           ["-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
           {
             // On Windows, libuv detached:true + windowsHide:true drops PowerShell stdout.

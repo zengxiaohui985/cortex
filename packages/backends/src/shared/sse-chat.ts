@@ -114,7 +114,12 @@ export async function* streamOpenAIChatResponse(
     }
     yield {
       type: "done",
-      finishReason: choice?.finish_reason === "tool_calls" ? "tool_calls" : "stop",
+      finishReason:
+        choice?.finish_reason === "length"
+          ? "length"
+          : choice?.finish_reason === "tool_calls" || (msg?.tool_calls?.length ?? 0) > 0
+            ? "tool_calls"
+            : "stop",
     };
     return;
   }
@@ -122,6 +127,7 @@ export async function* streamOpenAIChatResponse(
   let doneSeen = false;
   let finishReason: string | null = null;
   let sawText = false;
+  let sawReasoning = false;
   const calls = new Map<number, ToolCallAcc>();
 
   for await (const payload of iterateSsePayloads(res, opts.signal, {
@@ -172,6 +178,7 @@ export async function* streamOpenAIChatResponse(
     if (c0?.delta) {
       const rc = c0.delta.reasoning_content ?? c0.delta.reasoning;
       if (typeof rc === "string" && rc.length > 0) {
+        sawReasoning = true;
         yield { type: "reasoning_delta", text: rc };
       }
       if (typeof c0.delta.content === "string" && c0.delta.content.length > 0) {
@@ -254,7 +261,7 @@ export async function* streamOpenAIChatResponse(
       httpStatus: 502,
     });
   }
-  if (!sawText && calls.size === 0) {
+  if (!sawText && !sawReasoning && calls.size === 0) {
     throw new CortexError("upstream_error", `${label} 返回空响应`, { httpStatus: 502 });
   }
 
@@ -271,10 +278,10 @@ export async function* streamOpenAIChatResponse(
   yield {
     type: "done",
     finishReason:
-      finishReason === "tool_calls" || ordered.length > 0
-        ? "tool_calls"
-        : finishReason === "length"
-          ? "length"
+      finishReason === "length"
+        ? "length"
+        : finishReason === "tool_calls" || ordered.length > 0
+          ? "tool_calls"
           : "stop",
   };
 }

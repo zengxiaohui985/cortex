@@ -206,16 +206,30 @@ export class EnvelopeSecretStore implements SecretStore {
   async set(key: string, value: string): Promise<void> {
     await this.runSerializedWrite(async () => {
       await this.ensureLoaded();
+      const hadPrev = this.cache!.has(key);
+      const prev = this.cache!.get(key);
       this.cache!.set(key, value);
-      await this.flush();
+      try {
+        await this.flush();
+      } catch (err) {
+        if (hadPrev) this.cache!.set(key, prev!);
+        else this.cache!.delete(key);
+        throw err;
+      }
     });
   }
 
   async delete(key: string): Promise<void> {
     await this.runSerializedWrite(async () => {
       await this.ensureLoaded();
-      if (this.cache!.delete(key)) {
+      if (!this.cache!.has(key)) return;
+      const prev = this.cache!.get(key)!;
+      this.cache!.delete(key);
+      try {
         await this.flush();
+      } catch (err) {
+        this.cache!.set(key, prev);
+        throw err;
       }
     });
   }

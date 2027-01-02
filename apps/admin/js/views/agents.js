@@ -8,7 +8,7 @@ export async function mount(root, ctx) {
   const [cData, rData] = await Promise.all([apiGet("/clients"), apiGet("/routes")]);
   if (ctx.isCurrent && !ctx.isCurrent()) return;
   const clients = cData.items || [];
-  const routes = rData.items || [];
+  const routes = (rData.items || []).filter((r) => r.enabled !== false);
   const port = cData.port || 3425;
   const agent = clients.find((a) => a.id === selectedId) || clients[0];
   if (!agent) {
@@ -28,7 +28,7 @@ export async function mount(root, ctx) {
           : `<span class="subtle">—</span>`;
         let effortHtml = `<span class="subtle">不支持思考</span>`;
         if (r.reasoning && Array.isArray(r.reasoningEfforts) && r.reasoningEfforts.length > 0) {
-          const gears = [...r.reasoningEfforts, "off"];
+          const gears = r.supportsThinkingOff ? [...r.reasoningEfforts, "off"] : [...r.reasoningEfforts];
           effortHtml = gears
             .map(
               (g) =>

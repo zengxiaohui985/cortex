@@ -48,16 +48,30 @@ export async function mount(root, ctx) {
   const loadPage = async () => {
     const seq = ++loadSeq;
     const query = `/requests?limit=${pager.size}&page=${pager.page}&mode=${encodeURIComponent(modeFilter)}&search=${encodeURIComponent(search)}`;
-    let data = await apiGet(query);
-    if (!ctx.isCurrent() || seq !== loadSeq) return;
+    let data;
+    try {
+      data = await apiGet(query);
+      if (!ctx.isCurrent() || seq !== loadSeq) return;
+
+      const total = Math.max(0, Number(data.total ?? (data.items || []).length));
+      const totalPages = Math.max(1, Math.ceil(total / pager.size));
+      if (pager.page > totalPages) {
+        pager.page = totalPages;
+        data = await apiGet(`/requests?limit=${pager.size}&page=${pager.page}&mode=${encodeURIComponent(modeFilter)}&search=${encodeURIComponent(search)}`);
+        if (!ctx.isCurrent() || seq !== loadSeq) return;
+      }
+    } catch (err) {
+      if (!ctx.isCurrent() || seq !== loadSeq) return;
+      const card = root.querySelector("#rq-card");
+      if (card) {
+        card.innerHTML = `<div class="muted" style="padding:24px;text-align:center;">加载请求日志失败：${escHtml(err?.message || String(err))}</div>`;
+      }
+      ctx.toast(err?.message || "加载请求日志失败");
+      return;
+    }
 
     const total = Math.max(0, Number(data.total ?? (data.items || []).length));
     const totalPages = Math.max(1, Math.ceil(total / pager.size));
-    if (pager.page > totalPages) {
-      pager.page = totalPages;
-      data = await apiGet(`/requests?limit=${pager.size}&page=${pager.page}&mode=${encodeURIComponent(modeFilter)}&search=${encodeURIComponent(search)}`);
-      if (!ctx.isCurrent() || seq !== loadSeq) return;
-    }
 
     const items = data.items || [];
     const from = total > 0 && items.length > 0 ? (pager.page - 1) * pager.size + 1 : 0;

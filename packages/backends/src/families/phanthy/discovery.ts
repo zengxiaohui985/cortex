@@ -316,6 +316,7 @@ export async function detectPhanthyClientVersion(): Promise<string> {
       const { stdout } = await execFileAsync(inv.command, inv.args, {
         timeout: 2_500,
         windowsHide: inv.windowsHide,
+        ...(inv.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
       });
       const m = /(\d+\.\d+\.\d+)/.exec(stdout);
       if (m) {

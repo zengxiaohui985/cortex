@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 import {
   CortexError,
   type CanonicalEvent,
@@ -9,7 +9,7 @@ import {
   type UsageInfo,
 } from "@cortex/contracts";
 import { PrivacySession } from "@cortex/privacy";
-import { cleanSystemPrompt, createCortexToolStreamParser } from "@cortex/protocol";
+import { cleanSystemPrompt, createCortexToolStreamParser, deriveSessionHint } from "@cortex/protocol";
 import {
   scrubSensitiveText,
   type ConfigStore,
@@ -40,6 +40,7 @@ export class RoutingPipeline {
   private readonly getQuotaScore?: (channelId: string) => Promise<number> | number;
   readonly cooldowns = new CooldownManager();
   private readonly emaCalibrations = new Map<string, number>();
+  private readonly privacyInstanceKey: Buffer;
 
   constructor(deps: {
     registry: ChannelRegistryReader;
@@ -48,6 +49,7 @@ export class RoutingPipeline {
     requests: RequestStore;
     onError?: (record: ErrorLogRecord) => void;
     getQuotaScore?: (channelId: string) => Promise<number> | number;
+    privacyInstanceKey?: Buffer;
   }) {
     this.registry = deps.registry;
     this.catalog = deps.catalog;
@@ -55,6 +57,10 @@ export class RoutingPipeline {
     this.requests = deps.requests;
     this.onError = deps.onError;
     this.getQuotaScore = deps.getQuotaScore;
+    this.privacyInstanceKey =
+      deps.privacyInstanceKey && deps.privacyInstanceKey.length >= 16
+        ? deps.privacyInstanceKey
+        : randomBytes(32);
   }
 
   getCooldown(channelId: string) {
@@ -88,8 +94,23 @@ export class RoutingPipeline {
         ? [{ role: "system" as const, content: rawReq.systemText }, ...rawReq.messages]
         : rawReq.messages;
 
-    // Apply reversible privacy encryption outbound
-    const privacy = new PrivacySession(this.config.getPrivacySettings());
+    // Apply reversible privacy encryption outbound with a session-scoped HMAC key:
+    // byte-stable across turns of the same trusted session (preserves upstream KV prefix cache),
+    // cryptographically isolated across different users/sessions, and zero cross-request plaintext retention.
+    const sessionScope =
+      rawReq.callerSessionHint?.trim() ||
+      deriveSessionHint(sourceMessages, undefined, rawReq.cwd);
+    const privacyHmacKey = sessionScope
+      ? createHmac("sha256", this.privacyInstanceKey)
+          .update(
+            `${opts?.apiKeyId ?? rawReq.clientKeyId ?? "anon"}\0${rawReq.cwd ?? ""}\0${sessionScope}`,
+          )
+          .digest()
+      : undefined;
+    const privacy = new PrivacySession(
+      this.config.getPrivacySettings(),
+      privacyHmacKey ? { hmacKey: privacyHmacKey } : undefined,
+    );
     const encryptedMessages = privacy.encryptMessages(sourceMessages);
     const calKey = `${route.name}:${route.toolPolicy}`;
     const calFactor = this.emaCalibrations.get(calKey) ?? 1.0;
@@ -354,6 +375,7 @@ export class RoutingPipeline {
       let streamErr: CortexError | null = null;
       let sawDone = false;
       let sawRecoveredToolCall = false;
+      let capturedFinishReason: "stop" | "tool_calls" | "length" | null = null;
 
       async function* wrappedStream(): AsyncIterable<CanonicalEvent> {
         const pushParsedItems = (
@@ -425,12 +447,16 @@ export class RoutingPipeline {
             sawDone = true;
             const out: CanonicalEvent[] = [];
             flushPendingText(out);
+            const finalReason =
+              ev.finishReason === "length"
+                ? "length"
+                : sawRecoveredToolCall && ev.finishReason === "stop"
+                  ? "tool_calls"
+                  : ev.finishReason;
+            capturedFinishReason = finalReason;
             out.push({
               type: "done",
-              finishReason:
-                sawRecoveredToolCall && ev.finishReason === "stop"
-                  ? "tool_calls"
-                  : ev.finishReason,
+              finishReason: finalReason,
             });
             return out;
           }
@@ -505,6 +531,8 @@ export class RoutingPipeline {
                 tier: cand.negotiation.tier,
                 estTokens,
                 windowTokens: cand.negotiation.windowTokens,
+                ...(capturedFinishReason ? { finishReason: capturedFinishReason } : {}),
+                ...(capturedFinishReason === "length" ? { truncated: true } : {}),
                 warnings,
                 rejections,
                 ...(attempts.length ? { attempts } : {}),

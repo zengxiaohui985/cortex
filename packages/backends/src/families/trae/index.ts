@@ -1338,9 +1338,12 @@ export class TraeBackend implements Backend, BackendAdmin {
       const reader = streamRes.body.getReader();
       const decoder = new TextDecoder();
       let buf = "";
-      const items = new Map<string, { thought: string; finishSummary: string; hasFinish: boolean }>();
+      const items = new Map<
+        string,
+        { thought: string; finishSummary: string; hasFinish: boolean; streamedReasoning: string }
+      >();
       const itemOrder: string[] = [];
-      let streamedReasoning = "";
+      let emittedAnyReasoning = false;
       let doneReceived = false;
 
       try {
@@ -1397,14 +1400,21 @@ export class TraeBackend implements Backend, BackendAdmin {
               const id = String(evBody.id || "0");
               let acc = items.get(id);
               if (!acc) {
-                acc = { thought: "", finishSummary: "", hasFinish: false };
+                acc = { thought: "", finishSummary: "", hasFinish: false, streamedReasoning: "" };
                 items.set(id, acc);
                 itemOrder.push(id);
               }
-              if (typeof evBody.reasoning_content === "string" && evBody.reasoning_content.length > streamedReasoning.length) {
-                const delta = evBody.reasoning_content.slice(streamedReasoning.length);
-                streamedReasoning = evBody.reasoning_content;
-                yield { type: "reasoning_delta", text: delta };
+              if (
+                typeof evBody.reasoning_content === "string" &&
+                evBody.reasoning_content.length > acc.streamedReasoning.length
+              ) {
+                const delta = evBody.reasoning_content.startsWith(acc.streamedReasoning)
+                  ? evBody.reasoning_content.slice(acc.streamedReasoning.length)
+                  : evBody.reasoning_content;
+                const prefix = acc.streamedReasoning.length === 0 && emittedAnyReasoning ? "\n" : "";
+                acc.streamedReasoning = evBody.reasoning_content;
+                emittedAnyReasoning = true;
+                yield { type: "reasoning_delta", text: prefix + delta };
               }
               if (typeof evBody.thought === "string" && evBody.thought.length > 0) {
                 acc.thought = evBody.thought;

@@ -64,7 +64,7 @@ export async function startCortexGateway(opts?: {
     throw new Error("SecretStore 自检失败，拒绝启动");
   }
 
-  // 3. SQLite 13 tables + structured rotating error logger
+  // 3. SQLite 10 core tables + structured rotating error logger
   const db = openCortexDatabase(dbPath);
   const errorLogger =
     dbPath !== ":memory:" ? new ErrorLogger(path.join(dataDir, "logs", "errors.jsonl")) : null;

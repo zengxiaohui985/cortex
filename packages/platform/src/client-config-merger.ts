@@ -143,10 +143,15 @@ export function stripJsonc(input: string): string {
   return finalOut;
 }
 
+function stripBom(raw: string): string {
+  return raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw;
+}
+
 function parseJsonObjectStrict(raw: string, filePath: string): Record<string, unknown> {
-  if (!raw.trim()) return {};
+  const cleaned = stripBom(raw);
+  if (!cleaned.trim()) return {};
   try {
-    const parsed = JSON.parse(stripJsonc(raw)) as unknown;
+    const parsed = JSON.parse(stripJsonc(cleaned)) as unknown;
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
       throw new Error("root must be a JSON object");
     }
@@ -395,7 +400,8 @@ function mergeJsonClient(
  * invalid assignments, and unclosed quotes before any backup or write.
  */
 function validateTomlSyntax(raw: string, targetPath: string): string[] {
-  const lines = raw ? raw.split(/\r?\n/) : [];
+  const normalized = stripBom(raw);
+  const lines = normalized ? normalized.split(/\r?\n/) : [];
   let inMultilineBasic = false;
   let inMultilineLiteral = false;
   let arrayDepth = 0;
@@ -440,7 +446,27 @@ function validateTomlSyntax(raw: string, targetPath: string): string[] {
     }
 
     if (trimmed.startsWith("[")) {
-      const commentIdx = trimmed.indexOf("#");
+      let inQuote: '"' | "'" | null = null;
+      let commentIdx = -1;
+      for (let j = 0; j < trimmed.length; j += 1) {
+        const ch = trimmed[j];
+        if (inQuote) {
+          if (inQuote === '"' && ch === "\\") j += 1;
+          else if (ch === inQuote) inQuote = null;
+        } else {
+          if (ch === '"' || ch === "'") inQuote = ch;
+          else if (ch === "#") {
+            commentIdx = j;
+            break;
+          }
+        }
+      }
+      if (inQuote) {
+        throw new CortexError(
+          "config_parse_failed",
+          `TOML 语法错误（第 ${i + 1} 行表头引号未闭合），已中止写入: ${targetPath}`,
+        );
+      }
       const headerPart = (commentIdx >= 0 ? trimmed.slice(0, commentIdx) : trimmed).trim();
       const isArrayTable = headerPart.startsWith("[[") && headerPart.endsWith("]]");
       const isSingleTable =
@@ -609,6 +635,90 @@ function isCortexProviderSectionHeader(headerInner: string): boolean {
   return parts[0] === "model_providers" && parts[1] === "cortex";
 }
 
+interface TomlScanState {
+  inMultilineBasic: boolean;
+  inMultilineLiteral: boolean;
+  arrayDepth: number;
+}
+
+/**
+ * Quote- and comment-aware TOML line scanner so `'"""'`, `"'''"`, or `# """`
+ * never falsely enter multiline string mode and hide later section headers.
+ */
+function advanceTomlLineState(line: string, state: TomlScanState): void {
+  let j = 0;
+  while (j < line.length) {
+    if (state.inMultilineBasic) {
+      if (line[j] === "\\") {
+        j += 2;
+        continue;
+      }
+      if (line.startsWith('"""', j)) {
+        state.inMultilineBasic = false;
+        j += 3;
+        continue;
+      }
+      j += 1;
+      continue;
+    }
+    if (state.inMultilineLiteral) {
+      if (line.startsWith("'''", j)) {
+        state.inMultilineLiteral = false;
+        j += 3;
+        continue;
+      }
+      j += 1;
+      continue;
+    }
+
+    const ch = line[j];
+    if (ch === "#") {
+      return;
+    }
+    if (line.startsWith('"""', j)) {
+      state.inMultilineBasic = true;
+      j += 3;
+      continue;
+    }
+    if (line.startsWith("'''", j)) {
+      state.inMultilineLiteral = true;
+      j += 3;
+      continue;
+    }
+    if (ch === '"') {
+      j += 1;
+      while (j < line.length) {
+        if (line[j] === "\\") {
+          j += 2;
+        } else if (line[j] === '"') {
+          j += 1;
+          break;
+        } else {
+          j += 1;
+        }
+      }
+      continue;
+    }
+    if (ch === "'") {
+      j += 1;
+      while (j < line.length) {
+        if (line[j] === "'") {
+          j += 1;
+          break;
+        }
+        j += 1;
+      }
+      continue;
+    }
+    if (ch === "[") {
+      state.arrayDepth += 1;
+    } else if (ch === "]") {
+      state.arrayDepth = Math.max(0, state.arrayDepth - 1);
+    }
+    j += 1;
+  }
+}
+
 /**
  * Validates and merges `[model_providers.cortex]` into Codex config.toml
  * without touching other sections or comments.
@@ -625,13 +735,15 @@ function mergeCodexToml(
   // Strip any existing [model_providers.cortex] and its child sub-tables while tracking multiline state
   const keptLines: string[] = [];
   let skippingCortex = false;
-  let inMultilineBasic = false;
-  let inMultilineLiteral = false;
-  let arrayDepth = 0;
+  const scanState: TomlScanState = {
+    inMultilineBasic: false,
+    inMultilineLiteral: false,
+    arrayDepth: 0,
+  };
 
   for (const line of lines) {
     const trimmed = line.trim();
-    if (!inMultilineBasic && !inMultilineLiteral && arrayDepth === 0) {
+    if (!scanState.inMultilineBasic && !scanState.inMultilineLiteral && scanState.arrayDepth === 0) {
       const headerInner = isTomlTableHeaderLine(trimmed);
       if (headerInner !== null) {
         if (isCortexProviderSectionHeader(headerInner)) {
@@ -639,41 +751,12 @@ function mergeCodexToml(
           continue;
         }
         skippingCortex = false;
+        keptLines.push(line);
+        continue;
       }
     }
     if (!skippingCortex) keptLines.push(line);
-
-    // Track multiline string/array state across lines so `[` inside multiline literals never flips section state
-    if (inMultilineBasic) {
-      if (line.includes('"""')) inMultilineBasic = false;
-      continue;
-    }
-    if (inMultilineLiteral) {
-      if (line.includes("'''")) inMultilineLiteral = false;
-      continue;
-    }
-    if (!trimmed || trimmed.startsWith("#")) continue;
-    if (line.includes('"""') && !line.startsWith("#")) {
-      const parts = line.split('"""');
-      if ((parts.length - 1) % 2 === 1) inMultilineBasic = true;
-    } else if (line.includes("'''") && !line.startsWith("#")) {
-      const parts = line.split("'''");
-      if ((parts.length - 1) % 2 === 1) inMultilineLiteral = true;
-    } else {
-      let q: '"' | "'" | null = null;
-      for (let j = 0; j < line.length; j += 1) {
-        const ch = line[j];
-        if (q) {
-          if (q === '"' && ch === "\\") j += 1;
-          else if (ch === q) q = null;
-        } else {
-          if (ch === "#") break;
-          if (ch === '"' || ch === "'") q = ch;
-          else if (ch === "[") arrayDepth += 1;
-          else if (ch === "]") arrayDepth = Math.max(0, arrayDepth - 1);
-        }
-      }
-    }
+    advanceTomlLineState(line, scanState);
   }
 
   const changedKeys = ["[model_providers.cortex]"];
@@ -682,39 +765,24 @@ function mergeCodexToml(
   if (input.setAsDefault) {
     // Update or insert top-level model / model_provider before the first real [section]
     let firstSectionIdx = -1;
-    let mBasic = false;
-    let mLit = false;
-    let arrD = 0;
+    const headState: TomlScanState = {
+      inMultilineBasic: false,
+      inMultilineLiteral: false,
+      arrayDepth: 0,
+    };
     for (let idx = 0; idx < contentLines.length; idx += 1) {
       const l = contentLines[idx];
       const t = l.trim();
-      if (!mBasic && !mLit && arrD === 0 && isTomlTableHeaderLine(t) !== null) {
+      if (
+        !headState.inMultilineBasic &&
+        !headState.inMultilineLiteral &&
+        headState.arrayDepth === 0 &&
+        isTomlTableHeaderLine(t) !== null
+      ) {
         firstSectionIdx = idx;
         break;
       }
-      if (mBasic) {
-        if (l.includes('"""')) mBasic = false;
-      } else if (mLit) {
-        if (l.includes("'''")) mLit = false;
-      } else if (l.includes('"""') && !t.startsWith("#")) {
-        if ((l.split('"""').length - 1) % 2 === 1) mBasic = true;
-      } else if (l.includes("'''") && !t.startsWith("#")) {
-        if ((l.split("'''").length - 1) % 2 === 1) mLit = true;
-      } else if (t && !t.startsWith("#")) {
-        let q: '"' | "'" | null = null;
-        for (let j = 0; j < l.length; j += 1) {
-          const ch = l[j];
-          if (q) {
-            if (q === '"' && ch === "\\") j += 1;
-            else if (ch === q) q = null;
-          } else {
-            if (ch === "#") break;
-            if (ch === '"' || ch === "'") q = ch;
-            else if (ch === "[") arrD += 1;
-            else if (ch === "]") arrD = Math.max(0, arrD - 1);
-          }
-        }
-      }
+      advanceTomlLineState(l, headState);
     }
     if (firstSectionIdx === -1) firstSectionIdx = contentLines.length;
     const head = contentLines.slice(0, firstSectionIdx).filter(
@@ -817,6 +885,25 @@ async function writePrivateNewFile(filePath: string, content: string): Promise<v
   await fh.close();
 }
 
+const fileWriteLocks = new Map<string, Promise<unknown>>();
+
+function withFileLock<T>(targetPath: string, fn: () => Promise<T>): Promise<T> {
+  const key = path.resolve(targetPath);
+  const prev = fileWriteLocks.get(key) ?? Promise.resolve();
+  const next = prev.then(fn, fn);
+  const settled = next.then(
+    () => undefined,
+    () => undefined,
+  );
+  fileWriteLocks.set(key, settled);
+  void settled.finally(() => {
+    if (fileWriteLocks.get(key) === settled) {
+      fileWriteLocks.delete(key);
+    }
+  });
+  return next;
+}
+
 export async function writeClientConfig(input: ClientMergeInput): Promise<{
   targetPath: string;
   backupPath: string | null;
@@ -824,37 +911,48 @@ export async function writeClientConfig(input: ClientMergeInput): Promise<{
   warnings?: string[];
 }> {
   const targetPath = input.configPathOverride || defaultClientConfigPath(input.clientId);
-  const existingRaw = await readExistingOrNull(targetPath);
-  const merged =
-    input.clientId === "codex"
-      ? mergeCodexToml(existingRaw, input, targetPath, false)
-      : mergeJsonClient(existingRaw, input, targetPath, false);
+  return withFileLock(targetPath, async () => {
+    const existingRaw = await readExistingOrNull(targetPath);
+    const merged =
+      input.clientId === "codex"
+        ? mergeCodexToml(existingRaw, input, targetPath, false)
+        : mergeJsonClient(existingRaw, input, targetPath, false);
 
-  await mkdir(path.dirname(targetPath), { recursive: true });
+    await mkdir(path.dirname(targetPath), { recursive: true });
 
-  let backupPath: string | null = null;
-  if (existingRaw !== null) {
-    const baseBak = `${targetPath}.cortex.bak.${formatTimestamp()}`;
-    const existingBaks = await listClientBackups(targetPath);
-    backupPath = existingBaks.includes(baseBak)
-      ? `${baseBak}-${String(Date.now() % 1000).padStart(3, "0")}-${randomBytes(2).toString("hex")}`
-      : baseBak;
-    // Create backup atomically with mode 0600 directly (avoids copyFile -> chmod world-readable window).
-    await writePrivateNewFile(backupPath, existingRaw);
-    await pruneBackups(targetPath);
-  }
+    let backupPath: string | null = null;
+    if (existingRaw !== null) {
+      const baseBak = `${targetPath}.cortex.bak.${formatTimestamp()}`;
+      const existingBaks = await listClientBackups(targetPath);
+      backupPath = existingBaks.includes(baseBak)
+        ? `${baseBak}-${String(Date.now() % 1000).padStart(3, "0")}-${randomBytes(2).toString("hex")}`
+        : baseBak;
+      // Create backup atomically with mode 0600 directly (avoids copyFile -> chmod world-readable window).
+      try {
+        await writePrivateNewFile(backupPath, existingRaw);
+      } catch (err) {
+        if ((err as { code?: string })?.code === "EEXIST") {
+          backupPath = `${baseBak}-${String(Date.now() % 1000).padStart(3, "0")}-${randomBytes(3).toString("hex")}`;
+          await writePrivateNewFile(backupPath, existingRaw);
+        } else {
+          throw err;
+        }
+      }
+      await pruneBackups(targetPath);
+    }
 
-  // Atomic temp + fsync + rename with 0600 permissions
-  const tmpPath = `${targetPath}.cortex.tmp.${process.pid}.${randomBytes(6).toString("hex")}`;
-  await writePrivateNewFile(tmpPath, merged.mergedText);
-  await getPlatformAdapter().fs.replaceFileAtomic(tmpPath, targetPath);
+    // Atomic temp + fsync + rename with 0600 permissions
+    const tmpPath = `${targetPath}.cortex.tmp.${process.pid}.${randomBytes(6).toString("hex")}`;
+    await writePrivateNewFile(tmpPath, merged.mergedText);
+    await getPlatformAdapter().fs.replaceFileAtomic(tmpPath, targetPath);
 
-  return {
-    targetPath,
-    backupPath,
-    changedKeys: merged.changedKeys,
-    ...(merged.warnings?.length ? { warnings: merged.warnings } : {}),
-  };
+    return {
+      targetPath,
+      backupPath,
+      changedKeys: merged.changedKeys,
+      ...(merged.warnings?.length ? { warnings: merged.warnings } : {}),
+    };
+  });
 }
 
 export async function restoreClientBackup(
@@ -862,18 +960,20 @@ export async function restoreClientBackup(
   configPathOverride?: string,
 ): Promise<{ targetPath: string; restoredFrom: string }> {
   const targetPath = configPathOverride || defaultClientConfigPath(clientId);
-  const backups = await listClientBackups(targetPath);
-  if (backups.length === 0) {
-    throw new CortexError("not_found", "未找到可恢复的备份文件");
-  }
-  const latest = backups[0];
-  const st = await lstat(latest);
-  if (st.isSymbolicLink() || !st.isFile()) {
-    throw new CortexError("config_parse_failed", `拒绝从符号链接恢复备份: ${latest}`);
-  }
-  const content = await readFile(latest, "utf8");
-  const tmpPath = `${targetPath}.cortex.tmp.${process.pid}.${randomBytes(6).toString("hex")}`;
-  await writePrivateNewFile(tmpPath, content);
-  await getPlatformAdapter().fs.replaceFileAtomic(tmpPath, targetPath);
-  return { targetPath, restoredFrom: latest };
+  return withFileLock(targetPath, async () => {
+    const backups = await listClientBackups(targetPath);
+    if (backups.length === 0) {
+      throw new CortexError("not_found", "未找到可恢复的备份文件");
+    }
+    const latest = backups[0];
+    const st = await lstat(latest);
+    if (st.isSymbolicLink() || !st.isFile()) {
+      throw new CortexError("config_parse_failed", `拒绝从符号链接恢复备份: ${latest}`);
+    }
+    const content = await readFile(latest, "utf8");
+    const tmpPath = `${targetPath}.cortex.tmp.${process.pid}.${randomBytes(6).toString("hex")}`;
+    await writePrivateNewFile(tmpPath, content);
+    await getPlatformAdapter().fs.replaceFileAtomic(tmpPath, targetPath);
+    return { targetPath, restoredFrom: latest };
+  });
 }

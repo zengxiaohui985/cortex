@@ -399,7 +399,8 @@ describe("Batch 4 backend lifecycle, streaming & security invariants", () => {
     const rejected = results.filter((r) => !r.ok) as Array<{ ok: false; err: unknown }>;
     assert.equal(rejected.length, 4);
     for (const r of rejected) {
-      assert.equal((r.err as CortexError).code, "rate_limited");
+      assert.equal((r.err as CortexError).code, "session_pool_saturated");
+      assert.equal((r.err as CortexError).httpStatus, 503);
     }
 
     await backend.close();

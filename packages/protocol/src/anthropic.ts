@@ -221,9 +221,26 @@ function mapStopReason(
   finishReason: "stop" | "tool_calls" | "length",
   hasToolCalls: boolean,
 ): "end_turn" | "tool_use" | "max_tokens" {
-  if (hasToolCalls || finishReason === "tool_calls") return "tool_use";
   if (finishReason === "length") return "max_tokens";
+  if (hasToolCalls || finishReason === "tool_calls") return "tool_use";
   return "end_turn";
+}
+
+function buildAnthropicUsage(
+  promptTokens: number,
+  outputTokens: number,
+  cachedTokens: number | undefined,
+): Record<string, unknown> {
+  const totalPrompt = Math.max(0, promptTokens);
+  const safeCached =
+    cachedTokens !== undefined ? Math.min(Math.max(0, cachedTokens), totalPrompt) : undefined;
+  const uncachedInput =
+    safeCached !== undefined ? Math.max(0, totalPrompt - safeCached) : totalPrompt;
+  return {
+    input_tokens: uncachedInput,
+    output_tokens: Math.max(0, outputTokens),
+    ...(safeCached !== undefined ? { cache_read_input_tokens: safeCached } : {}),
+  };
 }
 
 export function encodeAnthropicMessage(
@@ -277,11 +294,7 @@ export function encodeAnthropicMessage(
     content,
     stop_reason: mapStopReason(finishReason, toolCalls.length > 0),
     stop_sequence: null,
-    usage: {
-      input_tokens: inputTokens,
-      output_tokens: outputTokens,
-      ...(cachedTokens !== undefined ? { cache_read_input_tokens: cachedTokens } : {}),
-    },
+    usage: buildAnthropicUsage(inputTokens, outputTokens, cachedTokens),
   };
 }
 
@@ -359,11 +372,7 @@ export function createAnthropicSseEncoder(id: string, model: string): {
         stop_reason: mapStopReason(finishReason, sawToolCall),
         stop_sequence: null,
       },
-      usage: {
-        input_tokens: inputTokens,
-        output_tokens: outputTokens,
-        ...(cachedTokens !== undefined ? { cache_read_input_tokens: cachedTokens } : {}),
-      },
+      usage: buildAnthropicUsage(inputTokens, outputTokens, cachedTokens),
     });
     out += sseEvent("message_stop", { type: "message_stop" });
     return out;

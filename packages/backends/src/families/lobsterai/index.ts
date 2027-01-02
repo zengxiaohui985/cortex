@@ -294,7 +294,7 @@ export class LobsterAIBackend implements Backend, BackendAdmin {
   }
 
   private async loadParsedModels(): Promise<ParsedLobsterAIModel[]> {
-    return this.modelCache.getOrFetch("models", async () => {
+    const models = await this.modelCache.getOrFetch("models", async () => {
       const dir = this.getDataDir();
       if (!dir) return [];
       const auth = await readLobsterAISqliteAuth(dir);
@@ -303,6 +303,10 @@ export class LobsterAIBackend implements Backend, BackendAdmin {
       const appVersion = lb?.appVersion ?? readLobsterAIDesktopVersion();
       return fetchLobsterAIModels(auth, appVersion, this.fetchImpl, this.origin);
     });
+    if (models.length === 0) {
+      this.modelCache.invalidate("models");
+    }
+    return models;
   }
 
   async probe(): Promise<ProbeResult> {

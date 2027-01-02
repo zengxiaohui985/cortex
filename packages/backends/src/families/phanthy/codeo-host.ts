@@ -155,31 +155,20 @@ export class CodeoSessionHost {
       env,
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: inv.windowsHide,
+      ...(inv.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
     });
     this.child = child;
     this.baseUrl = null;
     let stderrTail = "";
 
     await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        try {
-          child.kill();
-        } catch {
-          // ignore
-        }
-        reject(
-          new CortexError("channel_unavailable", "phanthy-codeo serve 启动超时 (20s)", {
-            httpStatus: 503,
-          }),
-        );
-      }, this.startupTimeoutMs);
-
       const rl = readline.createInterface({ input: child.stdout });
       let settled = false;
       const doneOk = (url: string) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        rl.close();
         this.baseUrl = url;
         resolve();
       };
@@ -187,10 +176,30 @@ export class CodeoSessionHost {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        this.child = null;
-        this.baseUrl = null;
+        rl.close();
+        if (this.child === child) {
+          this.child = null;
+          this.baseUrl = null;
+        }
+        if (child.exitCode === null && child.signalCode === null) {
+          try {
+            if (child.pid) getPlatformAdapter().process.killProcessTree(child.pid, "SIGKILL");
+            else child.kill("SIGKILL");
+          } catch {
+            // ignore
+          }
+        }
         reject(err);
       };
+
+      const timer = setTimeout(() => {
+        doneErr(
+          new CortexError("channel_unavailable", "phanthy-codeo serve 启动超时 (20s)", {
+            httpStatus: 503,
+          }),
+        );
+      }, this.startupTimeoutMs);
+      timer.unref?.();
 
       rl.on("line", (line) => {
         const trimmed = line.trim();
@@ -249,10 +258,48 @@ export class CodeoSessionHost {
       this.sessions.set(cacheKey, cached);
       return cached;
     }
-    const existing = this.inflight.get(cacheKey);
-    if (existing) return existing;
+    const awaitForCaller = (promise: Promise<string>, signal?: AbortSignal): Promise<string> => {
+      if (!signal) return promise;
+      if (signal.aborted) {
+        return Promise.reject(
+          signal.reason instanceof Error
+            ? signal.reason
+            : new CortexError("cancelled", "请求已取消", { httpStatus: 499, retryable: false }),
+        );
+      }
+      return new Promise<string>((resolve, reject) => {
+        const onAbort = () => {
+          reject(
+            signal.reason instanceof Error
+              ? signal.reason
+              : new CortexError("cancelled", "请求已取消", { httpStatus: 499, retryable: false }),
+          );
+        };
+        signal.addEventListener("abort", onAbort, { once: true });
+        promise.then(
+          (val) => {
+            signal.removeEventListener("abort", onAbort);
+            resolve(val);
+          },
+          (err) => {
+            signal.removeEventListener("abort", onAbort);
+            reject(err);
+          },
+        );
+      });
+    };
 
-    const p = this.createSession(opts)
+    const existing = this.inflight.get(cacheKey);
+    if (existing) return awaitForCaller(existing, opts.signal);
+
+    // Decouple shared in-flight creation from any single caller's AbortSignal so one
+    // caller cancelling cannot break other concurrent callers sharing the same key.
+    const p = this.createSession({
+      workDir: opts.workDir,
+      model: opts.model,
+      titleHint: opts.titleHint,
+      baseUrlHint: opts.baseUrlHint,
+    })
       .then((sid) => {
         this.sessions.set(cacheKey, sid);
         if (this.sessions.size > MAX_CACHED_SESSIONS) {
@@ -264,8 +311,10 @@ export class CodeoSessionHost {
       .finally(() => {
         this.inflight.delete(cacheKey);
       });
+    // Suppress unhandled rejection when every caller aborts before p settles.
+    p.catch(() => {});
     this.inflight.set(cacheKey, p);
-    return p;
+    return awaitForCaller(p, opts.signal);
   }
 
   private async createSession(opts: {

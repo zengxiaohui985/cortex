@@ -192,6 +192,56 @@ function contentPartsToText(content: CanonicalMessage["content"]): string {
     .join("\n");
 }
 
+function toResponsesToolChoice(raw: unknown): unknown {
+  if (typeof raw === "string") return raw;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  if (obj.type === "function") {
+    if (typeof obj.name === "string" && obj.name.trim()) {
+      return { type: "function", name: obj.name.trim() };
+    }
+    const fn =
+      obj.function && typeof obj.function === "object"
+        ? (obj.function as Record<string, unknown>)
+        : null;
+    if (fn && typeof fn.name === "string" && fn.name.trim()) {
+      return { type: "function", name: fn.name.trim() };
+    }
+  }
+  return raw;
+}
+
+function toAnthropicToolChoice(raw: unknown): Record<string, unknown> | undefined {
+  if (typeof raw === "string") {
+    if (raw === "auto") return { type: "auto" };
+    if (raw === "required") return { type: "any" };
+    if (raw === "none") return { type: "none" };
+    return undefined;
+  }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  if (obj.type === "auto" || obj.type === "any" || obj.type === "none") {
+    return { type: obj.type };
+  }
+  if (obj.type === "tool" && typeof obj.name === "string" && obj.name.trim()) {
+    return { type: "tool", name: obj.name.trim() };
+  }
+  if (obj.type === "function") {
+    const fn =
+      obj.function && typeof obj.function === "object"
+        ? (obj.function as Record<string, unknown>)
+        : null;
+    const name =
+      typeof obj.name === "string" && obj.name.trim()
+        ? obj.name.trim()
+        : fn && typeof fn.name === "string" && fn.name.trim()
+          ? fn.name.trim()
+          : "";
+    if (name) return { type: "tool", name };
+  }
+  return undefined;
+}
+
 export function buildCodeoRequestBody(opts: {
   protocol: CodeoWireProtocol;
   resolved: ResolvedBackendRequest;
@@ -306,7 +356,13 @@ export function buildCodeoRequestBody(opts: {
         description: t.description ?? "",
         parameters: t.parameters ?? { type: "object", properties: {} },
       }));
-      if (req.toolChoice !== undefined) body.tool_choice = req.toolChoice;
+      if (req.toolChoice !== undefined) {
+        const tc = toResponsesToolChoice(req.toolChoice);
+        if (tc !== undefined) body.tool_choice = tc;
+      }
+    }
+    if (opts.resolved.resolvedEffortWord) {
+      body.reasoning = { effort: opts.resolved.resolvedEffortWord };
     }
     return body;
   }
@@ -389,6 +445,18 @@ export function buildCodeoRequestBody(opts: {
       description: t.description ?? "",
       input_schema: t.parameters ?? { type: "object", properties: {} },
     }));
+    if (req.toolChoice !== undefined) {
+      const tc = toAnthropicToolChoice(req.toolChoice);
+      if (tc !== undefined) body.tool_choice = tc;
+    }
+  }
+  if (opts.resolved.resolvedEffortWord) {
+    const word = opts.resolved.resolvedEffortWord.toLowerCase();
+    if (word === "none" || word === "off") {
+      body.thinking = { type: "disabled" };
+    } else {
+      body.output_config = { effort: opts.resolved.resolvedEffortWord };
+    }
   }
   return body;
 }
@@ -475,7 +543,7 @@ export async function* streamCodeoResponsesSse(
       }
       yield {
         type: "done",
-        finishReason: sawTool ? "tool_calls" : t === "response.incomplete" ? "length" : "stop",
+        finishReason: t === "response.incomplete" ? "length" : sawTool ? "tool_calls" : "stop",
       };
       return;
     }
@@ -520,8 +588,11 @@ export async function* streamCodeoAnthropicSse(
     }
     if (t === "message_start") {
       const u = ((ev.message as { usage?: Record<string, number> } | undefined)?.usage ?? {});
-      promptTokens = u.input_tokens ?? 0;
-      cachedTokens = u.cache_read_input_tokens ?? 0;
+      const uncachedInput = Math.max(0, Number(u.input_tokens ?? 0) || 0);
+      const cacheRead = Math.max(0, Number(u.cache_read_input_tokens ?? 0) || 0);
+      const cacheCreate = Math.max(0, Number(u.cache_creation_input_tokens ?? 0) || 0);
+      promptTokens = uncachedInput + cacheRead + cacheCreate;
+      cachedTokens = cacheRead;
     } else if (t === "content_block_start") {
       const cb = ev.content_block as { type?: string; id?: string; name?: string } | undefined;
       const idx = Number(ev.index ?? 0);
@@ -555,8 +626,27 @@ export async function* streamCodeoAnthropicSse(
         };
       }
     } else if (t === "message_delta") {
-      const u = ev.usage as { output_tokens?: number } | undefined;
+      const u = ev.usage as
+        | {
+            input_tokens?: number;
+            cache_read_input_tokens?: number;
+            cache_creation_input_tokens?: number;
+            output_tokens?: number;
+          }
+        | undefined;
       if (u?.output_tokens != null) completionTokens = u.output_tokens;
+      if (
+        u?.input_tokens != null ||
+        u?.cache_read_input_tokens != null ||
+        u?.cache_creation_input_tokens != null
+      ) {
+        const uncachedInput = Math.max(0, Number(u.input_tokens ?? 0) || 0);
+        const cacheRead = Math.max(0, Number(u.cache_read_input_tokens ?? cachedTokens) || 0);
+        const cacheCreate = Math.max(0, Number(u.cache_creation_input_tokens ?? 0) || 0);
+        const deltaPrompt = uncachedInput + cacheRead + cacheCreate;
+        if (deltaPrompt > promptTokens) promptTokens = deltaPrompt;
+        if (u.cache_read_input_tokens != null) cachedTokens = cacheRead;
+      }
       const stop = (ev.delta as { stop_reason?: string } | undefined)?.stop_reason;
       if (stop) sawTerminal = true;
       if (stop === "tool_use") finishReason = "tool_calls";
@@ -570,7 +660,7 @@ export async function* streamCodeoAnthropicSse(
     throw new CortexError("upstream_error", "Codeo Messages 事件流提前中断", { httpStatus: 502 });
   }
 
-  if (promptTokens > 0 || completionTokens > 0) {
+  if (promptTokens > 0 || completionTokens > 0 || cachedTokens > 0) {
     yield {
       type: "usage",
       usage: {
@@ -581,5 +671,8 @@ export async function* streamCodeoAnthropicSse(
       },
     };
   }
-  yield { type: "done", finishReason: sawTool ? "tool_calls" : finishReason };
+  yield {
+    type: "done",
+    finishReason: finishReason === "length" ? "length" : sawTool ? "tool_calls" : finishReason,
+  };
 }

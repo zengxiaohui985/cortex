@@ -19,7 +19,14 @@ import {
   type ResolvedBackendRequest,
 } from "@cortex/contracts";
 import { assertSafeHostCwd, getPlatformAdapter } from "@cortex/platform";
-import { autoMapCellsFromWords, formatToolCallsAsEnvelope } from "@cortex/protocol";
+import {
+  autoMapCellsFromWords,
+  buildToolEnvelopeReminder,
+  buildToolEnvelopeSystemPrompt,
+  detectDegenerateLoop,
+  formatToolCallsAsEnvelope,
+  parseToolEnvelopeResponse,
+} from "@cortex/protocol";
 import { extractPlainTextContent } from "../../shared/async-utils.ts";
 
 const CODEX_EXTRA_ENV_KEYS = [
@@ -151,6 +158,7 @@ export class CodexBackend implements Backend, BackendAdmin {
       await execFileAsync(inv.command, inv.args, {
         timeout: 3_000,
         windowsHide: inv.windowsHide,
+        ...(inv.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
       });
       return { ok: true, latencyMs: Date.now() - start, message: "codex CLI ready" };
     } catch (err) {
@@ -173,6 +181,7 @@ export class CodexBackend implements Backend, BackendAdmin {
       await execFileAsync(inv.command, inv.args, {
         timeout: 2_000,
         windowsHide: inv.windowsHide,
+        ...(inv.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
       });
       hasCli = true;
     } catch {
@@ -220,6 +229,7 @@ export class CodexBackend implements Backend, BackendAdmin {
       env: buildCodexEnv(pf.process.baseSystemEnvKeys),
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: inv.windowsHide,
+      ...(inv.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
     });
     child.stdin.on("error", () => {});
     let stderrTail = "";
@@ -236,18 +246,28 @@ export class CodexBackend implements Backend, BackendAdmin {
       number,
       { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }
     >();
+    const useEnvelope =
+      Boolean(resolved.request.tools?.length) && resolved.preset === "enhanced";
+    const declaredToolNames = useEnvelope
+      ? (resolved.request.tools ?? []).map((t) => t.name)
+      : [];
+    let envelopeText = "";
     const events: CanonicalEvent[] = [];
     let notifyWaiter: (() => void) | null = null;
     let done = false;
     let streamErr: Error | null = null;
 
-    const pushEvent = (ev: CanonicalEvent) => {
-      events.push(ev);
+    const wakeWaiter = () => {
       if (notifyWaiter) {
         const fn = notifyWaiter;
         notifyWaiter = null;
         fn();
       }
+    };
+
+    const pushEvent = (ev: CanonicalEvent) => {
+      events.push(ev);
+      wakeWaiter();
     };
 
     const sendJson = (obj: Record<string, unknown>) => {
@@ -284,8 +304,28 @@ export class CodexBackend implements Backend, BackendAdmin {
           params: { threadId, turnId },
         });
       }
+      const cancelErr = new CortexError("cancelled", "请求已取消", {
+        httpStatus: 499,
+        retryable: false,
+      });
+      for (const slot of pending.values()) {
+        clearTimeout(slot.timer);
+        slot.reject(cancelErr);
+      }
+      pending.clear();
+      done = true;
+      wakeWaiter();
       setTimeout(() => {
-        if (!child.killed) child.kill("SIGTERM");
+        if (child.exitCode === null && child.signalCode === null) {
+          if (child.pid) pf.process.killProcessTree(child.pid, "SIGTERM");
+          else {
+            try {
+              child.kill("SIGTERM");
+            } catch {
+              // ignore
+            }
+          }
+        }
       }, 400).unref();
     };
     resolved.signal.addEventListener("abort", onAbort, { once: true });
@@ -328,8 +368,42 @@ export class CodexBackend implements Backend, BackendAdmin {
       const params = (msg.params ?? {}) as Record<string, unknown>;
       if (method === "turn/delta" || method === "item/agentMessage/delta") {
         const delta = String(params.delta ?? params.text ?? "");
-        if (delta) pushEvent({ type: "text_delta", text: delta });
+        if (delta) {
+          if (useEnvelope) {
+            envelopeText += delta;
+          } else {
+            pushEvent({ type: "text_delta", text: delta });
+          }
+        }
       } else if (method === "turn/completed") {
+        if (useEnvelope) {
+          const loopErr = detectDegenerateLoop(envelopeText);
+          if (loopErr) {
+            streamErr = new CortexError("upstream_error", `Codex 输出退化循环: ${loopErr}`, {
+              httpStatus: 502,
+            });
+            done = true;
+            wakeWaiter();
+            return;
+          }
+          const parsed = parseToolEnvelopeResponse(envelopeText, declaredToolNames);
+          if (parsed.text) {
+            pushEvent({ type: "text_delta", text: parsed.text });
+          }
+          for (const call of parsed.calls) {
+            pushEvent({ type: "tool_call", call });
+          }
+          pushEvent({
+            type: "host_summary",
+            cwd: safeCwd,
+            toolCount: Number(params.toolCount ?? 0),
+            cmdPreview: typeof params.cmdPreview === "string" ? params.cmdPreview : undefined,
+            exitCode: typeof params.exitCode === "string" ? params.exitCode : "0",
+          });
+          pushEvent({ type: "done", finishReason: parsed.calls.length > 0 ? "tool_calls" : "stop" });
+          done = true;
+          return;
+        }
         pushEvent({
           type: "host_summary",
           cwd: safeCwd,
@@ -407,6 +481,13 @@ export class CodexBackend implements Backend, BackendAdmin {
           }
         }
         inputText = lines.join("\n\n");
+      }
+      if (useEnvelope && resolved.request.tools?.length) {
+        const toolPrompt = buildToolEnvelopeSystemPrompt(
+          resolved.request.tools,
+          resolved.request.toolChoice,
+        );
+        inputText = `${toolPrompt}\n\n${inputText}\n\n${buildToolEnvelopeReminder()}`;
       }
 
       const turnRes = (await sendRpc("turn/start", {

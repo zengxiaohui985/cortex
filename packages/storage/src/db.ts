@@ -4,7 +4,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 /**
- * Cortex SQLite Schema v1 — strictly 13 core tables (tool_ledger removed).
+ * Cortex SQLite Schema — strictly 10 core tables.
  */
 const MIGRATION_001_SQL = `
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -57,12 +57,6 @@ CREATE TABLE IF NOT EXISTS openai_instances (
   updated_at             INTEGER NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS workspace_roots (
-  realpath  TEXT PRIMARY KEY,
-  label     TEXT,
-  added_at  INTEGER NOT NULL
-);
-
 CREATE TABLE IF NOT EXISTS channel_settings (
   channel_id    TEXT PRIMARY KEY,
   enabled       INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
@@ -83,17 +77,6 @@ CREATE TABLE IF NOT EXISTS api_keys (
   last_used_at  INTEGER
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uk_api_keys_key_hash ON api_keys(key_hash);
-
-CREATE TABLE IF NOT EXISTS scope_grants (
-  subject_type  TEXT NOT NULL CHECK (subject_type IN ('api_key', 'system', 'cron')),
-  subject_id    TEXT NOT NULL,
-  scope         TEXT NOT NULL,
-  granted_at    INTEGER NOT NULL,
-  revoked_at    INTEGER,
-  updated_at    INTEGER NOT NULL,
-  PRIMARY KEY (subject_type, subject_id, scope)
-);
-CREATE INDEX IF NOT EXISTS idx_scope_grants_active ON scope_grants(subject_type, subject_id) WHERE revoked_at IS NULL;
 
 CREATE TABLE IF NOT EXISTS app_settings (
   key         TEXT PRIMARY KEY,
@@ -117,24 +100,6 @@ CREATE TABLE IF NOT EXISTS checkin_records (
   CHECK (status <> 'desktop_started' OR (final = 0 AND COALESCE(earned_points, 0) = 0)),
   CHECK (status <> 'already_running_desktop' OR (final = 0 AND COALESCE(earned_points, 0) = 0))
 );
-
-CREATE TABLE IF NOT EXISTS quota_snapshots (
-  channel_id        TEXT NOT NULL,
-  account_key       TEXT NOT NULL,
-  bucket_id         TEXT NOT NULL,
-  label             TEXT NOT NULL DEFAULT '',
-  enabled           INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
-  exhausted         INTEGER NOT NULL DEFAULT 0 CHECK (exhausted IN (0, 1)),
-  remaining         REAL,
-  limit_value       REAL,
-  used_ratio        REAL CHECK (used_ratio IS NULL OR (used_ratio >= 0 AND used_ratio <= 1)),
-  is_pay_as_you_go  INTEGER NOT NULL DEFAULT 0 CHECK (is_pay_as_you_go IN (0, 1)),
-  reset_at          INTEGER,
-  fetched_at        INTEGER NOT NULL,
-  expires_at        INTEGER NOT NULL,
-  PRIMARY KEY (channel_id, account_key, bucket_id)
-);
-CREATE INDEX IF NOT EXISTS idx_quota_snapshots_expires ON quota_snapshots(expires_at);
 
 CREATE TABLE IF NOT EXISTS request_logs (
   request_id        TEXT PRIMARY KEY,
@@ -162,6 +127,12 @@ CREATE INDEX IF NOT EXISTS idx_request_logs_day ON request_logs(day);
 CREATE INDEX IF NOT EXISTS idx_request_logs_backend_ts ON request_logs(backend_id, ts);
 CREATE INDEX IF NOT EXISTS idx_request_logs_alias_ts ON request_logs(alias, ts);
 CREATE INDEX IF NOT EXISTS idx_request_logs_errors ON request_logs(ts) WHERE status_code >= 400;
+`;
+
+const MIGRATION_002_SQL = `
+DROP TABLE IF EXISTS workspace_roots;
+DROP TABLE IF EXISTS scope_grants;
+DROP TABLE IF EXISTS quota_snapshots;
 `;
 
 export function openCortexDatabase(dbPath: string): DatabaseSync {
@@ -196,6 +167,25 @@ export function openCortexDatabase(dbPath: string): DatabaseSync {
       db.prepare(
         "INSERT INTO schema_migrations (version, name, checksum, applied_at) VALUES (1, '001_init_core_tables', ?, ?)",
       ).run(checksum, Date.now());
+      db.exec("COMMIT;");
+    } catch (err) {
+      db.exec("ROLLBACK;");
+      throw err;
+    }
+  }
+
+  const appliedV2 = db
+    .prepare("SELECT version FROM schema_migrations WHERE version = 2")
+    .get() as { version: number } | undefined;
+
+  if (!appliedV2) {
+    const checksum2 = createHash("sha256").update(MIGRATION_002_SQL).digest("hex");
+    db.exec("BEGIN;");
+    try {
+      db.exec(MIGRATION_002_SQL);
+      db.prepare(
+        "INSERT INTO schema_migrations (version, name, checksum, applied_at) VALUES (2, '002_drop_unused_tables', ?, ?)",
+      ).run(checksum2, Date.now());
       db.exec("COMMIT;");
     } catch (err) {
       db.exec("ROLLBACK;");

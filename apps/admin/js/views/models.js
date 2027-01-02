@@ -7,6 +7,7 @@ const pager = { page: 1, size: 10 };
 
 function renderCell(cell, mode) {
   if (mode === "fixed") return '<span class="tag">fixed</span>';
+  if (mode === "none") return '<span class="subtle">—</span>';
   if (!cell || !cell.value) return '<span class="subtle">—</span>';
   return `<span class="tag ${cell.exact ? "green" : "amber"} mono">${escHtml(cell.value)}</span>`;
 }
@@ -181,12 +182,18 @@ export async function mount(root, ctx) {
         const ex = document.querySelector(`[data-am-e="${k}"]`)?.value === "exact";
         cells[k] = { value: v, exact: Boolean(v && ex) };
       });
+      const cellWords = [...new Set(Object.values(cells).map((c) => c.value).filter(Boolean))];
+      const nextMode =
+        selCh.startsWith("openai:")
+          ? (cellWords.length > 0 ? "mapped" : (spec.effortMode === "fixed" ? "fixed" : "none"))
+          : spec.effortMode;
+      const nextWords = (spec.nativeWords && spec.nativeWords.length) ? spec.nativeWords : cellWords;
       try {
         const r = await apiPost("/models", {
           channelId: selCh, id: spec.id,
           contextTokens: draftCtx ? Number(draftCtx) : null,
           maxOutputTokens: draftOut ? Number(draftOut) : null,
-          effortMode: spec.effortMode, nativeWords: spec.nativeWords || [], cells,
+          effortMode: nextMode, nativeWords: nextWords, cells,
         });
         const notes = r?.clientSync?.syncedClients?.length ? `（已同步 ${r.clientSync.syncedClients.join(", ")}）` : "";
         ctx.closeModal(); ctx.toast(`已添加模型 ${spec.id}${notes}`); mount(root, ctx);
@@ -232,9 +239,15 @@ export async function mount(root, ctx) {
       });
       const cv = document.getElementById("me-ctx").value.trim();
       const ov = document.getElementById("me-out").value.trim();
+      const hasAnyEffort = Object.values(cells).some((c) => Boolean(c.value));
+      const nextEffortMode = m.channelId.startsWith("openai:")
+        ? (hasAnyEffort ? "mapped" : "none")
+        : undefined;
       try {
         const r = await apiPut(`/models/${encodeURIComponent(m.channelId)}/${encodeURIComponent(m.id)}`, {
-          contextTokens: cv ? Number(cv) : null, maxOutputTokens: ov ? Number(ov) : null, ...(ro ? {} : { cells }),
+          contextTokens: cv ? Number(cv) : null,
+          maxOutputTokens: ov ? Number(ov) : null,
+          ...(ro ? {} : { cells, ...(nextEffortMode ? { effortMode: nextEffortMode } : {}) }),
         });
         ctx.closeDrawer(); ctx.toast(`已保存模型映射${syncSuffix(r)}`); mount(root, ctx);
       } catch (err) { ctx.toast(err.message); }

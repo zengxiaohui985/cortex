@@ -8,7 +8,6 @@ import {
   type CanonicalEvent,
   type ModelCatalogReader,
   type ModelDescriptor,
-  type SessionHandle,
 } from "@cortex/contracts";
 import { CheckinService, computeTodayScheduledAtMs } from "@cortex/control-plane";
 import { RoutingPipeline } from "@cortex/orchestrator";
@@ -22,7 +21,6 @@ import {
   decodeOpenAIResponsesRequest,
   parseToolEnvelopeResponse,
 } from "@cortex/protocol";
-import { SessionPool } from "@cortex/session";
 import { CheckinStore, ConfigStore, RequestStore, openCortexDatabase } from "@cortex/storage";
 import { assertProperty } from "../_helpers/property.ts";
 
@@ -58,67 +56,6 @@ describe("Batch 3 Orchestrator, Protocol, Pool, SWR & Checkin invariants", () =>
       now: Date.now() + 500,
     });
     assert.equal(val, "refreshed-past-maxstale");
-  });
-
-  it("Invariant I9: SessionPool enforces strict maxActiveHandles across fresh+reused handles, abort close ordering, & shutdown", async () => {
-    const pool = new SessionPool({ maxActiveHandles: 2, idleTtlMs: 60_000, sweepIntervalMs: 60_000 });
-    let closedCount = 0;
-    let closeFinishedBeforeRelease = true;
-    let activeObserved = 0;
-    let maxObserved = 0;
-    let idSeq = 0;
-
-    const makeHandle = (): SessionHandle => ({
-      id: `s_${++idSeq}`,
-      poolKey: "b|m|w|high|k",
-      createdAt: Date.now(),
-      lastUsedAt: Date.now(),
-      interrupted: false,
-      interrupt: async () => {},
-      close: async () => {
-        await new Promise((r) => setTimeout(r, 15));
-        closedCount += 1;
-      },
-    });
-
-    const baseId = {
-      backendId: "b",
-      model: "m",
-      workspaceKey: "w",
-      effortWord: "high",
-      clientKeyId: "k",
-    };
-
-    const tasks = Array.from({ length: 12 }, async (_, idx) => {
-      const lease = await pool.acquire(baseId, async () => makeHandle());
-      activeObserved += 1;
-      maxObserved = Math.max(maxObserved, activeObserved, pool.stats().active);
-      assert.ok(pool.stats().active <= 2, `activeCount exceeded 2: ${pool.stats().active}`);
-      await new Promise((r) => setTimeout(r, 10));
-      activeObserved -= 1;
-      if (idx % 3 === 0) {
-        const beforeClose = closedCount;
-        await lease.abort();
-        if (closedCount === beforeClose) closeFinishedBeforeRelease = false;
-      } else {
-        lease.commit();
-      }
-    });
-
-    await Promise.all(tasks);
-    assert.ok(maxObserved <= 2);
-    assert.equal(closeFinishedBeforeRelease, true);
-    assert.equal(pool.stats().active, 0);
-
-    // Hold one active lease + keep one idle, verify shutdown closes BOTH and rejects new acquire
-    const held = await pool.acquire({ ...baseId, clientKeyId: "held" }, async () => makeHandle());
-    const beforeShutdownClose = closedCount;
-    await pool.shutdown();
-    assert.ok(closedCount >= beforeShutdownClose + 1);
-    assert.equal(pool.stats().active, 0);
-    assert.equal(pool.stats().idle, 0);
-    await assert.rejects(() => pool.acquire(baseId, async () => makeHandle()), /关闭/);
-    held.commit();
   });
 
   it("Invariant I6: tool-envelope balanced scanner handles embedded </cortex_tool> inside JSON strings & random chunk splits", async () => {
@@ -190,7 +127,8 @@ describe("Batch 3 Orchestrator, Protocol, Pool, SWR & Checkin invariants", () =>
     let antOut = ant.start();
     for (const ev of events) antOut += ant.push(ev);
     antOut += ant.finish();
-    assert.ok(antOut.includes('"input_tokens":42'));
+    assert.ok(antOut.includes('"input_tokens":30'));
+    assert.ok(antOut.includes('"cache_read_input_tokens":12'));
     assert.ok(antOut.includes('"stop_reason":"tool_use"'));
 
     const resp = createOpenAIResponsesSseEncoder("r1", "m1");

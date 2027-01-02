@@ -45,8 +45,15 @@ export async function mount(root, ctx) {
     } catch (err) { ctx.toast(err.message); }
   };
   root.querySelector("#s-sb").onchange = async (e) => {
-    try { await apiPut("/settings", { sandbox: { ...sb, mode: e.target.value } }); ctx.toast("已更新沙箱模式"); }
-    catch (err) { ctx.toast(err.message); }
+    const nextMode = e.target.value;
+    try {
+      await apiPut("/settings", { sandbox: { ...sb, mode: nextMode } });
+      sb.mode = nextMode;
+      ctx.toast("已更新沙箱模式");
+    } catch (err) {
+      e.target.value = sb.mode;
+      ctx.toast(err.message);
+    }
   };
   root.querySelector("#s-net").onclick = async () => {
     try { await apiPut("/settings", { sandbox: { ...sb, networkAccess: !sb.networkAccess } }); mount(root, ctx); }

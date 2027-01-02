@@ -191,7 +191,7 @@ function findClosingToolTag(
 function scanNextToolTagBlock(
   src: string,
   fromIndex: number,
-): { start: number; inner: string; end: number } | null {
+): { start: number; openEnd: number; inner: string; end: number } | null {
   const OPEN_RE = /<(cortex_tool|tool_call|minimax:tool_call)(?:\s[^>\n]{0,256})?>/gi;
   OPEN_RE.lastIndex = fromIndex;
   let om: RegExpExecArray | null;
@@ -202,6 +202,7 @@ function scanNextToolTagBlock(
     if (closed) {
       return {
         start: om.index,
+        openEnd: contentStart,
         inner: src.slice(contentStart, closed.innerEnd),
         end: closed.blockEnd,
       };
@@ -521,13 +522,16 @@ export function parseToolEnvelopeResponse(
     remaining += rawText.slice(cursor, blk.start);
     const res = parseToolCallInner(blk.inner, declaredSet, calls.length);
     if (res.calls.length === 0) {
-      remaining += rawText.slice(blk.start, blk.end);
+      // Advance only past the failed opening tag so an unclosed `<cortex_tool>`
+      // mentioned in prose cannot swallow a valid `<cortex_tool>...</cortex_tool>` later.
+      remaining += rawText.slice(blk.start, blk.openEnd);
+      cursor = blk.openEnd;
     } else {
       calls.push(...res.calls);
       const trimmedExtra = res.extraText.trim();
       if (trimmedExtra) extraTexts.push(trimmedExtra);
+      cursor = blk.end;
     }
-    cursor = blk.end;
   }
 
   const standalone = parseInvokeTags(remaining, declaredSet, calls.length);
@@ -624,97 +628,119 @@ export function createCortexToolStreamParser(declaredToolNames: string[]): {
   let buf = "";
   let totalCalls = 0;
 
+  const pushText = (out: CortexToolStreamChunk[], text: string): void => {
+    if (!text) return;
+    const prev = out[out.length - 1];
+    if (prev && prev.type === "text_delta") {
+      prev.text += text;
+    } else {
+      out.push({ type: "text_delta", text });
+    }
+  };
+
+  const drain = (out: CortexToolStreamChunk[]): void => {
+    while (buf.length > 0) {
+      const openIdx = indexOfAsciiIgnoreCase(buf, CORTEX_TOOL_OPEN_NAME);
+
+      if (openIdx === -1) {
+        // Hold back trailing partial `<cortex_tool` prefix split across chunks.
+        const lastLt = buf.lastIndexOf("<");
+        if (
+          lastLt !== -1 &&
+          buf.length - lastLt < CORTEX_TOOL_OPEN_NAME.length &&
+          CORTEX_TOOL_OPEN_NAME.startsWith(buf.slice(lastLt).toLowerCase())
+        ) {
+          if (lastLt > 0) {
+            pushText(out, buf.slice(0, lastLt));
+            buf = buf.slice(lastLt);
+          }
+          break;
+        }
+        pushText(out, buf);
+        buf = "";
+        break;
+      }
+
+      if (openIdx > 0) {
+        pushText(out, buf.slice(0, openIdx));
+        buf = buf.slice(openIdx);
+      }
+
+      // Now `buf` starts with `<cortex_tool`. Ensure we wait if more open-tag chars are needed.
+      if (buf.length === CORTEX_TOOL_OPEN_NAME.length) {
+        break;
+      }
+      const nextCh = buf[CORTEX_TOOL_OPEN_NAME.length];
+      if (nextCh !== ">" && !/\s/.test(nextCh)) {
+        // Not actually `<cortex_tool>` (e.g. `<cortex_tool_foo>`), release prefix as plain text.
+        pushText(out, buf.slice(0, CORTEX_TOOL_OPEN_NAME.length));
+        buf = buf.slice(CORTEX_TOOL_OPEN_NAME.length);
+        continue;
+      }
+
+      const openMatch = CORTEX_TOOL_OPEN_TAG_RE.exec(buf);
+      if (!openMatch) {
+        // Release if unclosed attributes stretch past limit or hit newline before `>`.
+        const nlIdx = buf.indexOf("\n");
+        if ((nlIdx !== -1 && nlIdx < 280) || buf.length > 280) {
+          pushText(out, buf.slice(0, CORTEX_TOOL_OPEN_NAME.length));
+          buf = buf.slice(CORTEX_TOOL_OPEN_NAME.length);
+          continue;
+        }
+        break;
+      }
+
+      const contentStart = openMatch[0].length;
+      const closed = findClosingToolTag(buf, contentStart, "cortex_tool");
+      if (!closed) {
+        if (buf.length > MAX_STREAM_TAG_CHARS) {
+          pushText(out, buf.slice(0, contentStart));
+          buf = buf.slice(contentStart);
+          continue;
+        }
+        break;
+      }
+
+      const inner = buf.slice(contentStart, closed.innerEnd);
+      const res = parseToolCallInner(inner, declaredSet, totalCalls);
+      if (res.calls.length === 0) {
+        // Release only the failed opening tag so a subsequent real `<cortex_tool>` is still parsed.
+        pushText(out, buf.slice(0, contentStart));
+        buf = buf.slice(contentStart);
+      } else {
+        totalCalls += res.calls.length;
+        const extra = res.extraText.trim();
+        if (extra) pushText(out, extra);
+        for (const call of res.calls) {
+          out.push({ type: "tool_call", call });
+        }
+        buf = buf.slice(closed.blockEnd);
+      }
+    }
+  };
+
   return {
     push(chunk: string): CortexToolStreamChunk[] {
       if (!chunk) return [];
       buf += chunk;
       const out: CortexToolStreamChunk[] = [];
-
-      while (buf.length > 0) {
-        const openIdx = indexOfAsciiIgnoreCase(buf, CORTEX_TOOL_OPEN_NAME);
-
-        if (openIdx === -1) {
-          // Hold back trailing partial `<cortex_tool` prefix split across chunks.
-          const lastLt = buf.lastIndexOf("<");
-          if (
-            lastLt !== -1 &&
-            buf.length - lastLt < CORTEX_TOOL_OPEN_NAME.length &&
-            CORTEX_TOOL_OPEN_NAME.startsWith(buf.slice(lastLt).toLowerCase())
-          ) {
-            if (lastLt > 0) {
-              out.push({ type: "text_delta", text: buf.slice(0, lastLt) });
-              buf = buf.slice(lastLt);
-            }
-            break;
-          }
-          out.push({ type: "text_delta", text: buf });
-          buf = "";
-          break;
-        }
-
-        if (openIdx > 0) {
-          out.push({ type: "text_delta", text: buf.slice(0, openIdx) });
-          buf = buf.slice(openIdx);
-        }
-
-        // Now `buf` starts with `<cortex_tool`. Ensure we wait if more open-tag chars are needed.
-        if (buf.length === CORTEX_TOOL_OPEN_NAME.length) {
-          break;
-        }
-        const nextCh = buf[CORTEX_TOOL_OPEN_NAME.length];
-        if (nextCh !== ">" && !/\s/.test(nextCh)) {
-          // Not actually `<cortex_tool>` (e.g. `<cortex_tool_foo>`), release prefix as plain text.
-          out.push({ type: "text_delta", text: buf.slice(0, CORTEX_TOOL_OPEN_NAME.length) });
-          buf = buf.slice(CORTEX_TOOL_OPEN_NAME.length);
-          continue;
-        }
-
-        const openMatch = CORTEX_TOOL_OPEN_TAG_RE.exec(buf);
-        if (!openMatch) {
-          // Release if unclosed attributes stretch past limit or hit newline before `>`.
-          const nlIdx = buf.indexOf("\n");
-          if ((nlIdx !== -1 && nlIdx < 280) || buf.length > 280) {
-            out.push({ type: "text_delta", text: buf.slice(0, CORTEX_TOOL_OPEN_NAME.length) });
-            buf = buf.slice(CORTEX_TOOL_OPEN_NAME.length);
-            continue;
-          }
-          break;
-        }
-
-        const contentStart = openMatch[0].length;
-        const closed = findClosingToolTag(buf, contentStart, "cortex_tool");
-        if (!closed) {
-          if (buf.length > MAX_STREAM_TAG_CHARS) {
-            out.push({ type: "text_delta", text: buf.slice(0, CORTEX_TOOL_OPEN_NAME.length) });
-            buf = buf.slice(CORTEX_TOOL_OPEN_NAME.length);
-            continue;
-          }
-          break;
-        }
-
-        const inner = buf.slice(contentStart, closed.innerEnd);
-        const fullBlock = buf.slice(0, closed.blockEnd);
-        const res = parseToolCallInner(inner, declaredSet, totalCalls);
-        if (res.calls.length === 0) {
-          out.push({ type: "text_delta", text: fullBlock });
-        } else {
-          totalCalls += res.calls.length;
-          const extra = res.extraText.trim();
-          if (extra) out.push({ type: "text_delta", text: extra });
-          for (const call of res.calls) {
-            out.push({ type: "tool_call", call });
-          }
-        }
-        buf = buf.slice(closed.blockEnd);
-      }
-
+      drain(out);
       return out;
     },
     flush(): CortexToolStreamChunk[] {
       if (!buf) return [];
-      const text = buf;
-      buf = "";
-      return [{ type: "text_delta", text }];
+      const out: CortexToolStreamChunk[] = [];
+      while (buf.length > 0) {
+        drain(out);
+        if (!buf) break;
+        const openMatch = CORTEX_TOOL_OPEN_TAG_RE.exec(buf);
+        const step = openMatch
+          ? openMatch[0].length
+          : Math.min(buf.length, CORTEX_TOOL_OPEN_NAME.length);
+        pushText(out, buf.slice(0, step));
+        buf = buf.slice(step);
+      }
+      return out;
     },
   };
 }

@@ -69,9 +69,21 @@ describe("platform adapters registry and dual-platform isolation", () => {
     );
     assert.deepEqual(wCmdInv, {
       command: "C:\\Windows\\System32\\cmd.exe",
-      args: ["/d", "/s", "/c", "C:\\Users\\alice\\AppData\\Roaming\\npm\\codebuddy.cmd", "--version"],
+      args: ["/d", "/s", "/c", '"C:\\Users\\alice\\AppData\\Roaming\\npm\\codebuddy.cmd --version"'],
       windowsHide: true,
+      windowsVerbatimArguments: true,
     });
+
+    const wSpacedCmdInv = win32PlatformAdapter.cli.resolveCommandInvocation(
+      "C:\\Program Files\\Tool\\codebuddy.cmd",
+      ["--dir", "C:\\My Docs\\a&b", 'say "hi" %OS%'],
+      { ComSpec: "C:\\Windows\\System32\\cmd.exe" },
+    );
+    assert.equal(wSpacedCmdInv.windowsVerbatimArguments, true);
+    assert.equal(
+      wSpacedCmdInv.args[3],
+      '""C:\\Program Files\\Tool\\codebuddy.cmd" --dir "C:\\My Docs\\a&b" "say "\\^""hi"\\^"" "^%"OS"^%"',
+    );
 
     const wExeInv = win32PlatformAdapter.cli.resolveCommandInvocation(
       "C:\\Users\\alice\\.local\\bin\\agy.exe",

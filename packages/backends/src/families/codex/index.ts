@@ -378,7 +378,8 @@ export class CodexBackend implements Backend, BackendAdmin {
         }
       } else if (method === "turn/completed") {
         if (useEnvelope) {
-          const loopErr = detectDegenerateLoop(envelopeText);
+          const parsed = parseToolEnvelopeResponse(envelopeText, declaredToolNames);
+          const loopErr = detectDegenerateLoop(envelopeText, parsed);
           if (loopErr) {
             streamErr = new CortexError("upstream_error", `Codex 输出退化循环: ${loopErr}`, {
               httpStatus: 502,
@@ -387,7 +388,6 @@ export class CodexBackend implements Backend, BackendAdmin {
             wakeWaiter();
             return;
           }
-          const parsed = parseToolEnvelopeResponse(envelopeText, declaredToolNames);
           if (parsed.text) {
             pushEvent({ type: "text_delta", text: parsed.text });
           }

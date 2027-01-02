@@ -386,6 +386,7 @@ describe("WorkBuddy CN cloud + standalone codebuddy CLI ACP adapter", () => {
       assert.deepEqual(setModelCalls[2], { sessionId: "ses_1", configId: "thought_level", value: "low" });
       assert.equal(promptsSent[1].sessionId, "ses_1");
       assert.ok(!promptsSent[1].text.includes("SYS_PROMPT"));
+      assert.ok(!promptsSent[1].text.includes("hello world"), "incremental delta must skip previous assistant reply");
       assert.ok(promptsSent[1].text.includes("turn two delta"));
 
       // Turn 3: stale ses_1 fails -> rebuilds ses_2 and retries once
@@ -1083,6 +1084,167 @@ describe("WorkBuddy CN cloud + standalone codebuddy CLI ACP adapter", () => {
       });
       assert.ok(done && done.type === "done");
       assert.equal(done.finishReason, "tool_calls");
+    } finally {
+      await backend.close();
+    }
+  });
+
+  it("WorkBuddyBackend self-heals degraded sessions on drift while preserving KV cache on clean fallback and skipping duplicate Assistant turns", async () => {
+    let runtimeSeq = 0;
+    const promptsBySession: Array<{ sessionId: string; text: string }> = [];
+    const stoppedSessions: string[] = [];
+
+    const makeMockRuntime = () => {
+      runtimeSeq += 1;
+      const sid = `ses_heal_${runtimeSeq}`;
+      let turnInSession = 0;
+      const rt: CodeBuddyAcpLike = {
+        cwd: "/tmp",
+        version: "1.106.1",
+        cliAccountName: null,
+        isAlive: () => true,
+        async stop() {
+          stoppedSessions.push(sid);
+        },
+        async request(method, params, _signal, onUpdate) {
+          if (method === "session/new") {
+            return { sessionId: sid, models: { availableModels: [{ modelId: "deepseek-v4.1-flash" }] } };
+          }
+          if (method === "session/set_config_option") {
+            return { configOptions: [{ id: "model", currentValue: "deepseek-v4.1-flash" }] };
+          }
+          if (method === "session/prompt") {
+            turnInSession += 1;
+            const blocks = (params.prompt as Array<{ text?: string }>) ?? [];
+            promptsBySession.push({ sessionId: sid, text: blocks.map((b) => b.text ?? "").join("") });
+            let reply: string;
+            if (sid === "ses_heal_1") {
+              // Degraded DSML with repeated wrappers and malformed param close
+              reply = [
+                "<｜｜DSML｜｜ calls>",
+                '<｜｜DSML｜｜ invoke name="read">',
+                '<｜｜DSML｜｜ parameter name="path" string="true">/a.java</｜｜DSML｜｜ parameter>',
+                '<｜｜DSML｜｜ parameter name="limit" string="false">60｜｜DSML｜｜ parameter>',
+                "</｜｜DSML｜｜ calls>",
+                "<｜｜DSML｜｜ calls>",
+                "<｜｜DSML｜｜ calls>",
+              ].join("\n");
+            } else if (sid === "ses_heal_2" && turnInSession === 1) {
+              // Clean balanced fallback DSML -> must preserve cached session
+              reply = [
+                "<｜DSML｜function_calls>",
+                '<｜DSML｜invoke name="read">',
+                '<｜DSML｜parameter name="path" string="true">/b.java</｜DSML｜parameter>',
+                "</｜DSML｜invoke>",
+                "</｜DSML｜function_calls>",
+              ].join("\n");
+            } else {
+              reply = "最终分析完成。";
+            }
+            onUpdate?.({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: reply } });
+            return { stopReason: "end_turn" };
+          }
+          return {};
+        },
+      };
+      return rt;
+    };
+
+    const backend = new WorkBuddyBackend({
+      region: "cn",
+      runtimeFactory: async () => makeMockRuntime(),
+    });
+    const tools = [
+      {
+        name: "read",
+        description: "Read file",
+        parameters: { type: "object", properties: { path: { type: "string" }, limit: { type: "number" } } },
+      },
+    ];
+    try {
+      // Turn 1: degraded DSML -> call succeeds cleanly AND ses_heal_1 is evicted (not parked)
+      const ev1 = await collect(
+        backend.execute({
+          request: {
+            protocol: "openai_chat",
+            model: "deepseek-v4.1-flash",
+            callerSessionHint: "conv_self_heal",
+            messages: [{ role: "user", content: "inspect a.java" }],
+            tools,
+            stream: true,
+            thinkingDisabled: false,
+          },
+          actualModel: "deepseek-v4.1-flash",
+          resolvedEffortWord: null,
+          preset: "enhanced",
+          signal: AbortSignal.timeout(5_000),
+        }),
+      );
+      const tc1 = ev1.find((e) => e.type === "tool_call");
+      assert.ok(tc1 && tc1.type === "tool_call");
+      assert.deepEqual(JSON.parse(tc1.call.arguments), { path: "/a.java", limit: 60 });
+      assert.ok(stoppedSessions.includes("ses_heal_1"), "degraded session must be disposed instead of parked");
+
+      // Turn 2: opens fresh ses_heal_2 seeded with canonical <cortex_tool> history (zero DSML)
+      // Returns clean balanced fallback DSML -> ses_heal_2 MUST remain parked
+      const ev2 = await collect(
+        backend.execute({
+          request: {
+            protocol: "openai_chat",
+            model: "deepseek-v4.1-flash",
+            callerSessionHint: "conv_self_heal",
+            messages: [
+              { role: "user", content: "inspect a.java" },
+              { role: "assistant", content: "", toolCalls: [tc1.call] },
+              { role: "tool", toolCallId: tc1.call.id, content: "content of a.java" },
+            ],
+            tools,
+            stream: true,
+            thinkingDisabled: false,
+          },
+          actualModel: "deepseek-v4.1-flash",
+          resolvedEffortWord: null,
+          preset: "enhanced",
+          signal: AbortSignal.timeout(5_000),
+        }),
+      );
+      assert.equal(promptsBySession[1].sessionId, "ses_heal_2");
+      assert.ok(promptsBySession[1].text.includes("<cortex_tool>"));
+      assert.ok(!promptsBySession[1].text.includes("｜DSML｜"));
+      const tc2 = ev2.find((e) => e.type === "tool_call");
+      assert.ok(tc2 && tc2.type === "tool_call");
+      assert.ok(!stoppedSessions.includes("ses_heal_2"), "fallback_clean session must stay cached");
+
+      // Turn 3: reuses ses_heal_2 and sends ONLY the new tool result (no duplicate Assistant:)
+      const ev3 = await collect(
+        backend.execute({
+          request: {
+            protocol: "openai_chat",
+            model: "deepseek-v4.1-flash",
+            callerSessionHint: "conv_self_heal",
+            messages: [
+              { role: "user", content: "inspect a.java" },
+              { role: "assistant", content: "", toolCalls: [tc1.call] },
+              { role: "tool", toolCallId: tc1.call.id, content: "content of a.java" },
+              { role: "assistant", content: "", toolCalls: [tc2.call] },
+              { role: "tool", toolCallId: tc2.call.id, content: "content of b.java" },
+            ],
+            tools,
+            stream: true,
+            thinkingDisabled: false,
+          },
+          actualModel: "deepseek-v4.1-flash",
+          resolvedEffortWord: null,
+          preset: "enhanced",
+          signal: AbortSignal.timeout(5_000),
+        }),
+      );
+      assert.equal(promptsBySession[2].sessionId, "ses_heal_2");
+      assert.ok(promptsBySession[2].text.includes("content of b.java"));
+      assert.ok(!promptsBySession[2].text.includes("Assistant:"), "reused session must not duplicate prior Assistant turn");
+      assert.ok(!promptsBySession[2].text.includes("content of a.java"));
+      const text3 = ev3.filter((e) => e.type === "text_delta").map((e) => e.text).join("");
+      assert.equal(text3, "最终分析完成。");
     } finally {
       await backend.close();
     }

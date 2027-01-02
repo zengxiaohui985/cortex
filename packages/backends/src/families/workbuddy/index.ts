@@ -19,8 +19,8 @@ import {
   buildToolEnvelopeReminder,
   buildToolEnvelopeSystemPrompt,
   detectDegenerateLoop,
-  formatToolCallsAsEnvelope,
   parseToolEnvelopeResponse,
+  type EnvelopeFormatHealth,
 } from "@cortex/protocol";
 import { SwrCache } from "@cortex/contracts";
 import { appendDebugTrace, createFrameCollector } from "../../shared/debug-trace.ts";
@@ -33,7 +33,7 @@ import {
 import {
   SessionCache,
   canonicalMessageHash,
-  isStrictPrefix,
+  computeReuseDelta,
 } from "../../shared/session-cache.ts";
 import {
   CodeBuddyAcpRuntime,
@@ -514,15 +514,18 @@ export class WorkBuddyBackend implements Backend, BackendAdmin {
     const sessionKey = req.callerSessionHint;
 
     let cached = sessionKey ? this.sessionCache.take(sessionKey) : undefined;
-    if (
-      cached &&
-      (cached.model !== resolved.actualModel ||
-        cached.systemHash !== systemHash ||
-        cached.toolsSignature !== toolsSignature ||
-        !isStrictPrefix(cached.msgHashes, msgHashes))
-    ) {
-      void this.disposeRuntime(cached.runtime);
-      cached = undefined;
+    let reuseDelta: CanonicalMessage[] | null = null;
+    if (cached) {
+      reuseDelta =
+        cached.model === resolved.actualModel &&
+        cached.systemHash === systemHash &&
+        cached.toolsSignature === toolsSignature
+          ? computeReuseDelta(cached.msgHashes, nonSystemMessages, msgHashes)
+          : null;
+      if (!reuseDelta) {
+        void this.disposeRuntime(cached.runtime);
+        cached = undefined;
+      }
     }
 
     const frameCollector = createFrameCollector();
@@ -557,12 +560,15 @@ export class WorkBuddyBackend implements Backend, BackendAdmin {
 
     const runTurn = async (
       entry: WorkBuddySessionEntry | undefined,
+      deltaMessages: CanonicalMessage[] | undefined,
     ): Promise<{
       entry: WorkBuddySessionEntry;
       events: AsyncEventQueue<CanonicalEvent>;
+      getHealth: () => EnvelopeFormatHealth;
     }> => {
       let current = entry;
-      let isIncremental = Boolean(current);
+      let isIncremental = Boolean(current && deltaMessages);
+      let envelopeHealth: EnvelopeFormatHealth = "primary";
       const requestedEffort = resolved.resolvedEffortWord ?? null;
       if (!current) {
         const opened = await this.openSessionWithIntlRetry(resolved.signal);
@@ -626,9 +632,8 @@ export class WorkBuddyBackend implements Backend, BackendAdmin {
         }
       }
 
-      const sliceMessages = isIncremental
-        ? nonSystemMessages.slice(current.msgHashes.length)
-        : nonSystemMessages;
+      const sliceMessages =
+        isIncremental && deltaMessages ? deltaMessages : nonSystemMessages;
       const toolEnvelopePrompt =
         useEnvelope && !isIncremental
           ? buildToolEnvelopeSystemPrompt(req.tools!, req.toolChoice)
@@ -703,7 +708,9 @@ export class WorkBuddyBackend implements Backend, BackendAdmin {
             return;
           }
           if (useEnvelope) {
-            const loopErr = detectDegenerateLoop(text);
+            const parsed = parseToolEnvelopeResponse(text, declaredToolNames);
+            envelopeHealth = parsed.health;
+            const loopErr = detectDegenerateLoop(text, parsed);
             if (loopErr) {
               queue.fail(
                 new CortexError("upstream_error", `WorkBuddy 输出退化循环: ${loopErr}`, {
@@ -712,7 +719,6 @@ export class WorkBuddyBackend implements Backend, BackendAdmin {
               );
               return;
             }
-            const parsed = parseToolEnvelopeResponse(text, declaredToolNames);
             frameCollector.push(text);
             if (parsed.text) {
               queue.push({ type: "text_delta", text: parsed.text });
@@ -738,7 +744,11 @@ export class WorkBuddyBackend implements Backend, BackendAdmin {
           queue.fail(err);
         });
 
-      return { entry: activeSession, events: queue };
+      return {
+        entry: activeSession,
+        events: queue,
+        getHealth: () => envelopeHealth,
+      };
     };
 
     try {
@@ -746,9 +756,10 @@ export class WorkBuddyBackend implements Backend, BackendAdmin {
       while (attempt < 2) {
         attempt += 1;
         const useEntry = attempt === 1 ? cached : undefined;
+        const useDelta = attempt === 1 ? (reuseDelta ?? undefined) : undefined;
         let emittedAny = false;
         try {
-          const started = await runTurn(useEntry);
+          const started = await runTurn(useEntry, useDelta);
           activeEntry = started.entry;
           for await (const ev of started.events) {
             if (ev.type === "text_delta" || ev.type === "reasoning_delta") {
@@ -759,7 +770,10 @@ export class WorkBuddyBackend implements Backend, BackendAdmin {
             }
             yield ev;
           }
-          if (sessionKey && activeEntry && !resolved.signal.aborted) {
+          const dropForDrift =
+            started.getHealth() === "degraded" &&
+            this.sessionCache.shouldResetForDrift(sessionKey);
+          if (sessionKey && activeEntry && !resolved.signal.aborted && !dropForDrift) {
             this.sessionCache.park(sessionKey, { ...activeEntry, msgHashes });
             parked = true;
           } else if (activeEntry) {

@@ -364,6 +364,7 @@ describe("Antigravity CLI ACP adapter", () => {
     const turn2Prompt = sessions[0].promptCalls[1].blocks[0];
     assert.equal(turn2Prompt.type, "text");
     assert.ok(!turn2Prompt.text.includes("msg-1"), "Turn 2 should send incremental delta only");
+    assert.ok(!turn2Prompt.text.includes("reply-1"), "Turn 2 should skip previous assistant turn already held by ACP");
     assert.ok(turn2Prompt.text.includes("msg-2"));
 
     // Turn 3 hits stale retryable error on sess-0 -> closes sess-0 and rebuilds sess-1

@@ -1,7 +1,28 @@
 import type { ToolCall, ToolSpec } from "@cortex/contracts";
+import {
+  extractInvokeDialect,
+  parseFallbackBlockInner,
+  stripStrayDsmlWrappers,
+  type FallbackPayloadHelpers,
+  type NormalizedCallsResult,
+} from "./tool-envelope-dialects.ts";
 
-const TOOL_CALL_BLOCK_RE =
-  /<(cortex_tool|tool_call|minimax:tool_call)\b[^>]*>([\s\S]*?)<\/\1>/gi;
+export { stripStrayDsmlWrappers };
+
+export type EnvelopeFormatHealth = "primary" | "fallback_clean" | "degraded";
+
+export interface ToolEnvelopeParseResult {
+  text: string;
+  calls: ToolCall[];
+  /**
+   * Dialect-agnostic signal of how cleanly the model followed Cortex's tool envelope:
+   * - `primary`: clean `<cortex_tool>` calls and/or clean plain text
+   * - `fallback_clean`: well-formed fallback dialect (e.g. `<tool_call>`, balanced `<invoke>`/DSML)
+   * - `degraded`: unbalanced/repeated wrappers, malformed tag repairs, or stray wrapper residue
+   */
+  health: EnvelopeFormatHealth;
+}
+
 const CORTEX_TOOL_OPEN_NAME = "<cortex_tool";
 const CORTEX_TOOL_OPEN_TAG_RE = /^<cortex_tool(?:\s[^>\n]{0,256})?>/i;
 const MAX_STREAM_TAG_CHARS = 512_000;
@@ -9,28 +30,9 @@ const EXPLICIT_TOOL_CALL_OPEN_RE =
   /<(?:cortex_tool|tool_call|minimax:tool_call)\b[^>]*>/gi;
 const EXPLICIT_TOOL_CALL_CLOSE_RE =
   /<\/(?:cortex_tool|tool_call|minimax:tool_call)>/gi;
-const DSML_INVOKE_OPEN_RE = /<[|｜]+\s*DSML\s*[|｜]+\s*invoke\b[^>]*>/gi;
-const DSML_CALLS_TAG_RE =
-  /(?:<\/?|\/)?[|｜]+\s*DSML\s*[|｜]+\s*(?:function_)?calls\s*>/gi;
-const DSML_ORPHAN_INVOKE_CLOSE_RE =
-  /(?:<\/|\/)?[|｜]+\s*DSML\s*[|｜]+\s*invoke\s*>/gi;
-const DSML_CALLS_ONLY_LINE_RE =
-  /^[ \t]*(?:(?:<\/?|\/)?[|｜]+\s*DSML\s*[|｜]+\s*(?:function_)?calls\s*>[ \t]*)+$/i;
-const WRAPPER_INVOCATION_NAMES = new Set(["cortex_tool", "tool_call", "minimax:tool_call"]);
-const XML_FUNCTION_RE =
-  /<function(?:=|\s+name=["']?)([^"'>\s]+)["']?\s*>([\s\S]*?)(?=<function(?:=|\s+name=)|<\/function>|$)/gi;
-const XML_PARAMETER_RE =
-  /<parameter(?:=|\s+name=["']?)([^"'>\s]+)["']?\s*>([\s\S]*?)(?=<parameter(?:=|\s+name=)|<\/parameter>|<\/function>|$)/gi;
-const INVOKE_BLOCK_RE =
-  /<(invoke|[|｜]+\s*DSML\s*[|｜]+\s*invoke)\b([^>\n]{0,512})>([\s\S]*?)(?:<\/\1\s*>|<\/[|｜]+\s*DSML\s*[|｜]+\s*invoke\s*>|(?=<\/?[|｜]+\s*DSML\s*[|｜]+\s*(?:invoke|(?:function_)?calls)\b))/gi;
-const INVOKE_PARAM_RE =
-  /<(?:[|｜]+\s*DSML\s*[|｜]+\s*)?parameter\b([^>\n]{0,512})>([\s\S]*?)(<\/(?:[|｜]+\s*DSML\s*[|｜]+\s*)?parameter\s*>|(?:<\/?|\/)?[|｜]+\s*DSML\s*[|｜]+\s*parameter\s*>|(?=<(?:[|｜]+\s*DSML\s*[|｜]+\s*)?parameter\b)|$)/gi;
-const INVOKE_PARAM_OPEN_CHECK_RE = /<(?:[|｜]+\s*DSML\s*[|｜]+\s*)?parameter\b/i;
-const TRAILING_ORPHAN_PARAM_CLOSE_RE =
-  /(?:\s*(?:<\/(?:[|｜]+\s*DSML\s*[|｜]+\s*)?parameter\s*>|(?:<\/?|\/)?[|｜]+\s*DSML\s*[|｜]+\s*parameter\s*>))+\s*$/i;
+const EXPLICIT_TOOL_CALL_BLOCK_RE =
+  /<(cortex_tool|tool_call|minimax:tool_call)\b[^>]*>([\s\S]*?)<\/\1>/gi;
 const EMPTY_CODE_FENCE_RE = /```(?:xml|json|text)?(?:[ \t]*\r?\n)+[ \t]*```/gi;
-const EMPTY_FUNCTION_CALLS_RE = /<function_calls>[ \t\r\n]*<\/function_calls>/gi;
-const JSON_NUMBER_RE = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
 
 export function formatToolCallsAsEnvelope(calls: ToolCall[]): string {
   return calls
@@ -62,7 +64,7 @@ export function buildToolEnvelopeSystemPrompt(
     toolChoice !== null &&
     "function" in toolChoice &&
     typeof (toolChoice as { function?: { name?: unknown } }).function?.name === "string"
-      ? ((toolChoice as { function: { name: string } }).function.name).trim()
+      ? (toolChoice as { function: { name: string } }).function.name.trim()
       : "";
   const forceTool =
     toolChoice === "required" ||
@@ -95,41 +97,6 @@ export function buildToolEnvelopeReminder(): string {
   return '[Client tool protocol] Native function calling has 0 tools registered and will fail. Never emit native tool calls or XML/DSML invoke tags — finish your response by printing literal plain text: <cortex_tool>{"name":"tool_name","arguments":{...}}</cortex_tool>. If no tool is needed, reply in plain text.';
 }
 
-function hasDsmlInvokeTag(text: string): boolean {
-  DSML_INVOKE_OPEN_RE.lastIndex = 0;
-  return DSML_INVOKE_OPEN_RE.test(text);
-}
-
-/**
- * Removes standalone stray DeepSeek DSML wrapper lines (e.g. repeated `<｜｜DSML｜｜ calls>` /
- * `</｜｜DSML｜｜ calls>` leaked into assistant text) outside fenced code blocks, without
- * touching inline prose mentions or blocks that still contain an unextracted `<｜DSML｜invoke>`.
- */
-export function stripStrayDsmlWrappers(text: string): string {
-  if (!text || !/DSML/i.test(text)) return text;
-  if (hasDsmlInvokeTag(text)) return text;
-  const lines = text.split("\n");
-  const kept: string[] = [];
-  let inFence = false;
-  for (const line of lines) {
-    const trimmed = line.trim();
-    if (/^```/.test(trimmed)) {
-      inFence = !inFence;
-      kept.push(line);
-      continue;
-    }
-    if (!inFence && trimmed && DSML_CALLS_ONLY_LINE_RE.test(trimmed)) {
-      continue;
-    }
-    kept.push(line);
-  }
-  return kept.join("\n").trim();
-}
-
-function isAllowedTool(name: string, declaredSet: Set<string>): boolean {
-  return Boolean(name) && (declaredSet.size === 0 || declaredSet.has(name));
-}
-
 let callIdSeq = 0;
 
 function nextCallId(name: string): string {
@@ -143,7 +110,11 @@ function nextCallId(name: string): string {
 }
 
 /** Case-insensitive indexOf without lowercasing the entire buffer. */
-function indexOfAsciiIgnoreCase(haystack: string, needleLower: string, fromIndex: number = 0): number {
+function indexOfAsciiIgnoreCase(
+  haystack: string,
+  needleLower: string,
+  fromIndex: number = 0,
+): number {
   const limit = haystack.length - needleLower.length;
   const firstCode = needleLower.charCodeAt(0);
   for (let i = Math.max(0, fromIndex); i <= limit; i += 1) {
@@ -176,7 +147,6 @@ function findClosingToolTag(
   const closeTag = `</${tagNameLower}>`;
   let scanFrom = contentStart;
 
-  // Skip leading whitespace (and optional outer markdown fence header) to detect JSON payload
   let p = contentStart;
   while (p < src.length && /\s/.test(src[p])) p += 1;
   if (src.startsWith("```", p)) {
@@ -217,7 +187,6 @@ function findClosingToolTag(
         }
       }
     }
-    // If JSON structure is still open in a stream, closing tag cannot validly occur inside yet
     if (depth > 0) return null;
   }
 
@@ -226,10 +195,10 @@ function findClosingToolTag(
   return { innerEnd: closeIdx, blockEnd: closeIdx + closeTag.length };
 }
 
-function scanNextToolTagBlock(
+function scanNextTaggedBlock(
   src: string,
   fromIndex: number,
-): { start: number; openEnd: number; inner: string; end: number } | null {
+): { tagLower: string; start: number; openEnd: number; inner: string; end: number } | null {
   const OPEN_RE = /<(cortex_tool|tool_call|minimax:tool_call)(?:\s[^>\n]{0,256})?>/gi;
   OPEN_RE.lastIndex = fromIndex;
   let om: RegExpExecArray | null;
@@ -239,6 +208,7 @@ function scanNextToolTagBlock(
     const closed = findClosingToolTag(src, contentStart, tagLower);
     if (closed) {
       return {
+        tagLower,
         start: om.index,
         openEnd: contentStart,
         inner: src.slice(contentStart, closed.innerEnd),
@@ -255,26 +225,6 @@ function stripOuterFence(s: string): string {
   return m ? m[1].trim() : trimmed;
 }
 
-function coerceParamValue(raw: string): unknown {
-  const trimmed = raw.trim();
-  if (!trimmed) return "";
-  if (
-    trimmed.startsWith("{") ||
-    trimmed.startsWith("[") ||
-    trimmed === "true" ||
-    trimmed === "false" ||
-    trimmed === "null" ||
-    JSON_NUMBER_RE.test(trimmed)
-  ) {
-    try {
-      return JSON.parse(trimmed) as unknown;
-    } catch {
-      return trimmed;
-    }
-  }
-  return trimmed;
-}
-
 function serializeToolArgs(rawArgs: unknown): string {
   if (typeof rawArgs === "string") {
     return rawArgs.trim() ? rawArgs : "{}";
@@ -283,156 +233,6 @@ function serializeToolArgs(rawArgs: unknown): string {
     return JSON.stringify(rawArgs);
   }
   return "{}";
-}
-
-function normalizeParsedCalls(
-  obj: unknown,
-  declaredSet: Set<string>,
-  _startIndex: number,
-): { extraText: string; calls: ToolCall[] } {
-  if (!obj || typeof obj !== "object") {
-    return { extraText: "", calls: [] };
-  }
-  const rec = obj as Record<string, unknown>;
-  const extraText = !Array.isArray(obj) && typeof rec.text === "string" ? rec.text : "";
-  let rawCalls: unknown[] = [];
-  if (Array.isArray(obj)) {
-    rawCalls = obj;
-  } else if (Array.isArray(rec.calls)) {
-    rawCalls = rec.calls;
-  } else if (Array.isArray(rec.tool_calls)) {
-    rawCalls = rec.tool_calls;
-  } else if (
-    typeof rec.name === "string" ||
-    (rec.function && typeof rec.function === "object")
-  ) {
-    rawCalls = [rec];
-  }
-
-  const calls: ToolCall[] = [];
-  for (let i = 0; i < rawCalls.length; i += 1) {
-    const item = rawCalls[i];
-    if (!item || typeof item !== "object") continue;
-    const c = item as Record<string, unknown>;
-    const fn =
-      c.function && typeof c.function === "object"
-        ? (c.function as Record<string, unknown>)
-        : c;
-    const name = typeof fn.name === "string" ? fn.name.trim() : "";
-    if (!isAllowedTool(name, declaredSet)) continue;
-    const argsStr =
-      fn.arguments !== undefined
-        ? serializeToolArgs(fn.arguments)
-        : fn.input !== undefined
-          ? serializeToolArgs(fn.input)
-          : "{}";
-    const id =
-      typeof c.id === "string" && c.id.trim()
-        ? c.id.trim()
-        : nextCallId(name);
-    calls.push({ id, name, arguments: argsStr });
-  }
-  return { extraText, calls };
-}
-
-function parseInvokeParams(rawBody: string): Record<string, unknown> {
-  const args: Record<string, unknown> = {};
-  INVOKE_PARAM_RE.lastIndex = 0;
-  let pm: RegExpExecArray | null;
-  while ((pm = INVOKE_PARAM_RE.exec(rawBody)) !== null) {
-    const paramAttrs = pm[1];
-    const paramName = /\bname\s*=\s*["']([^"']+)["']/i.exec(paramAttrs)?.[1]?.trim() ?? "";
-    if (!paramName) continue;
-    const isExplicitString = /\bstring\s*=\s*["']?true["']?/i.test(paramAttrs);
-    const hasCloseTag = Boolean(pm[3]);
-    const rawVal = hasCloseTag ? pm[2] : pm[2].replace(/\r?\n$/, "");
-    args[paramName] = isExplicitString ? rawVal : coerceParamValue(rawVal);
-  }
-  return args;
-}
-
-function parseInvokeTags(
-  input: string,
-  declaredSet: Set<string>,
-  startIndex: number,
-): { calls: ToolCall[]; text: string; extractedCount: number } {
-  const calls: ToolCall[] = [];
-  let extractedCount = 0;
-  INVOKE_BLOCK_RE.lastIndex = 0;
-  const text = input.replace(
-    INVOKE_BLOCK_RE,
-    (fullMatch, _tagName: string, rawAttrs: string, rawBody: string) => {
-      const nameMatch = /\bname\s*=\s*["']([^"']+)["']/i.exec(rawAttrs);
-      const rawName = nameMatch?.[1]?.trim() ?? "";
-      if (!rawName) return fullMatch;
-
-      // Models like DeepSeek DSML sometimes wrap `<cortex_tool>` JSON payloads inside `<｜DSML｜invoke name="cortex_tool">...</｜DSML｜parameter></｜DSML｜invoke>`.
-      const isWrapperName =
-        WRAPPER_INVOCATION_NAMES.has(rawName.toLowerCase()) && !declaredSet.has(rawName);
-      if (isWrapperName) {
-        const unwrapped = INVOKE_PARAM_OPEN_CHECK_RE.test(rawBody)
-          ? normalizeParsedCalls(
-              parseInvokeParams(rawBody),
-              declaredSet,
-              startIndex + calls.length,
-            )
-          : parseToolCallInner(
-              rawBody.replace(TRAILING_ORPHAN_PARAM_CLOSE_RE, ""),
-              declaredSet,
-              startIndex + calls.length,
-            );
-        if (unwrapped.calls.length === 0) return fullMatch;
-        calls.push(...unwrapped.calls);
-        extractedCount += unwrapped.calls.length;
-        return unwrapped.extraText ? `${unwrapped.extraText}\n` : "";
-      }
-
-      if (!isAllowedTool(rawName, declaredSet)) return fullMatch;
-
-      if (INVOKE_PARAM_OPEN_CHECK_RE.test(rawBody)) {
-        const args = parseInvokeParams(rawBody);
-        calls.push({
-          id: nextCallId(rawName),
-          name: rawName,
-          arguments: JSON.stringify(args),
-        });
-        extractedCount += 1;
-        return "";
-      }
-
-      const cleanedJsonBody = stripOuterFence(rawBody.replace(TRAILING_ORPHAN_PARAM_CLOSE_RE, ""));
-      if (!cleanedJsonBody) {
-        calls.push({ id: nextCallId(rawName), name: rawName, arguments: "{}" });
-        extractedCount += 1;
-        return "";
-      }
-      if (cleanedJsonBody.startsWith("{")) {
-        try {
-          const parsed = tryParseToolJson(cleanedJsonBody) as Record<string, unknown> | null;
-          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-            const argsStr =
-              typeof parsed.name === "string" &&
-              parsed.name.trim() === rawName &&
-              (parsed.arguments !== undefined || parsed.input !== undefined)
-                ? serializeToolArgs(parsed.arguments ?? parsed.input)
-                : JSON.stringify(parsed);
-            calls.push({
-              id: nextCallId(rawName),
-              name: rawName,
-              arguments: argsStr,
-            });
-            extractedCount += 1;
-            return "";
-          }
-        } catch {
-          // Invalid JSON inside invoke falls through as untouched text
-        }
-      }
-
-      return fullMatch;
-    },
-  );
-  return { calls, text, extractedCount };
 }
 
 /**
@@ -488,85 +288,92 @@ function tryParseToolJson(raw: string): unknown {
   }
 }
 
-function parseToolCallInner(
-  inner: string,
-  declaredSet: Set<string>,
-  startIndex: number,
-): { extraText: string; calls: ToolCall[] } {
-  const cleaned = stripOuterFence(inner);
-  if (!cleaned) return { extraText: "", calls: [] };
+function createPayloadHelpers(declaredSet: ReadonlySet<string>): FallbackPayloadHelpers {
+  const isAllowedTool = (name: string): boolean =>
+    Boolean(name) && (declaredSet.size === 0 || declaredSet.has(name));
 
-  // Path A: JSON object or array (tolerates unescaped control chars in string values)
-  if (cleaned.startsWith("{") || cleaned.startsWith("[")) {
-    try {
-      const parsed = tryParseToolJson(cleaned);
-      const res = normalizeParsedCalls(parsed, declaredSet, startIndex);
-      if (res.calls.length > 0) return res;
-    } catch {
-      // fall through to XML parsing
+  const normalizeParsedCalls = (obj: unknown): NormalizedCallsResult => {
+    if (!obj || typeof obj !== "object") {
+      return { extraText: "", calls: [] };
     }
-  }
-
-  // Path B: XML <function=...> / <function name="..."> with closed or unclosed <parameter=...>
-  const xmlCalls: ToolCall[] = [];
-  XML_FUNCTION_RE.lastIndex = 0;
-  let fm: RegExpExecArray | null;
-  while ((fm = XML_FUNCTION_RE.exec(cleaned)) !== null) {
-    const name = fm[1].trim();
-    if (!isAllowedTool(name, declaredSet)) continue;
-    const body = fm[2];
-    const args: Record<string, unknown> = {};
-    XML_PARAMETER_RE.lastIndex = 0;
-    let pm: RegExpExecArray | null;
-    while ((pm = XML_PARAMETER_RE.exec(body)) !== null) {
-      const paramName = pm[1].trim();
-      if (!paramName) continue;
-      const rawVal = pm[2].replace(/<\/parameter>\s*$/i, "");
-      args[paramName] = coerceParamValue(rawVal);
+    const rec = obj as Record<string, unknown>;
+    const extraText = !Array.isArray(obj) && typeof rec.text === "string" ? rec.text : "";
+    let rawCalls: unknown[] = [];
+    if (Array.isArray(obj)) {
+      rawCalls = obj;
+    } else if (Array.isArray(rec.calls)) {
+      rawCalls = rec.calls;
+    } else if (Array.isArray(rec.tool_calls)) {
+      rawCalls = rec.tool_calls;
+    } else if (
+      typeof rec.name === "string" ||
+      (rec.function && typeof rec.function === "object")
+    ) {
+      rawCalls = [rec];
     }
-    xmlCalls.push({
-      id: nextCallId(name),
-      name,
-      arguments: JSON.stringify(args),
-    });
-  }
-  if (xmlCalls.length > 0) {
-    return { extraText: "", calls: xmlCalls };
-  }
 
-  // Path C: nested <invoke name="..."> inside <tool_call>
-  const nested = parseInvokeTags(cleaned, declaredSet, startIndex);
-  if (nested.calls.length > 0) {
-    return { extraText: "", calls: nested.calls };
-  }
+    const calls: ToolCall[] = [];
+    for (const item of rawCalls) {
+      if (!item || typeof item !== "object") continue;
+      const c = item as Record<string, unknown>;
+      const fn =
+        c.function && typeof c.function === "object"
+          ? (c.function as Record<string, unknown>)
+          : c;
+      const name = typeof fn.name === "string" ? fn.name.trim() : "";
+      if (!isAllowedTool(name)) continue;
+      const argsStr =
+        fn.arguments !== undefined
+          ? serializeToolArgs(fn.arguments)
+          : fn.input !== undefined
+            ? serializeToolArgs(fn.input)
+            : "{}";
+      const id = typeof c.id === "string" && c.id.trim() ? c.id.trim() : nextCallId(name);
+      calls.push({ id, name, arguments: argsStr });
+    }
+    return { extraText, calls };
+  };
 
-  return { extraText: "", calls: [] };
+  return {
+    isAllowedTool,
+    nextCallId,
+    tryParseToolJson,
+    normalizeParsedCalls,
+    serializeToolArgs,
+    stripOuterFence,
+  };
 }
 
 export function parseToolEnvelopeResponse(
   rawText: string,
   declaredToolNames: string[],
-): { text: string; calls: ToolCall[] } {
+): ToolEnvelopeParseResult {
   const declaredSet = new Set(declaredToolNames);
+  const helpers = createPayloadHelpers(declaredSet);
   const calls: ToolCall[] = [];
   const extraTexts: string[] = [];
+  let usedFallback = false;
+  let degraded = false;
 
+  // Stage 1: Balanced tagged blocks (`<cortex_tool>` primary + `<tool_call>` / `<minimax:tool_call>` fallback)
   let remaining = "";
   let cursor = 0;
   while (cursor < rawText.length) {
-    const blk = scanNextToolTagBlock(rawText, cursor);
+    const blk = scanNextTaggedBlock(rawText, cursor);
     if (!blk) {
       remaining += rawText.slice(cursor);
       break;
     }
     remaining += rawText.slice(cursor, blk.start);
-    const res = parseToolCallInner(blk.inner, declaredSet, calls.length);
+    const res = parseFallbackBlockInner(blk.inner, helpers, declaredSet);
     if (res.calls.length === 0) {
-      // Advance only past the failed opening tag so an unclosed `<cortex_tool>`
-      // mentioned in prose cannot swallow a valid `<cortex_tool>...</cortex_tool>` later.
+      // Advance only past the failed opening tag so an unclosed mention in prose
+      // cannot swallow a valid `<cortex_tool>...</cortex_tool>` later.
       remaining += rawText.slice(blk.start, blk.openEnd);
       cursor = blk.openEnd;
     } else {
+      if (blk.tagLower !== "cortex_tool") usedFallback = true;
+      if (res.degraded) degraded = true;
       calls.push(...res.calls);
       const trimmedExtra = res.extraText.trim();
       if (trimmedExtra) extraTexts.push(trimmedExtra);
@@ -574,23 +381,16 @@ export function parseToolEnvelopeResponse(
     }
   }
 
-  const standalone = parseInvokeTags(remaining, declaredSet, calls.length);
-  if (standalone.extractedCount > 0) {
-    calls.push(...standalone.calls);
-    remaining = standalone.text;
-    let prev = "";
-    while (prev !== remaining) {
-      prev = remaining;
-      remaining = remaining.replace(EMPTY_FUNCTION_CALLS_RE, "");
-    }
-    if (!hasDsmlInvokeTag(remaining)) {
-      remaining = remaining
-        .replace(DSML_CALLS_TAG_RE, "")
-        .replace(DSML_ORPHAN_INVOKE_CLOSE_RE, "");
-    }
-  } else {
-    remaining = stripStrayDsmlWrappers(remaining);
+  // Stage 2: Standalone invoke dialects (`<invoke>` / DeepSeek DSML) & stray wrapper cleanup
+  const dialectRes = extractInvokeDialect(remaining, helpers, declaredSet);
+  if (dialectRes.calls.length > 0) {
+    usedFallback = true;
+    calls.push(...dialectRes.calls);
   }
+  if (dialectRes.degraded) {
+    degraded = true;
+  }
+  remaining = dialectRes.text;
 
   if (calls.length > 0) {
     remaining = remaining.replace(EMPTY_CODE_FENCE_RE, "");
@@ -605,54 +405,82 @@ export function parseToolEnvelopeResponse(
     }
   }
 
-  return { text, calls };
+  const health: EnvelopeFormatHealth = degraded
+    ? "degraded"
+    : usedFallback
+      ? "fallback_clean"
+      : "primary";
+
+  return { text, calls, health };
 }
 
-export function detectDegenerateLoop(text: string): string | null {
+function findRepeatedIdenticalRun(items: readonly string[], threshold: number): number {
+  let run = 1;
+  for (let i = 1; i < items.length; i += 1) {
+    if (items[i] && items[i] === items[i - 1]) {
+      run += 1;
+      if (run >= threshold) return run;
+    } else {
+      run = 1;
+    }
+  }
+  return 0;
+}
+
+/**
+ * Dialect-agnostic degenerate loop detector.
+ * Evaluates unclosed explicit wrappers, excessive or repeated tool calls across all
+ * parsed dialects, and repeated prose lines on residual text (falling back to raw text
+ * when a response contains only empty wrapper noise and zero valid calls).
+ */
+export function detectDegenerateLoop(
+  text: string,
+  parsed?: ToolEnvelopeParseResult,
+): string | null {
   if (!text) return null;
 
-  // Only count unclosed tags for wrappers that require an explicit matching close tag;
-  // DeepSeek DSML `<｜DSML｜invoke>` legitimately terminates at the next invoke or `</｜DSML｜calls>`.
   const explicitOpens = text.match(EXPLICIT_TOOL_CALL_OPEN_RE) ?? [];
   const explicitCloses = text.match(EXPLICIT_TOOL_CALL_CLOSE_RE) ?? [];
   const unclosedCount = Math.max(0, explicitOpens.length - explicitCloses.length);
   if (unclosedCount >= 5) {
     return `repeated_unclosed_tool_call (${unclosedCount})`;
   }
-  const dsmlOpens = text.match(DSML_INVOKE_OPEN_RE) ?? [];
-  const totalOpens = explicitOpens.length + dsmlOpens.length;
-  if (totalOpens >= 20) {
-    return `excessive_tool_calls (${totalOpens})`;
+
+  const effective = parsed ?? parseToolEnvelopeResponse(text, []);
+  const totalCalls = Math.max(explicitOpens.length, effective.calls.length);
+  if (totalCalls >= 20) {
+    return `excessive_tool_calls (${totalCalls})`;
   }
 
-  TOOL_CALL_BLOCK_RE.lastIndex = 0;
-  const blocks: string[] = [];
+  const callKeys = effective.calls.map((c) => `${c.name}\0${c.arguments}`);
+  const repeatedParsed = findRepeatedIdenticalRun(callKeys, 5);
+  if (repeatedParsed >= 5) {
+    return `repeated_identical_tool_call (${repeatedParsed})`;
+  }
+
+  EXPLICIT_TOOL_CALL_BLOCK_RE.lastIndex = 0;
+  const rawBlocks: string[] = [];
   let bm: RegExpExecArray | null;
-  while ((bm = TOOL_CALL_BLOCK_RE.exec(text)) !== null) {
-    blocks.push(bm[0].trim());
+  while ((bm = EXPLICIT_TOOL_CALL_BLOCK_RE.exec(text)) !== null) {
+    rawBlocks.push(bm[0].trim());
   }
-  let blockRun = 1;
-  for (let i = 1; i < blocks.length; i += 1) {
-    if (blocks[i] && blocks[i] === blocks[i - 1]) {
-      blockRun += 1;
-      if (blockRun >= 5) {
-        return `repeated_identical_tool_call (${blockRun})`;
-      }
-    } else {
-      blockRun = 1;
-    }
+  const repeatedRaw = findRepeatedIdenticalRun(rawBlocks, 5);
+  if (repeatedRaw >= 5) {
+    return `repeated_identical_tool_call (${repeatedRaw})`;
   }
 
-  const hasDsmlInvoke = dsmlOpens.length > 0;
-  const lines = text.split("\n");
+  // Check residual text when valid output exists; fall back to raw text if the entire
+  // response collapsed to empty wrapper noise with zero tool calls.
+  const lineSource =
+    effective.calls.length === 0 && !effective.text ? text : effective.text;
+  const lines = lineSource.split("\n");
   let run = 1;
   for (let i = 1; i < lines.length; i += 1) {
     const cur = lines[i].trim();
     const prev = lines[i - 1].trim();
     if (cur.length >= 4 && cur === prev) {
       run += 1;
-      const threshold = hasDsmlInvoke && DSML_CALLS_ONLY_LINE_RE.test(cur) ? 40 : 14;
-      if (run >= threshold) {
+      if (run >= 14) {
         return `repeated_identical_lines (${run})`;
       }
     } else {
@@ -683,8 +511,8 @@ export function createCortexToolStreamParser(declaredToolNames: string[]): {
     };
   }
 
+  const helpers = createPayloadHelpers(declaredSet);
   let buf = "";
-  let totalCalls = 0;
 
   const pushText = (out: CortexToolStreamChunk[], text: string): void => {
     if (!text) return;
@@ -701,7 +529,6 @@ export function createCortexToolStreamParser(declaredToolNames: string[]): {
       const openIdx = indexOfAsciiIgnoreCase(buf, CORTEX_TOOL_OPEN_NAME);
 
       if (openIdx === -1) {
-        // Hold back trailing partial `<cortex_tool` prefix split across chunks.
         const lastLt = buf.lastIndexOf("<");
         if (
           lastLt !== -1 &&
@@ -724,13 +551,11 @@ export function createCortexToolStreamParser(declaredToolNames: string[]): {
         buf = buf.slice(openIdx);
       }
 
-      // Now `buf` starts with `<cortex_tool`. Ensure we wait if more open-tag chars are needed.
       if (buf.length === CORTEX_TOOL_OPEN_NAME.length) {
         break;
       }
       const nextCh = buf[CORTEX_TOOL_OPEN_NAME.length];
       if (nextCh !== ">" && !/\s/.test(nextCh)) {
-        // Not actually `<cortex_tool>` (e.g. `<cortex_tool_foo>`), release prefix as plain text.
         pushText(out, buf.slice(0, CORTEX_TOOL_OPEN_NAME.length));
         buf = buf.slice(CORTEX_TOOL_OPEN_NAME.length);
         continue;
@@ -738,7 +563,6 @@ export function createCortexToolStreamParser(declaredToolNames: string[]): {
 
       const openMatch = CORTEX_TOOL_OPEN_TAG_RE.exec(buf);
       if (!openMatch) {
-        // Release if unclosed attributes stretch past limit or hit newline before `>`.
         const nlIdx = buf.indexOf("\n");
         if ((nlIdx !== -1 && nlIdx < 280) || buf.length > 280) {
           pushText(out, buf.slice(0, CORTEX_TOOL_OPEN_NAME.length));
@@ -760,13 +584,11 @@ export function createCortexToolStreamParser(declaredToolNames: string[]): {
       }
 
       const inner = buf.slice(contentStart, closed.innerEnd);
-      const res = parseToolCallInner(inner, declaredSet, totalCalls);
+      const res = parseFallbackBlockInner(inner, helpers, declaredSet);
       if (res.calls.length === 0) {
-        // Release only the failed opening tag so a subsequent real `<cortex_tool>` is still parsed.
         pushText(out, buf.slice(0, contentStart));
         buf = buf.slice(contentStart);
       } else {
-        totalCalls += res.calls.length;
         const extra = res.extraText.trim();
         if (extra) pushText(out, extra);
         for (const call of res.calls) {

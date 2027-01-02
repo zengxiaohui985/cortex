@@ -30,7 +30,11 @@ import { getPlatformAdapter } from "@cortex/platform";
 import { appendDebugTrace, createFrameCollector } from "../../shared/debug-trace.ts";
 import { readChunkWithAbort } from "../../shared/async-utils.ts";
 import { detectImageDimensions, readOwnedPrivateFile } from "../../shared/local-files.ts";
-import { SessionCache, canonicalMessageHash, isStrictPrefix } from "../../shared/session-cache.ts";
+import {
+  SessionCache,
+  canonicalMessageHash,
+  computeReuseDelta,
+} from "../../shared/session-cache.ts";
 import { TraeAuthManager, findTraeElectronBin, type TraeAuthSession } from "./auth.ts";
 import {
   parseTraeBridgeModelList,
@@ -84,24 +88,6 @@ function buildTailControlMessage(toolNames: readonly string[]): CanonicalMessage
       `To invoke any active client tool, immediately end this turn via \`finish\` (or final plain-text reply) with literal <cortex_tool>{"name":"${exampleTool}","arguments":{...}}</cortex_tool> in the response body (\`summary\`) — you may include multiple <cortex_tool> blocks in one reply so the caller executes them and returns results next turn. ` +
       `If no client tool is needed, reply normally without <cortex_tool> tags.`,
   };
-}
-
-function computeReuseDelta(
-  prevHashes: readonly string[],
-  nextMessages: CanonicalMessage[],
-  nextHashes: readonly string[],
-): CanonicalMessage[] | null {
-  if (!isStrictPrefix(prevHashes, nextHashes)) return null;
-  const delta = nextMessages.slice(prevHashes.length);
-  if (delta.length === 0) return null;
-  if (delta[0].role === "assistant") {
-    const rest = delta.slice(1);
-    if (rest.length === 0) return null;
-    if (rest.some((m) => m.role === "assistant")) return null;
-    return rest;
-  }
-  if (delta.some((m) => m.role === "assistant")) return null;
-  return delta;
 }
 
 function extractBridgeEvent(
@@ -1514,6 +1500,12 @@ export class TraeBackend implements Backend, BackendAdmin {
           rawAnswer,
           (resolved.request.tools ?? []).map((t) => t.name),
         );
+        const loopErr = detectDegenerateLoop(rawAnswer, parsed);
+        if (loopErr) {
+          throw new CortexError("upstream_error", `TRAE 输出退化循环: ${loopErr}`, {
+            httpStatus: 502,
+          });
+        }
         if (!parsed.text && parsed.calls.length === 0) {
           throw new CortexError("upstream_error", "TRAE Bridge 返回空响应", { httpStatus: 502 });
         }
@@ -1521,7 +1513,12 @@ export class TraeBackend implements Backend, BackendAdmin {
         for (const call of parsed.calls) {
           yield { type: "tool_call", call };
         }
-        shouldPark = Boolean(sessionCtx?.convKey && !resolved.signal.aborted && !internalAborted);
+        const dropForDrift =
+          parsed.health === "degraded" &&
+          this.sessionCache.shouldResetForDrift(sessionCtx?.convKey);
+        shouldPark = Boolean(
+          sessionCtx?.convKey && !resolved.signal.aborted && !internalAborted && !dropForDrift,
+        );
         yield { type: "done", finishReason: parsed.calls.length > 0 ? "tool_calls" : "stop" };
       } else {
         if (!rawAnswer) {

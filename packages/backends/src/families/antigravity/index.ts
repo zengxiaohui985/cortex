@@ -17,8 +17,8 @@ import {
   buildToolEnvelopeReminder,
   buildToolEnvelopeSystemPrompt,
   detectDegenerateLoop,
-  formatToolCallsAsEnvelope,
   parseToolEnvelopeResponse,
+  type EnvelopeFormatHealth,
 } from "@cortex/protocol";
 import { SwrCache } from "@cortex/contracts";
 import { appendDebugTrace, createFrameCollector } from "../../shared/debug-trace.ts";
@@ -31,7 +31,7 @@ import {
 import {
   SessionCache,
   canonicalMessageHash,
-  isStrictPrefix,
+  computeReuseDelta,
 } from "../../shared/session-cache.ts";
 import {
   AgyAcpSession,
@@ -302,18 +302,21 @@ export class AntigravityBackend implements Backend, BackendAdmin {
     let activeModelUsed = resolved.actualModel;
 
     const cachedRaw = this.sessionCache.take(sessionKey);
-    const cachedMatches =
-      cachedRaw &&
-      cachedRaw.session.isAlive &&
-      cachedRaw.systemHash === systemHash &&
-      cachedRaw.toolsSignature === toolsSignature &&
-      isStrictPrefix(cachedRaw.msgHashes, msgHashes) &&
-      (cachedRaw.model === resolved.actualModel ||
+    const cachedModelMatches =
+      Boolean(cachedRaw) &&
+      cachedRaw!.session.isAlive &&
+      cachedRaw!.systemHash === systemHash &&
+      cachedRaw!.toolsSignature === toolsSignature &&
+      (cachedRaw!.model === resolved.actualModel ||
         (resolved.resolvedEffortWord !== null &&
-          cachedRaw.model === `${resolved.actualModel}-${resolved.resolvedEffortWord}`));
+          cachedRaw!.model === `${resolved.actualModel}-${resolved.resolvedEffortWord}`));
     let cached: AntigravitySessionEntry | undefined;
+    let reuseDelta: CanonicalMessage[] | null = null;
     if (cachedRaw) {
-      if (cachedMatches) {
+      reuseDelta = cachedModelMatches
+        ? computeReuseDelta(cachedRaw.msgHashes, nonSystemMessages, msgHashes)
+        : null;
+      if (reuseDelta) {
         cached = cachedRaw;
       } else {
         void cachedRaw.session.close().catch(() => {});
@@ -323,9 +326,13 @@ export class AntigravityBackend implements Backend, BackendAdmin {
     let activeEntry: AntigravitySessionEntry | null = null;
     let parked = false;
 
-    const runTurn = async (reuseEntry?: AntigravitySessionEntry) => {
+    const runTurn = async (
+      reuseEntry?: AntigravitySessionEntry,
+      deltaMessages?: CanonicalMessage[],
+    ) => {
       let current = reuseEntry;
-      let isIncremental = Boolean(current);
+      let isIncremental = Boolean(current && deltaMessages);
+      let envelopeHealth: EnvelopeFormatHealth = "primary";
 
       if (this.activeProcesses >= this.maxActiveProcesses) {
         throw new CortexError(
@@ -385,9 +392,8 @@ export class AntigravityBackend implements Backend, BackendAdmin {
         }
 
         activeModelUsed = current.model;
-        const sliceMessages = isIncremental
-          ? nonSystemMessages.slice(current.msgHashes.length)
-          : nonSystemMessages;
+        const sliceMessages =
+          isIncremental && deltaMessages ? deltaMessages : nonSystemMessages;
         const toolEnvelopePrompt =
           useEnvelope && !isIncremental
             ? buildToolEnvelopeSystemPrompt(req.tools!, req.toolChoice)
@@ -457,7 +463,12 @@ export class AntigravityBackend implements Backend, BackendAdmin {
             }
 
             if (useEnvelope) {
-              const loopErr = detectDegenerateLoop(result.content);
+              const parsed = parseToolEnvelopeResponse(
+                result.content,
+                declaredToolNames,
+              );
+              envelopeHealth = parsed.health;
+              const loopErr = detectDegenerateLoop(result.content, parsed);
               if (loopErr) {
                 queue.fail(
                   new CortexError("upstream_error", `Antigravity 输出退化循环: ${loopErr}`, {
@@ -467,10 +478,6 @@ export class AntigravityBackend implements Backend, BackendAdmin {
                 );
                 return;
               }
-              const parsed = parseToolEnvelopeResponse(
-                result.content,
-                declaredToolNames,
-              );
               frameCollector.push(result.content);
               if (parsed.text) {
                 queue.push({ type: "text_delta", text: parsed.text });
@@ -507,7 +514,11 @@ export class AntigravityBackend implements Backend, BackendAdmin {
           }
         })();
 
-        return { entry: activeSession, events: queue };
+        return {
+          entry: activeSession,
+          events: queue,
+          getHealth: () => envelopeHealth,
+        };
       } catch (err) {
         releaseReservation();
         throw err;
@@ -519,9 +530,10 @@ export class AntigravityBackend implements Backend, BackendAdmin {
       while (attempt < 2) {
         attempt += 1;
         const useEntry = attempt === 1 ? cached : undefined;
+        const useDelta = attempt === 1 ? (reuseDelta ?? undefined) : undefined;
         let emittedAny = false;
         try {
-          const started = await runTurn(useEntry);
+          const started = await runTurn(useEntry, useDelta);
           activeEntry = started.entry;
           for await (const ev of started.events) {
             if (ev.type === "text_delta" || ev.type === "reasoning_delta") {
@@ -532,7 +544,16 @@ export class AntigravityBackend implements Backend, BackendAdmin {
             }
             yield ev;
           }
-          if (sessionKey && activeEntry && !resolved.signal.aborted && activeEntry.session.isAlive) {
+          const dropForDrift =
+            started.getHealth() === "degraded" &&
+            this.sessionCache.shouldResetForDrift(sessionKey);
+          if (
+            sessionKey &&
+            activeEntry &&
+            !resolved.signal.aborted &&
+            activeEntry.session.isAlive &&
+            !dropForDrift
+          ) {
             this.sessionCache.park(sessionKey, { ...activeEntry, msgHashes });
             parked = true;
           } else if (activeEntry) {

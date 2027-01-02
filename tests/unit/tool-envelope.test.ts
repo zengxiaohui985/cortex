@@ -242,6 +242,63 @@ describe("tool-envelope protocol helper", () => {
     assert.ok(
       detectDegenerateLoop(Array.from({ length: 15 }, () => "<｜｜DSML｜｜ calls>").join("\n")),
     );
+    // 5 identical DSML tool calls are caught uniformly by dialect-agnostic call deduplication
+    const fiveIdenticalDsml = [
+      "<｜｜DSML｜｜ calls>",
+      ...Array.from(
+        { length: 5 },
+        () =>
+          '<｜｜DSML｜｜ invoke name="read">\n<｜｜DSML｜｜ parameter name="path" string="true">/tmp/same.java</｜｜DSML｜｜ parameter>',
+      ),
+      "</｜｜DSML｜｜ calls>",
+    ].join("\n");
+    assert.ok(detectDegenerateLoop(fiveIdenticalDsml));
+  });
+
+  it("classifies primary vs fallback_clean vs degraded health and parses GLM arg_key/arg_value fallback", () => {
+    const primaryTool = parseToolEnvelopeResponse(
+      '<cortex_tool>{"name":"read","arguments":{"path":"a.ts"}}</cortex_tool>',
+      ["read"],
+    );
+    assert.equal(primaryTool.health, "primary");
+    assert.equal(primaryTool.calls.length, 1);
+
+    const primaryPlain = parseToolEnvelopeResponse("普通文本回答。", ["read"]);
+    assert.equal(primaryPlain.health, "primary");
+    assert.equal(primaryPlain.calls.length, 0);
+
+    const cleanToolCall = parseToolEnvelopeResponse(
+      '<tool_call>{"name":"read","arguments":{"path":"a.ts"}}</tool_call>',
+      ["read"],
+    );
+    assert.equal(cleanToolCall.health, "fallback_clean");
+
+    const glmFallback = parseToolEnvelopeResponse(
+      "<tool_call>read<arg_key>path</arg_key><arg_value>src/Main.java</arg_value><arg_key>limit</arg_key><arg_value>120</arg_value></tool_call>",
+      ["read"],
+    );
+    assert.equal(glmFallback.health, "fallback_clean");
+    assert.equal(glmFallback.text, "");
+    assert.equal(glmFallback.calls.length, 1);
+    assert.equal(glmFallback.calls[0].name, "read");
+    assert.deepEqual(JSON.parse(glmFallback.calls[0].arguments), {
+      path: "src/Main.java",
+      limit: 120,
+    });
+
+    const cleanDsml = parseToolEnvelopeResponse(
+      [
+        "<｜DSML｜function_calls>",
+        '<｜DSML｜invoke name="read">',
+        '<｜DSML｜parameter name="path" string="true">a.java</｜DSML｜parameter>',
+        "</｜DSML｜invoke>",
+        "</｜DSML｜function_calls>",
+      ].join("\n"),
+      ["read"],
+    );
+    assert.equal(cleanDsml.health, "fallback_clean");
+    assert.equal(cleanDsml.text, "");
+    assert.equal(cleanDsml.calls.length, 1);
   });
 
   it("strips unbalanced/repeated DSML calls wrappers and repairs missing '</' on DSML parameter closes", () => {
@@ -264,6 +321,7 @@ describe("tool-envelope protocol helper", () => {
       "</｜｜DSML｜｜ calls>",
     ].join("\n");
     const parsed = parseToolEnvelopeResponse(raw, ["grep", "read"]);
+    assert.equal(parsed.health, "degraded");
     assert.equal(parsed.text, "");
     assert.equal(parsed.calls.length, 1);
     assert.equal(parsed.calls[0].name, "grep");
@@ -282,6 +340,7 @@ describe("tool-envelope protocol helper", () => {
       "</｜｜DSML｜｜ calls>",
     ].join("\n");
     const doubleParsed = parseToolEnvelopeResponse(doubleClose, ["glob"]);
+    assert.equal(doubleParsed.health, "degraded");
     assert.equal(doubleParsed.text, "");
     assert.equal(doubleParsed.calls.length, 1);
     assert.deepEqual(JSON.parse(doubleParsed.calls[0].arguments), { pattern: "**/*.java" });
@@ -292,11 +351,40 @@ describe("tool-envelope protocol helper", () => {
       "<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ calls> <｜｜DSML｜｜ calls>\n\n最终结论如下。",
       ["read"],
     );
+    assert.equal(strayPlain.health, "degraded");
     assert.equal(strayPlain.calls.length, 0);
     assert.equal(strayPlain.text, "最终结论如下。");
 
     const proseMention = "原因是 `<｜｜DSML｜｜ calls>` 标签未剥离。\n```xml\n<｜｜DSML｜｜ calls>\n```";
     assert.equal(stripStrayDsmlWrappers(proseMention), proseMention);
+
+    // Fused consecutive DSML parameter tags (dropped `</...>\n<` or `>\n<` seen in real DeepSeek traces)
+    const fusedParams = [
+      "<｜｜DSML｜｜ calls>",
+      '<｜｜DSML｜｜ invoke name="read">',
+      '<｜｜DSML｜｜ parameter name="path" string="true">/src/FlowService.java｜｜DSML｜｜ parameter name="offset" string="false">100</｜｜DSML｜｜ parameter>',
+      '<｜｜DSML｜｜ parameter name="limit" string="false">80</｜｜DSML｜｜ parameter>',
+      "</｜｜DSML｜｜ invoke>",
+      '<｜｜DSML｜｜ invoke name="read">',
+      '<｜｜DSML｜｜ parameter name="path" string="true">/src/SubmitManager.java</｜｜DSML｜｜ parameter name="offset" string="false">130</｜｜DSML｜｜ parameter>',
+      '<｜｜DSML｜｜ parameter name="limit" string="false">70</｜｜DSML｜｜ parameter>',
+      "</｜｜DSML｜｜ invoke>",
+      "</｜｜DSML｜｜ calls>",
+    ].join("\n");
+    const fusedRes = parseToolEnvelopeResponse(fusedParams, ["read"]);
+    assert.equal(fusedRes.health, "degraded");
+    assert.equal(fusedRes.text, "");
+    assert.equal(fusedRes.calls.length, 2);
+    assert.deepEqual(JSON.parse(fusedRes.calls[0].arguments), {
+      path: "/src/FlowService.java",
+      offset: 100,
+      limit: 80,
+    });
+    assert.deepEqual(JSON.parse(fusedRes.calls[1].arguments), {
+      path: "/src/SubmitManager.java",
+      offset: 130,
+      limit: 70,
+    });
   });
 
   it("tolerates raw control characters inside JSON strings and streams <cortex_tool> cleanly", () => {

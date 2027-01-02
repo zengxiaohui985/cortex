@@ -5,16 +5,24 @@ const TOOL_CALL_BLOCK_RE =
 const CORTEX_TOOL_OPEN_NAME = "<cortex_tool";
 const CORTEX_TOOL_OPEN_TAG_RE = /^<cortex_tool(?:\s[^>\n]{0,256})?>/i;
 const MAX_STREAM_TAG_CHARS = 512_000;
-const TOOL_CALL_OPEN_RE = /<(?:cortex_tool|tool_call|minimax:tool_call)\b[^>]*>/gi;
-const TOOL_CALL_CLOSE_RE = /<\/(?:cortex_tool|tool_call|minimax:tool_call)>/gi;
+const TOOL_CALL_OPEN_RE =
+  /(?:<(?:cortex_tool|tool_call|minimax:tool_call)\b[^>]*>|<[|｜]+\s*DSML\s*[|｜]+\s*invoke\b[^>]*>)/gi;
+const TOOL_CALL_CLOSE_RE =
+  /(?:<\/(?:cortex_tool|tool_call|minimax:tool_call)>|<\/[|｜]+\s*DSML\s*[|｜]+\s*invoke\s*>)/gi;
+const WRAPPER_INVOCATION_NAMES = new Set(["cortex_tool", "tool_call", "minimax:tool_call"]);
 const XML_FUNCTION_RE =
   /<function(?:=|\s+name=["']?)([^"'>\s]+)["']?\s*>([\s\S]*?)(?=<function(?:=|\s+name=)|<\/function>|$)/gi;
 const XML_PARAMETER_RE =
   /<parameter(?:=|\s+name=["']?)([^"'>\s]+)["']?\s*>([\s\S]*?)(?=<parameter(?:=|\s+name=)|<\/parameter>|<\/function>|$)/gi;
-const INVOKE_BLOCK_RE = /<invoke\s+name=["']([^"']+)["']\s*>([\s\S]*?)<\/invoke>/gi;
-const INVOKE_PARAM_RE = /<parameter\s+name=["']([^"']+)["']\s*>([\s\S]*?)<\/parameter>/gi;
+const INVOKE_BLOCK_RE =
+  /<(invoke|[|｜]+\s*DSML\s*[|｜]+\s*invoke)\b([^>\n]{0,512})>([\s\S]*?)(?:<\/\1\s*>|<\/[|｜]+\s*DSML\s*[|｜]+\s*invoke\s*>|(?=<[|｜]+\s*DSML\s*[|｜]+\s*invoke\b|<\/[|｜]+\s*DSML\s*[|｜]+\s*(?:function_)?calls\b))/gi;
+const INVOKE_PARAM_RE =
+  /<(?:[|｜]+\s*DSML\s*[|｜]+\s*)?parameter\b([^>\n]{0,512})>([\s\S]*?)(?:<\/(?:[|｜]+\s*DSML\s*[|｜]+\s*)?parameter\s*>|(?=<(?:[|｜]+\s*DSML\s*[|｜]+\s*)?parameter\b)|$)/gi;
+const INVOKE_PARAM_OPEN_CHECK_RE = /<(?:[|｜]+\s*DSML\s*[|｜]+\s*)?parameter\b/i;
+const TRAILING_ORPHAN_PARAM_CLOSE_RE = /(?:\s*<\/(?:[|｜]+\s*DSML\s*[|｜]+\s*)?parameter\s*>)+\s*$/i;
 const EMPTY_CODE_FENCE_RE = /```(?:xml|json|text)?(?:[ \t]*\r?\n)+[ \t]*```/gi;
-const EMPTY_FUNCTION_CALLS_RE = /<function_calls>[ \t\r\n]*<\/function_calls>/gi;
+const EMPTY_FUNCTION_CALLS_RE =
+  /(?:<function_calls>[ \t\r\n]*<\/function_calls>|<[|｜]+\s*DSML\s*[|｜]+\s*(?:function_)?calls>[ \t\r\n]*<\/[|｜]+\s*DSML\s*[|｜]+\s*(?:function_)?calls>)/gi;
 const JSON_NUMBER_RE = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
 
 export function formatToolCallsAsEnvelope(calls: ToolCall[]): string {
@@ -58,7 +66,7 @@ export function buildToolEnvelopeSystemPrompt(
     "CRITICAL TOOL PROTOCOL: The host runtime has ZERO native tools registered. Attempting any native function/tool call will immediately fail with 'not available in given tool list'.",
     "All tools below are executed by the external client ONLY when you print literal plain text in your normal assistant response wrapped in <cortex_tool>...</cortex_tool> tags.",
     `Client tools: ${JSON.stringify(defs)}`,
-    `When you need a tool, DO NOT invoke any native function call or <tool_call>. Instead, end your turn with a plain-text reply containing: <cortex_tool>{"name":"${exampleTool}","arguments":{...}}</cortex_tool> (you may print multiple <cortex_tool> blocks in one reply).`,
+    `When you need a tool, DO NOT invoke any native function call or <tool_call> or DSML (<｜DSML｜...>, <invoke>) tags. Notice \`cortex_tool\` is ONLY a wrapper tag, NEVER a function name inside <invoke>. Instead, end your turn with a plain-text reply containing: <cortex_tool>{"name":"${exampleTool}","arguments":{...}}</cortex_tool> (you may print multiple <cortex_tool> blocks in one reply).`,
   ];
   if (forcedFnName) {
     lines.push(
@@ -77,7 +85,7 @@ export function buildToolEnvelopeSystemPrompt(
 }
 
 export function buildToolEnvelopeReminder(): string {
-  return '[Client tool protocol] Native function calling has 0 tools registered and will fail. Never invoke native tools — to run a client tool, finish your response by printing literal plain text: <cortex_tool>{"name":"tool_name","arguments":{...}}</cortex_tool>. If no tool is needed, reply in plain text.';
+  return '[Client tool protocol] Native function calling has 0 tools registered and will fail. Never emit native tool calls or DSML (<｜DSML｜...>/<invoke>) tags — finish your response by printing literal plain text: <cortex_tool>{"name":"tool_name","arguments":{...}}</cortex_tool>. If no tool is needed, reply in plain text.';
 }
 
 function isAllowedTool(name: string, declaredSet: Set<string>): boolean {
@@ -288,6 +296,20 @@ function normalizeParsedCalls(
   return { extraText, calls };
 }
 
+function parseInvokeParams(rawBody: string): Record<string, unknown> {
+  const args: Record<string, unknown> = {};
+  INVOKE_PARAM_RE.lastIndex = 0;
+  let pm: RegExpExecArray | null;
+  while ((pm = INVOKE_PARAM_RE.exec(rawBody)) !== null) {
+    const paramAttrs = pm[1];
+    const paramName = /\bname\s*=\s*["']([^"']+)["']/i.exec(paramAttrs)?.[1]?.trim() ?? "";
+    if (!paramName) continue;
+    const isExplicitString = /\bstring\s*=\s*["']?true["']?/i.test(paramAttrs);
+    args[paramName] = isExplicitString ? pm[2] : coerceParamValue(pm[2]);
+  }
+  return args;
+}
+
 function parseInvokeTags(
   input: string,
   declaredSet: Set<string>,
@@ -296,25 +318,79 @@ function parseInvokeTags(
   const calls: ToolCall[] = [];
   let extractedCount = 0;
   INVOKE_BLOCK_RE.lastIndex = 0;
-  const text = input.replace(INVOKE_BLOCK_RE, (fullMatch, rawName: string, body: string) => {
-    const name = String(rawName).trim();
-    if (!isAllowedTool(name, declaredSet)) return fullMatch;
-    const args: Record<string, unknown> = {};
-    INVOKE_PARAM_RE.lastIndex = 0;
-    let pm: RegExpExecArray | null;
-    while ((pm = INVOKE_PARAM_RE.exec(body)) !== null) {
-      const paramName = pm[1].trim();
-      if (!paramName) continue;
-      args[paramName] = coerceParamValue(pm[2]);
-    }
-    calls.push({
-      id: nextCallId(name),
-      name,
-      arguments: JSON.stringify(args),
-    });
-    extractedCount += 1;
-    return "";
-  });
+  const text = input.replace(
+    INVOKE_BLOCK_RE,
+    (fullMatch, _tagName: string, rawAttrs: string, rawBody: string) => {
+      const nameMatch = /\bname\s*=\s*["']([^"']+)["']/i.exec(rawAttrs);
+      const rawName = nameMatch?.[1]?.trim() ?? "";
+      if (!rawName) return fullMatch;
+
+      // Models like DeepSeek DSML sometimes wrap `<cortex_tool>` JSON payloads inside `<｜DSML｜invoke name="cortex_tool">...</｜DSML｜parameter></｜DSML｜invoke>`.
+      const isWrapperName =
+        WRAPPER_INVOCATION_NAMES.has(rawName.toLowerCase()) && !declaredSet.has(rawName);
+      if (isWrapperName) {
+        const unwrapped = INVOKE_PARAM_OPEN_CHECK_RE.test(rawBody)
+          ? normalizeParsedCalls(
+              parseInvokeParams(rawBody),
+              declaredSet,
+              startIndex + calls.length,
+            )
+          : parseToolCallInner(
+              rawBody.replace(TRAILING_ORPHAN_PARAM_CLOSE_RE, ""),
+              declaredSet,
+              startIndex + calls.length,
+            );
+        if (unwrapped.calls.length === 0) return fullMatch;
+        calls.push(...unwrapped.calls);
+        extractedCount += unwrapped.calls.length;
+        return unwrapped.extraText ? `${unwrapped.extraText}\n` : "";
+      }
+
+      if (!isAllowedTool(rawName, declaredSet)) return fullMatch;
+
+      if (INVOKE_PARAM_OPEN_CHECK_RE.test(rawBody)) {
+        const args = parseInvokeParams(rawBody);
+        calls.push({
+          id: nextCallId(rawName),
+          name: rawName,
+          arguments: JSON.stringify(args),
+        });
+        extractedCount += 1;
+        return "";
+      }
+
+      const cleanedJsonBody = stripOuterFence(rawBody.replace(TRAILING_ORPHAN_PARAM_CLOSE_RE, ""));
+      if (!cleanedJsonBody) {
+        calls.push({ id: nextCallId(rawName), name: rawName, arguments: "{}" });
+        extractedCount += 1;
+        return "";
+      }
+      if (cleanedJsonBody.startsWith("{")) {
+        try {
+          const parsed = tryParseToolJson(cleanedJsonBody) as Record<string, unknown> | null;
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            const argsStr =
+              typeof parsed.name === "string" &&
+              parsed.name.trim() === rawName &&
+              (parsed.arguments !== undefined || parsed.input !== undefined)
+                ? serializeToolArgs(parsed.arguments ?? parsed.input)
+                : JSON.stringify(parsed);
+            calls.push({
+              id: nextCallId(rawName),
+              name: rawName,
+              arguments: argsStr,
+            });
+            extractedCount += 1;
+            return "";
+          }
+        } catch {
+          // Invalid JSON inside invoke falls through as untouched text
+        }
+      }
+
+      return fullMatch;
+    },
+  );
   return { calls, text, extractedCount };
 }
 

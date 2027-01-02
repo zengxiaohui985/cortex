@@ -1,5 +1,14 @@
 # Changelog
 
+## 2027-01-02 — 兼容并纠偏 WorkBuddy/DeepSeek DSML 工具封装格式（`<｜DSML｜invoke name="cortex_tool">`）
+
+1. **工具协议防偏与 DSML 解析兼容**（`packages/protocol/src/tool-envelope.ts`）：
+   - 在 `buildToolEnvelopeSystemPrompt` 与 `buildToolEnvelopeReminder` 中明确禁止 `<｜DSML｜...>` / `<invoke>` 标签并澄清 `cortex_tool` 仅为文本包裹标签、绝非函数名。
+   - 增强 `parseInvokeTags` 与 `EMPTY_FUNCTION_CALLS_RE` / `detectDegenerateLoop`：完整支持 `<｜DSML｜calls>` / `<｜DSML｜function_calls>` / `<｜DSML｜invoke>`（含全角 `｜`/半角 `|`、多竖线与空格变体、`string="true"` 保留字符串类型），并自动解包误将 `cortex_tool` / `tool_call` 当成函数名的 JSON/参数封装（含尾部错配 `</｜DSML｜parameter>` 容错），继续严格按本轮声明的工具白名单过滤。
+2. **补充单元测试与 WorkBuddy CN 契约测试**（`tests/unit/tool-envelope.test.ts`、`tests/contract/workbuddy-cn-adapter.test.ts`）。
+
+---
+
 ## 2027-01-02 — 全链路安全加固、并发与生命周期修复、SQL 性能优化及属性/不变量测试体系
 
 1. **后端公共抽象去重与流式/进程生命周期加固**（`packages/backends/src/shared/async-utils.ts`、`packages/backends/src/shared/sse-chat.ts`、`packages/backends/src/families/{antigravity,codex,lobsterai,openai-http,phanthy,trae,workbuddy}/`、`packages/backends/src/index.ts`）：

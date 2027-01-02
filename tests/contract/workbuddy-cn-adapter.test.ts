@@ -1005,4 +1005,86 @@ describe("WorkBuddy CN cloud + standalone codebuddy CLI ACP adapter", () => {
       rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it("WorkBuddyBackend recovers DeepSeek DSML <｜｜DSML｜｜ invoke name=\"cortex_tool\"> tool calls cleanly", async () => {
+    const mockRuntime: CodeBuddyAcpLike = {
+      cwd: "/tmp",
+      version: "1.106.1",
+      cliAccountName: null,
+      isAlive: () => true,
+      async stop() {},
+      async request(method, _params, _signal, onUpdate) {
+        if (method === "session/new") {
+          return {
+            sessionId: "ses_dsml",
+            models: { availableModels: [{ modelId: "deepseek-v3.2" }] },
+          };
+        }
+        if (method === "session/set_config_option") {
+          return {
+            configOptions: [{ id: "model", currentValue: "deepseek-v3.2" }],
+          };
+        }
+        if (method === "session/prompt") {
+          onUpdate?.({
+            sessionUpdate: "agent_message_chunk",
+            content: {
+              type: "text",
+              text: [
+                "<｜｜DSML｜｜ calls>",
+                '<｜｜DSML｜｜ invoke name="cortex_tool">{"name":"read","arguments":{"path":"/tmp/SocialService.java","offset":389,"limit":240}}</｜｜DSML｜｜ parameter>',
+                "</｜｜DSML｜｜ invoke>",
+                "</｜｜DSML｜｜ calls>",
+              ].join("\n"),
+            },
+          });
+          return { stopReason: "end_turn" };
+        }
+        return {};
+      },
+    };
+    const backend = new WorkBuddyBackend({
+      region: "cn",
+      runtimeFactory: async () => mockRuntime,
+    });
+    try {
+      const evs = await collect(
+        backend.execute({
+          request: {
+            protocol: "openai_chat",
+            model: "deepseek-v3.2",
+            messages: [{ role: "user", content: "read SocialService.java" }],
+            tools: [
+              {
+                name: "read",
+                description: "Read file",
+                parameters: { type: "object", properties: { path: { type: "string" } } },
+              },
+            ],
+            stream: true,
+            thinkingDisabled: false,
+          },
+          actualModel: "deepseek-v3.2",
+          resolvedEffortWord: null,
+          preset: "enhanced",
+          signal: AbortSignal.timeout(5_000),
+        }),
+      );
+      const texts = evs.filter((e) => e.type === "text_delta").map((e) => e.text).join("");
+      const calls = evs.filter((e) => e.type === "tool_call").map((e) => e.call);
+      const done = evs.find((e) => e.type === "done");
+      assert.equal(texts, "");
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0].name, "read");
+      assert.deepEqual(JSON.parse(calls[0].arguments), {
+        path: "/tmp/SocialService.java",
+        offset: 389,
+        limit: 240,
+      });
+      assert.ok(done && done.type === "done");
+      assert.equal(done.finishReason, "tool_calls");
+    } finally {
+      await backend.close();
+    }
+  });
 });

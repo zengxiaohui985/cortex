@@ -122,6 +122,74 @@ describe("tool-envelope protocol helper", () => {
     const plain = parseToolEnvelopeResponse("你好世界，没有工具调用。", ["read_file"]);
     assert.equal(plain.text, "你好世界，没有工具调用。");
     assert.equal(plain.calls.length, 0);
+
+    // DeepSeek DSML variant wrapping <cortex_tool> JSON inside <｜｜DSML｜｜ invoke name="cortex_tool">...</｜｜DSML｜｜ parameter>
+    const dsmlWrapped = [
+      "<｜｜DSML｜｜ calls>",
+      '<｜｜DSML｜｜ invoke name="cortex_tool">{"name":"read","arguments":{"path":"/Users/zengxiaohui/tongban/project/project_back_sh_ybsl/src/main/java/com/tongtech/smzy/born/service/SocialService.java","offset":389,"limit":240}}</｜｜DSML｜｜ parameter>',
+      "</｜｜DSML｜｜ invoke>",
+      "</｜｜DSML｜｜ calls>",
+    ].join("\n");
+    const dsmlRes = parseToolEnvelopeResponse(dsmlWrapped, ["read"]);
+    assert.equal(dsmlRes.text, "");
+    assert.equal(dsmlRes.calls.length, 1);
+    assert.equal(dsmlRes.calls[0].name, "read");
+    assert.deepEqual(JSON.parse(dsmlRes.calls[0].arguments), {
+      path: "/Users/zengxiaohui/tongban/project/project_back_sh_ybsl/src/main/java/com/tongtech/smzy/born/service/SocialService.java",
+      offset: 389,
+      limit: 240,
+    });
+
+    // Standard DeepSeek DSML parameter form (preserving string="true" on numeric strings)
+    const dsmlParams = [
+      "准备检索代码。",
+      "<｜DSML｜function_calls>",
+      '<｜DSML｜invoke name="grep">',
+      '<｜DSML｜parameter name="pattern" string="true">00789</｜DSML｜parameter>',
+      '<｜DSML｜parameter name="limit" string="false">50</｜DSML｜parameter>',
+      "</｜DSML｜invoke>",
+      "<|DSML|invoke name=\"read\">",
+      "<|DSML|parameter name=\"path\" string=\"true\">src/main.java</|DSML|parameter>",
+      "</｜DSML｜function_calls>",
+    ].join("\n");
+    const dsmlParamRes = parseToolEnvelopeResponse(dsmlParams, ["grep", "read"]);
+    assert.equal(dsmlParamRes.text, "准备检索代码。");
+    assert.equal(dsmlParamRes.calls.length, 2);
+    assert.equal(dsmlParamRes.calls[0].name, "grep");
+    assert.deepEqual(JSON.parse(dsmlParamRes.calls[0].arguments), {
+      pattern: "00789",
+      limit: 50,
+    });
+    assert.equal(dsmlParamRes.calls[1].name, "read");
+    assert.deepEqual(JSON.parse(dsmlParamRes.calls[1].arguments), { path: "src/main.java" });
+
+    // Undeclared tool inside DSML wrapper must still be rejected
+    const dsmlBlocked = parseToolEnvelopeResponse(dsmlWrapped, ["write"]);
+    assert.equal(dsmlBlocked.calls.length, 0);
+    assert.equal(dsmlBlocked.text, dsmlWrapped);
+
+    // Even with empty declared list, wrapper name "cortex_tool" unwraps cleanly instead of emitting a fake tool named "cortex_tool"
+    const dsmlUnwrappedEmpty = parseToolEnvelopeResponse(dsmlWrapped, []);
+    assert.equal(dsmlUnwrappedEmpty.calls.length, 1);
+    assert.equal(dsmlUnwrappedEmpty.calls[0].name, "read");
+
+    // Parameterized DSML wrapper form (`name="cortex_tool"` + `<｜DSML｜parameter name="name">` + `arguments`)
+    const dsmlParamWrapped = [
+      "<｜DSML｜calls>",
+      '<｜DSML｜invoke name="cortex_tool">',
+      '<｜DSML｜parameter name="name" string="true">read</｜DSML｜parameter>',
+      '<｜DSML｜parameter name="arguments" string="false">{"path":"/a.java","offset":1}</｜DSML｜parameter>',
+      "</｜DSML｜invoke>",
+      "</｜DSML｜calls>",
+    ].join("\n");
+    const dsmlParamWrappedRes = parseToolEnvelopeResponse(dsmlParamWrapped, ["read"]);
+    assert.equal(dsmlParamWrappedRes.text, "");
+    assert.equal(dsmlParamWrappedRes.calls.length, 1);
+    assert.equal(dsmlParamWrappedRes.calls[0].name, "read");
+    assert.deepEqual(JSON.parse(dsmlParamWrappedRes.calls[0].arguments), {
+      path: "/a.java",
+      offset: 1,
+    });
   });
 
   it("allows 3 parallel calls and detects real degenerate loops for both tags", () => {

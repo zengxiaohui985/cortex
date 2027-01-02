@@ -104,13 +104,15 @@ export class ModelCatalogService implements ModelCatalogReader {
       };
     }
 
+    const contextTokens = override.contextTokens ?? cachedBase.context.contextTokens;
+    const maxOutputTokens = override.maxOutputTokens ?? cachedBase.context.maxOutputTokens;
     return {
       ...cachedBase,
       context: {
         ...cachedBase.context,
-        contextTokens: override.contextTokens,
-        maxOutputTokens: override.maxOutputTokens,
-        source: override.contextTokens != null ? "manual" : "unknown",
+        contextTokens,
+        maxOutputTokens,
+        source: override.contextTokens != null ? "manual" : cachedBase.context.source,
       },
       effort: override.effortMapping?.cells
         ? {
@@ -142,14 +144,14 @@ export class ModelCatalogService implements ModelCatalogReader {
 
   async getModel(backendId: string, modelId: string): Promise<ModelDescriptor | null> {
     const override = this.config.getModelOverride(backendId, modelId);
-    if (override?.effortMapping?.cells) {
-      const cachedBase =
-        this.cache.getStale(backendId)?.find((m) => m.id === modelId) ?? null;
+    const cachedBase =
+      this.cache.getStale(backendId)?.find((m) => m.id === modelId) ?? null;
+    if (override?.effortMapping?.cells && (override.contextTokens !== null || cachedBase !== null)) {
       return this.buildFromOverride(override, cachedBase);
     }
 
     const catalog = await this.listCatalogForChannel(backendId).catch(() => []);
-    const base = catalog.find((m) => m.id === modelId) ?? null;
+    const base = catalog.find((m) => m.id === modelId) ?? cachedBase;
 
     if (!base && !override) return null;
     if (base && !override) return base;

@@ -5,6 +5,7 @@ import {
   type RouteTarget,
   type SchedulingStrategy,
 } from "@cortex/contracts";
+import { syncConnectedCliClients } from "./clients.ts";
 import { readJsonBody, sendJson, type AdminRouteHandler } from "./context.ts";
 
 const VALID_STRATEGIES = new Set<string>(["smart", "order"]);
@@ -127,12 +128,14 @@ export const handleRouteAliasRoutes: AdminRouteHandler = async ({ req, res, deps
       enabled: body.enabled !== false,
     });
     const limits = deps.catalog.computeRouteAdvertisedLimits(saved);
+    const clientSync = await syncConnectedCliClients(deps);
     sendJson(res, 201, {
       ...saved,
       effectiveContext: limits.context_window ?? null,
       maxOutputTokens: limits.max_output_tokens ?? null,
       reasoning: limits.reasoning,
       reasoningEfforts: limits.reasoning_efforts,
+      clientSync,
     });
     return true;
   }
@@ -166,19 +169,26 @@ export const handleRouteAliasRoutes: AdminRouteHandler = async ({ req, res, deps
       enabled: typeof body.enabled === "boolean" ? body.enabled : existing.enabled,
     });
     const limits = deps.catalog.computeRouteAdvertisedLimits(saved);
+    const clientSync = await syncConnectedCliClients(
+      deps,
+      existing.name !== saved.name ? { renamedRoute: { from: existing.name, to: saved.name } } : undefined,
+    );
     sendJson(res, 200, {
       ...saved,
       effectiveContext: limits.context_window ?? null,
       maxOutputTokens: limits.max_output_tokens ?? null,
       reasoning: limits.reasoning,
       reasoningEfforts: limits.reasoning_efforts,
+      clientSync,
     });
     return true;
   }
 
   if (method === "DELETE" && routeMatch) {
-    deps.config.deleteRoute(decodeURIComponent(routeMatch[1]));
-    sendJson(res, 200, { ok: true });
+    const routeName = decodeURIComponent(routeMatch[1]);
+    deps.config.deleteRoute(routeName);
+    const clientSync = await syncConnectedCliClients(deps, { removedRoute: routeName });
+    sendJson(res, 200, { ok: true, clientSync });
     return true;
   }
 

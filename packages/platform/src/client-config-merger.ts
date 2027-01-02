@@ -22,6 +22,7 @@ export interface ClientRouteItem {
   contextWindow?: number;
   maxOutputTokens?: number;
   reasoning?: boolean;
+  reasoningEfforts?: string[];
 }
 
 export interface ClientMergeInput {
@@ -46,6 +47,7 @@ export interface ClientWritePreview {
   changedKeys: string[];
   preservedItems: string[];
   previewText: string;
+  warnings?: string[];
 }
 
 const MAX_BACKUPS = 5;
@@ -162,12 +164,89 @@ function formatTimestamp(now: Date = new Date()): string {
   return `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
 }
 
+function buildOpenCodeVariants(
+  route: ClientRouteItem,
+): Record<string, { reasoningEffort: string }> | undefined {
+  if (route.reasoning === false) return undefined;
+  if (route.reasoningEfforts === undefined) {
+    return {
+      low: { reasoningEffort: "low" },
+      medium: { reasoningEffort: "medium" },
+      high: { reasoningEffort: "high" },
+      xhigh: { reasoningEffort: "xhigh" },
+    };
+  }
+  const rawEfforts = route.reasoningEfforts.map((e) => e.trim().toLowerCase()).filter(Boolean);
+  if (rawEfforts.length === 0) return undefined;
+  const set = new Set(rawEfforts);
+  const variants: Record<string, { reasoningEffort: string }> = {};
+  if (set.has("none") || set.has("off")) {
+    variants.none = { reasoningEffort: "none" };
+  }
+  if (set.has("low")) variants.low = { reasoningEffort: "low" };
+  if (set.has("medium")) variants.medium = { reasoningEffort: "medium" };
+  if (set.has("high")) variants.high = { reasoningEffort: "high" };
+  if (set.has("xhigh") || set.has("max")) {
+    variants.xhigh = { reasoningEffort: "xhigh" };
+    variants.max = { reasoningEffort: "max" };
+  }
+  return Object.keys(variants).length > 0 ? variants : undefined;
+}
+
+function collectOpenCodeWarnings(
+  root: Record<string, unknown>,
+  prevProviders: Record<string, unknown>,
+  providerKey: string,
+  targetBaseUrl: string,
+  routes: ClientRouteItem[],
+): string[] {
+  const warnings: string[] = [];
+  if (root.compaction && typeof root.compaction === "object" && !Array.isArray(root.compaction)) {
+    const compaction = root.compaction as Record<string, unknown>;
+    for (const key of ["buffer", "reserved"] as const) {
+      const val = compaction[key];
+      if (typeof val !== "string") continue;
+      const m = /^\s*(\d+(?:\.\d+)?)\s*%\s*$/.exec(val);
+      if (!m) continue;
+      const pct = Number(m[1]);
+      if (Number.isFinite(pct) && pct >= 50) {
+        const triggerPct = Math.max(0, Math.round((100 - pct) * 10) / 10);
+        warnings.push(
+          `检测到 OpenCode 的 compaction.${key} 为 "${val}"：OpenCode 将其视为保留空闲余量，达到约 ${triggerPct}% 上下文就会触发自动压缩；如需减少频繁压缩，可将其调整为 "15%"~"25%" 或移除该项`,
+        );
+      }
+    }
+  }
+
+  const missingCtxRoutes = routes
+    .filter((r) => !(typeof r.contextWindow === "number" && r.contextWindow > 0))
+    .map((r) => r.name);
+  if (missingCtxRoutes.length > 0) {
+    warnings.push(
+      `路由 ${missingCtxRoutes.join("、")} 尚未确认上下文窗口大小，暂未写入 limit.context（OpenCode 将按默认 200K 上下文计算）；可在「模型」页补充`,
+    );
+  }
+
+  for (const [key, rawCfg] of Object.entries(prevProviders)) {
+    if (key === providerKey || !rawCfg || typeof rawCfg !== "object" || Array.isArray(rawCfg)) continue;
+    const opts = (rawCfg as Record<string, unknown>).options;
+    if (!opts || typeof opts !== "object" || Array.isArray(opts)) continue;
+    const rawBase = (opts as Record<string, unknown>).baseURL;
+    if (typeof rawBase === "string" && rawBase.replace(/\/+$/, "") === targetBaseUrl) {
+      warnings.push(
+        `检测到配置中另有历史 provider.${key} 也指向当前网关 (${rawBase})，本次仅更新 provider.${providerKey}；若仍在使用旧模型前缀 ${key}/...，建议切换为 ${providerKey}/...`,
+      );
+    }
+  }
+  return warnings;
+}
+
 function mergeJsonClient(
   existingRaw: string | null,
   input: ClientMergeInput,
   targetPath: string,
   maskKey: boolean,
-): { mergedText: string; changedKeys: string[]; preservedItems: string[] } {
+): { mergedText: string; changedKeys: string[]; preservedItems: string[]; warnings?: string[] } {
   const root = existingRaw !== null ? parseJsonObjectStrict(existingRaw, targetPath) : {};
   const keyVal = maskKey ? "••••••••" : input.apiKey;
 
@@ -247,6 +326,8 @@ function mergeJsonClient(
       const limit: Record<string, number> = {};
       if (r.contextWindow) limit.context = r.contextWindow;
       if (r.maxOutputTokens) limit.output = r.maxOutputTokens;
+      const isReasoning = r.reasoning !== false;
+      const variants = buildOpenCodeVariants(r);
       modelsMap[r.name] = {
         name: r.label,
         attachment: true,
@@ -255,15 +336,10 @@ function mergeJsonClient(
           input: ["text", "image"],
           output: ["text"],
         },
-        reasoning: r.reasoning !== false,
-        interleaved: { field: "reasoning_content" },
+        reasoning: isReasoning,
+        ...(isReasoning ? { interleaved: { field: "reasoning_content" } } : {}),
         ...(Object.keys(limit).length > 0 ? { limit } : {}),
-        variants: {
-          low: { reasoningEffort: "low" },
-          medium: { reasoningEffort: "medium" },
-          high: { reasoningEffort: "high" },
-          xhigh: { reasoningEffort: "xhigh" },
-        },
+        ...(variants ? { variants } : {}),
       };
     } else {
       modelsMap[r.name] = {
@@ -272,12 +348,17 @@ function mergeJsonClient(
       };
     }
   }
+  const normalizedBaseUrl = input.baseUrl.replace(/\/+$/, "");
+  const warnings =
+    input.clientId === "opencode"
+      ? collectOpenCodeWarnings(root, prevProviders, providerKey, normalizedBaseUrl, input.routes)
+      : [];
   if (input.clientId === "opencode") {
     prevProviders[providerKey] = {
       npm: "@ai-sdk/openai-compatible",
       name: providerName,
       options: {
-        baseURL: input.baseUrl.replace(/\/+$/, ""),
+        baseURL: normalizedBaseUrl,
         apiKey: keyVal,
         includeUsage: true,
       },
@@ -286,7 +367,7 @@ function mergeJsonClient(
   } else {
     prevProviders[providerKey] = {
       options: {
-        baseURL: input.baseUrl.replace(/\/+$/, ""),
+        baseURL: normalizedBaseUrl,
         apiKey: keyVal,
       },
       models: modelsMap,
@@ -305,6 +386,7 @@ function mergeJsonClient(
       input.clientId === "opencode"
         ? ["其他 provider.* 节点", "mcp 服务配置", "agent / 自定义角色", "plugin 与 permission", "instructions 规则"]
         : ["已有其他 provider 配置", "快捷键与插件选项"],
+    ...(warnings.length > 0 ? { warnings } : {}),
   };
 }
 
@@ -536,7 +618,7 @@ function mergeCodexToml(
   input: ClientMergeInput,
   targetPath: string,
   maskKey: boolean,
-): { mergedText: string; changedKeys: string[]; preservedItems: string[] } {
+): { mergedText: string; changedKeys: string[]; preservedItems: string[]; warnings?: string[] } {
   const raw = existingRaw ?? "";
   const lines = validateTomlSyntax(raw, targetPath);
 
@@ -713,6 +795,7 @@ export async function previewClientWrite(input: ClientMergeInput): Promise<Clien
     changedKeys: merged.changedKeys,
     preservedItems: merged.preservedItems,
     previewText: merged.mergedText,
+    ...(merged.warnings?.length ? { warnings: merged.warnings } : {}),
   };
 }
 
@@ -738,6 +821,7 @@ export async function writeClientConfig(input: ClientMergeInput): Promise<{
   targetPath: string;
   backupPath: string | null;
   changedKeys: string[];
+  warnings?: string[];
 }> {
   const targetPath = input.configPathOverride || defaultClientConfigPath(input.clientId);
   const existingRaw = await readExistingOrNull(targetPath);
@@ -769,6 +853,7 @@ export async function writeClientConfig(input: ClientMergeInput): Promise<{
     targetPath,
     backupPath,
     changedKeys: merged.changedKeys,
+    ...(merged.warnings?.length ? { warnings: merged.warnings } : {}),
   };
 }
 

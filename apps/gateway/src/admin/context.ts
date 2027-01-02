@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
+import type { CliClientId } from "@cortex/platform";
 import {
   CortexError,
   type ChannelRegistryReader,
@@ -46,6 +47,7 @@ export interface AdminApiDeps {
   pipeline: RoutingPipeline;
   secrets: SecretStore;
   probeCache: Map<string, { ok: boolean; latencyMs: number; checkedAt: number }>;
+  clientConfigPaths?: Partial<Record<CliClientId, string>>;
   adminRootAbs?: string;
 }
 

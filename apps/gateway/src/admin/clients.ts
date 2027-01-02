@@ -1,4 +1,6 @@
-import { CortexError } from "@cortex/contracts";
+import { existsSync } from "node:fs";
+import { CortexError, type ModelDescriptor, type RouteAlias } from "@cortex/contracts";
+import { computeAdvertisedLimits } from "@cortex/control-plane";
 import {
   defaultClientConfigPath,
   listClientBackups,
@@ -6,8 +8,11 @@ import {
   restoreClientBackup,
   writeClientConfig,
   type CliClientId,
+  type ClientMergeInput,
+  type ClientRouteItem,
 } from "@cortex/platform";
-import { readJsonBody, sendJson, type AdminRouteHandler } from "./context.ts";
+import type { ClientSyncPref } from "@cortex/storage";
+import { readJsonBody, sendJson, type AdminApiDeps, type AdminRouteHandler } from "./context.ts";
 
 export const RESERVED_CLIENT_KEY_NAMES = new Set<string>([
   "OpenCode",
@@ -59,13 +64,238 @@ const GUI_CLIENT_DEFS = [
   },
 ] as const;
 
-export const handleClientRoutes: AdminRouteHandler = async ({ req, res, deps, method, sub }) => {
-  const ensureClientKey = async (keyName: string, clientId: string) => {
-    const existing = deps.keys.getKeyByName(keyName);
-    if (existing) return existing;
-    const created = await deps.keys.createKey(keyName, clientId);
-    return created.summary;
+function resolveClientConfigPath(deps: AdminApiDeps, clientId: CliClientId): string {
+  return deps.clientConfigPaths?.[clientId] ?? defaultClientConfigPath(clientId);
+}
+
+async function ensureClientKey(deps: AdminApiDeps, keyName: string, clientId: string) {
+  const existing = deps.keys.getKeyByName(keyName);
+  if (existing) return existing;
+  const created = await deps.keys.createKey(keyName, clientId);
+  return created.summary;
+}
+
+async function resolveRouteTargetModels(
+  deps: AdminApiDeps,
+  targets: RouteAlias["targets"],
+  cache: Map<string, ModelDescriptor | null>,
+): Promise<ModelDescriptor[]> {
+  const models: ModelDescriptor[] = [];
+  for (const t of targets) {
+    const cacheKey = `${t.channelId}\u0000${t.model}`;
+    let m = cache.get(cacheKey);
+    if (m === undefined) {
+      m = deps.catalog.getModelLocal(t.channelId, t.model);
+      if (!m || m.context.contextTokens === null) {
+        try {
+          const fetched = await Promise.race([
+            deps.catalog.getModel(t.channelId, t.model),
+            new Promise<null>((resolve) => setTimeout(() => resolve(null), 1500)),
+          ]);
+          if (fetched) m = fetched;
+        } catch {
+          // Offline/unauthenticated channel during config sync; keep local fallback
+        }
+      }
+      cache.set(cacheKey, m);
+    }
+    if (m) models.push(m);
+  }
+  return models;
+}
+
+async function buildSelectedClientRoutes(
+  deps: AdminApiDeps,
+  allRoutes: RouteAlias[],
+  mode: "multi" | "dual" | "single",
+  syncedNames: string[],
+  modelCache: Map<string, ModelDescriptor | null>,
+): Promise<ClientRouteItem[]> {
+  const selectedRoutes: ClientRouteItem[] = [];
+  for (const r of allRoutes) {
+    if (mode === "multi" && !syncedNames.includes(r.name)) continue;
+    const targetModels = await resolveRouteTargetModels(deps, r.targets, modelCache);
+    const limits = computeAdvertisedLimits(targetModels);
+    const reasoning = targetModels.length > 0 ? limits.reasoning : true;
+    const reasoningEfforts =
+      targetModels.length > 0 && reasoning
+        ? [
+            ...(targetModels.some(
+              (m) =>
+                m.effort.mode === "mapped" && m.effort.cells.off?.exact && m.effort.cells.off.value !== null,
+            )
+              ? ["none"]
+              : []),
+            ...limits.reasoning_efforts,
+          ]
+        : undefined;
+    selectedRoutes.push({
+      name: r.name,
+      label: r.name,
+      contextWindow: limits.context_window,
+      maxOutputTokens: limits.max_output_tokens,
+      reasoning,
+      ...(reasoningEfforts ? { reasoningEfforts } : {}),
+    });
+  }
+  return selectedRoutes;
+}
+
+function buildMergeInput(
+  deps: AdminApiDeps,
+  clientId: CliClientId,
+  apiKey: string,
+  selectedRoutes: ClientRouteItem[],
+  previousSyncedRoutes: string[] | undefined,
+  primaryRoute: string,
+  fastRoute: string | undefined,
+  setAsDefault: boolean,
+): ClientMergeInput {
+  const configPathOverride = deps.clientConfigPaths?.[clientId];
+  return {
+    clientId,
+    ...(configPathOverride ? { configPathOverride } : {}),
+    providerKey: "cortex",
+    providerName: "Cortex",
+    baseUrl:
+      clientId === "claude-code"
+        ? `http://127.0.0.1:${deps.listenPort}`
+        : `http://127.0.0.1:${deps.listenPort}/v1`,
+    apiKey,
+    routes: selectedRoutes,
+    previousSyncedRoutes,
+    primaryRoute,
+    fastRoute,
+    setAsDefault: Boolean(setAsDefault && primaryRoute),
   };
+}
+
+export interface ClientSyncOutcome {
+  syncedClients: CliClientId[];
+  warnings: string[];
+  errors: string[];
+}
+
+export async function syncConnectedCliClients(
+  deps: AdminApiDeps,
+  opts?: { renamedRoute?: { from: string; to: string }; removedRoute?: string },
+): Promise<ClientSyncOutcome> {
+  const prefs = deps.config.getClientPrefs();
+  const allRoutes = deps.config.listRoutes();
+  const validRouteSet = new Set(allRoutes.map((r) => r.name));
+  const modelCache = new Map<string, ModelDescriptor | null>();
+  const syncedClients: CliClientId[] = [];
+  const warnings: string[] = [];
+  const errors: string[] = [];
+
+  for (const def of CLI_CLIENT_DEFS) {
+    const prevPref = prefs[def.id];
+    if (!prevPref) continue;
+
+    const prevSyncedRaw = prevPref.syncedRoutes ?? [];
+    let nextSynced = [...prevSyncedRaw];
+    let nextPrimary = prevPref.primaryRoute ?? "";
+    let nextFast = prevPref.fastRoute;
+    let prefChanged = false;
+
+    if (opts?.renamedRoute && opts.renamedRoute.from !== opts.renamedRoute.to) {
+      const { from, to } = opts.renamedRoute;
+      if (nextSynced.includes(from)) {
+        nextSynced = [...new Set(nextSynced.map((n) => (n === from ? to : n)))];
+        prefChanged = true;
+      }
+      if (nextPrimary === from) {
+        nextPrimary = to;
+        prefChanged = true;
+      }
+      if (nextFast === from) {
+        nextFast = to;
+        prefChanged = true;
+      }
+    }
+    if (opts?.removedRoute) {
+      const removed = opts.removedRoute;
+      if (nextSynced.includes(removed)) {
+        nextSynced = nextSynced.filter((n) => n !== removed);
+        prefChanged = true;
+      }
+      if (nextPrimary === removed) {
+        nextPrimary = "";
+        prefChanged = true;
+      }
+      if (nextFast === removed) {
+        nextFast = undefined;
+        prefChanged = true;
+      }
+    }
+
+    nextSynced = nextSynced.filter((name) => validRouteSet.has(name));
+    if (nextPrimary && !validRouteSet.has(nextPrimary)) {
+      nextPrimary = "";
+      prefChanged = true;
+    }
+    if (nextFast && !validRouteSet.has(nextFast)) {
+      nextFast = undefined;
+      prefChanged = true;
+    }
+
+    const updatedPref: ClientSyncPref = {
+      syncedRoutes: nextSynced,
+      primaryRoute: nextPrimary || nextSynced[0] || allRoutes[0]?.name || "",
+      fastRoute: nextFast,
+      setAsDefault: Boolean(prevPref.setAsDefault),
+      keyId: prevPref.keyId,
+    };
+    if (prefChanged) {
+      deps.config.setClientPref(def.id, updatedPref);
+    }
+
+    const cfgPath = resolveClientConfigPath(deps, def.id);
+    if (!existsSync(cfgPath)) continue;
+    const backups = await listClientBackups(cfgPath);
+    if (backups.length === 0) continue;
+
+    try {
+      const keySummary = await ensureClientKey(deps, def.keyName, def.id);
+      const realKey = (await deps.keys.revealKey(keySummary.id)) ?? "";
+      const selectedRoutes = await buildSelectedClientRoutes(
+        deps,
+        allRoutes,
+        def.mode,
+        nextSynced,
+        modelCache,
+      );
+      const resolvedPrimary = updatedPref.primaryRoute || selectedRoutes[0]?.name || "";
+      const mergeInput = buildMergeInput(
+        deps,
+        def.id,
+        realKey,
+        selectedRoutes,
+        prevSyncedRaw,
+        resolvedPrimary,
+        updatedPref.fastRoute,
+        Boolean(updatedPref.setAsDefault && resolvedPrimary),
+      );
+      const written = await writeClientConfig(mergeInput);
+      deps.config.setClientPref(def.id, {
+        ...updatedPref,
+        primaryRoute: mergeInput.primaryRoute,
+        keyId: keySummary.id,
+      });
+      syncedClients.push(def.id);
+      if (written.warnings?.length) {
+        for (const w of written.warnings) warnings.push(`[${def.name}] ${w}`);
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      errors.push(`${def.name}: ${msg}`);
+    }
+  }
+
+  return { syncedClients, warnings, errors };
+}
+
+export const handleClientRoutes: AdminRouteHandler = async ({ req, res, deps, method, sub }) => {
 
   if (method === "GET" && sub === "/clients") {
     const prefs = deps.config.getClientPrefs();
@@ -75,7 +305,7 @@ export const handleClientRoutes: AdminRouteHandler = async ({ req, res, deps, me
 
     for (const c of CLI_CLIENT_DEFS) {
       const key = deps.keys.getKeyByName(c.keyName);
-      const cfgPath = defaultClientConfigPath(c.id);
+      const cfgPath = resolveClientConfigPath(deps, c.id);
       const backups = await listClientBackups(cfgPath);
       const pref = prefs[c.id] ?? {};
       items.push({
@@ -117,7 +347,7 @@ export const handleClientRoutes: AdminRouteHandler = async ({ req, res, deps, me
     const def =
       CLI_CLIENT_DEFS.find((c) => c.id === cid) ?? GUI_CLIENT_DEFS.find((c) => c.id === cid);
     if (!def) throw new CortexError("not_found", `未知客户端: ${cid}`);
-    const summary = await ensureClientKey(def.keyName, def.id);
+    const summary = await ensureClientKey(deps, def.keyName, def.id);
     const key = await deps.keys.revealKey(summary.id);
     if (!key) throw new CortexError("not_found", "未找到密钥明文");
     sendJson(res, 200, { keyId: summary.id, keyPrefix: summary.prefix, key });
@@ -131,7 +361,7 @@ export const handleClientRoutes: AdminRouteHandler = async ({ req, res, deps, me
     const def = CLI_CLIENT_DEFS.find((c) => c.id === clientId);
     if (!def) throw new CortexError("invalid_request", `客户端不支持写入本机配置: ${clientId}`);
     const body = await readJsonBody(req);
-    const keySummary = await ensureClientKey(def.keyName, def.id);
+    const keySummary = await ensureClientKey(deps, def.keyName, def.id);
     const realKey = (await deps.keys.revealKey(keySummary.id)) ?? "";
 
     const allRoutes = deps.config.listRoutes();
@@ -151,46 +381,26 @@ export const handleClientRoutes: AdminRouteHandler = async ({ req, res, deps, me
         details: { param: "fastRoute" },
       });
     }
-    const selectedRoutes = [];
-    for (const r of allRoutes) {
-      if (def.mode === "multi" && !syncedNames.includes(r.name)) continue;
-      const targetModels = r.targets
-        .map((t) =>
-          deps.catalog.peekModel
-            ? deps.catalog.peekModel(t.channelId, t.model)
-            : deps.catalog.getModelLocal(t.channelId, t.model),
-        )
-        .filter((m): m is NonNullable<typeof m> => m !== null);
-      const outWins = targetModels
-        .map((m) => m.context.maxOutputTokens)
-        .filter((n): n is number => typeof n === "number" && n > 0);
-      const reasoning =
-        targetModels.length > 0 ? targetModels.some((m) => m.effort.mode !== "none") : true;
-      selectedRoutes.push({
-        name: r.name,
-        label: r.name,
-        contextWindow: (await deps.catalog.computeRouteEffectiveContext(r)) ?? undefined,
-        maxOutputTokens: outWins.length ? Math.min(...outWins) : undefined,
-        reasoning,
-      });
-    }
+    const modelCache = new Map<string, ModelDescriptor | null>();
+    const selectedRoutes = await buildSelectedClientRoutes(
+      deps,
+      allRoutes,
+      def.mode,
+      syncedNames,
+      modelCache,
+    );
 
     const prevPref = deps.config.getClientPrefs()[clientId];
-    const mergeInput = {
+    const mergeInput = buildMergeInput(
+      deps,
       clientId,
-      providerKey: "cortex",
-      providerName: "Cortex",
-      baseUrl:
-        clientId === "claude-code"
-          ? `http://127.0.0.1:${deps.listenPort}`
-          : `http://127.0.0.1:${deps.listenPort}/v1`,
-      apiKey: realKey,
-      routes: selectedRoutes,
-      previousSyncedRoutes: prevPref?.syncedRoutes,
-      primaryRoute: rawPrimary || selectedRoutes[0]?.name || "",
-      fastRoute: rawFast || undefined,
-      setAsDefault: body.setAsDefault === true,
-    };
+      realKey,
+      selectedRoutes,
+      prevPref?.syncedRoutes,
+      rawPrimary || selectedRoutes[0]?.name || "",
+      rawFast || undefined,
+      body.setAsDefault === true,
+    );
 
     if (action === "preview-write") {
       const preview = await previewClientWrite(mergeInput);
@@ -216,7 +426,7 @@ export const handleClientRoutes: AdminRouteHandler = async ({ req, res, deps, me
     if (!def) {
       throw new CortexError("not_found", `未知或不支持配置恢复的客户端: ${clientId}`);
     }
-    const result = await restoreClientBackup(def.id);
+    const result = await restoreClientBackup(def.id, deps.clientConfigPaths?.[def.id]);
     sendJson(res, 200, result);
     return true;
   }

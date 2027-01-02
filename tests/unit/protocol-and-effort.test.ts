@@ -10,9 +10,10 @@ import {
   normalizeEffortInput,
   setBySafePath,
 } from "@cortex/protocol";
-import { computeAdvertisedLimits } from "@cortex/control-plane";
+import { computeAdvertisedLimits, ModelCatalogService } from "@cortex/control-plane";
 import { negotiateCandidate, updateEmaCalibration } from "@cortex/orchestrator";
-import type { ChannelDescriptor, ModelDescriptor } from "@cortex/contracts";
+import type { BackendAdmin, ChannelDescriptor, ChannelRegistryReader, ModelDescriptor } from "@cortex/contracts";
+import { ConfigStore, openCortexDatabase } from "@cortex/storage";
 
 describe("protocol effort & negotiation", () => {
   it("normalizes external effort words and budget_tokens to 4 gears + off", () => {
@@ -174,5 +175,67 @@ describe("protocol effort & negotiation", () => {
 
     const chunk = encodeOpenAIChatSseChunk("id1", "m1", ev, 0);
     assert.ok(chunk && chunk.includes('"prompt_tokens_details":{"cached_tokens":900}'));
+  });
+
+  it("ModelCatalogService preserves catalog context/output limits when DB override leaves them null", async () => {
+    const db = openCortexDatabase(":memory:");
+    try {
+      const config = new ConfigStore(db);
+      config.upsertChannelSetting("phanthy", { enabled: true });
+      const baseModel: ModelDescriptor = {
+        id: "deepseek-v4.1-flash-1214",
+        backendId: "phanthy",
+        context: { contextTokens: 1048576, maxOutputTokens: 16384, source: "catalog" },
+        toolsHttp: false,
+        effort: {
+          mode: "mapped",
+          nativeWords: ["low", "high", "max"],
+          cells: autoMapCellsFromWords(["low", "high", "max"], "mapped"),
+        },
+        source: "catalog",
+      };
+      const admin: BackendAdmin = {
+        probe: async () => ({ ok: true, latencyMs: 1 }),
+        getAuthStatus: async () => ({ authenticated: true, accountLabel: "test" }),
+        getQuota: async () => ({ type: "cycle", windows: [] }),
+        listCatalogModels: async () => [baseModel],
+      };
+      const registry: ChannelRegistryReader = {
+        list: () => [],
+        get: () => undefined,
+        getAdmin: (id) => (id === "phanthy" ? admin : undefined),
+      };
+
+      const catalog = new ModelCatalogService(registry, config);
+      // Save effort-only override with null contextTokens & maxOutputTokens
+      config.upsertModelOverride({
+        backendId: "phanthy",
+        modelId: "deepseek-v4.1-flash-1214",
+        contextTokens: null,
+        maxOutputTokens: null,
+        effortMapping: {
+          mode: "mapped",
+          nativeWords: ["none", "low", "high", "max"],
+          cells: {
+            ...autoMapCellsFromWords(["none", "low", "high", "max"], "mapped"),
+            off: { value: "none", exact: true },
+          },
+        },
+      });
+
+      const resolved = await catalog.getModel("phanthy", "deepseek-v4.1-flash-1214");
+      assert.ok(resolved);
+      assert.equal(resolved.context.contextTokens, 1048576);
+      assert.equal(resolved.context.maxOutputTokens, 16384);
+      assert.equal(resolved.context.source, "catalog");
+      assert.equal(resolved.effort.cells.off.value, "none");
+
+      const local = catalog.getModelLocal("phanthy", "deepseek-v4.1-flash-1214");
+      assert.ok(local);
+      assert.equal(local.context.contextTokens, 1048576);
+      assert.equal(local.context.maxOutputTokens, 16384);
+    } finally {
+      db.close();
+    }
   });
 });

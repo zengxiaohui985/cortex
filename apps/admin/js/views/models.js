@@ -182,13 +182,14 @@ export async function mount(root, ctx) {
         cells[k] = { value: v, exact: Boolean(v && ex) };
       });
       try {
-        await apiPost("/models", {
+        const r = await apiPost("/models", {
           channelId: selCh, id: spec.id,
           contextTokens: draftCtx ? Number(draftCtx) : null,
           maxOutputTokens: draftOut ? Number(draftOut) : null,
           effortMode: spec.effortMode, nativeWords: spec.nativeWords || [], cells,
         });
-        ctx.closeModal(); ctx.toast(`已添加模型 ${spec.id}`); mount(root, ctx);
+        const notes = r?.clientSync?.syncedClients?.length ? `（已同步 ${r.clientSync.syncedClients.join(", ")}）` : "";
+        ctx.closeModal(); ctx.toast(`已添加模型 ${spec.id}${notes}`); mount(root, ctx);
       } catch (err) { ctx.toast(err.message); }
     };
     await loadCat(selCh);
@@ -209,16 +210,17 @@ export async function mount(root, ctx) {
         ${renderEffortRows("me", m.cells, words, ro)}
       </div>
     `, '<button class="btn btn-danger" id="me-del" style="margin-right:auto;">删除</button><button class="btn" id="me-reset">恢复自动映射</button><button class="btn btn-primary" id="me-save">保存</button>');
+    const syncSuffix = (r) => r?.clientSync?.syncedClients?.length ? `（已同步 ${r.clientSync.syncedClients.join(", ")}）` : "";
     document.getElementById("me-del").onclick = async () => {
       try {
-        await apiDelete(`/models/${encodeURIComponent(m.channelId)}/${encodeURIComponent(m.id)}`);
-        ctx.closeDrawer(); ctx.toast("已删除模型"); mount(root, ctx);
+        const r = await apiDelete(`/models/${encodeURIComponent(m.channelId)}/${encodeURIComponent(m.id)}`);
+        ctx.closeDrawer(); ctx.toast(`已删除模型${syncSuffix(r)}`); mount(root, ctx);
       } catch (err) { ctx.toast(err.message); }
     };
     document.getElementById("me-reset").onclick = async () => {
       try {
-        await apiPost(`/models/${encodeURIComponent(m.channelId)}/${encodeURIComponent(m.id)}/autofill`);
-        ctx.closeDrawer(); ctx.toast("已恢复自动映射"); mount(root, ctx);
+        const r = await apiPost(`/models/${encodeURIComponent(m.channelId)}/${encodeURIComponent(m.id)}/autofill`);
+        ctx.closeDrawer(); ctx.toast(`已恢复自动映射${syncSuffix(r)}`); mount(root, ctx);
       } catch (err) { ctx.toast(err.message); }
     };
     document.getElementById("me-save").onclick = async () => {
@@ -231,10 +233,10 @@ export async function mount(root, ctx) {
       const cv = document.getElementById("me-ctx").value.trim();
       const ov = document.getElementById("me-out").value.trim();
       try {
-        await apiPut(`/models/${encodeURIComponent(m.channelId)}/${encodeURIComponent(m.id)}`, {
+        const r = await apiPut(`/models/${encodeURIComponent(m.channelId)}/${encodeURIComponent(m.id)}`, {
           contextTokens: cv ? Number(cv) : null, maxOutputTokens: ov ? Number(ov) : null, ...(ro ? {} : { cells }),
         });
-        ctx.closeDrawer(); ctx.toast("已保存模型映射"); mount(root, ctx);
+        ctx.closeDrawer(); ctx.toast(`已保存模型映射${syncSuffix(r)}`); mount(root, ctx);
       } catch (err) { ctx.toast(err.message); }
     };
   };

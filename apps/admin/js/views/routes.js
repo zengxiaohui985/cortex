@@ -102,10 +102,18 @@ export async function mount(root, ctx) {
     document.getElementById("dr-mode")?.addEventListener("change", renderTargets);
     document.getElementById("dr-add").onclick = () => { const c = channels[draft.targets.length % channels.length]; draft.targets.push({ channelId: c.id, model: modelsFor(c.id)[0]?.id || "", effort: "high" }); renderTargets(); };
     document.getElementById("dr-no").onclick = closeSurface;
+    const formatSyncToast = (base, sync) => {
+      if (!sync) return base;
+      const notes = [];
+      if (sync.syncedClients?.length) notes.push(`已同步 ${sync.syncedClients.join(", ")}`);
+      if (sync.warnings?.length) notes.push(sync.warnings[0]);
+      if (sync.errors?.length) notes.push(`同步失败: ${sync.errors[0]}`);
+      return notes.length ? `${base}（${notes.join("；")}）` : base;
+    };
     document.getElementById("dr-del")?.addEventListener("click", async () => {
       try {
-        await apiDelete(`/routes/${encodeURIComponent(existing.name)}`);
-        closeSurface(); ctx.toast("已删除路由"); mount(root, ctx);
+        const r = await apiDelete(`/routes/${encodeURIComponent(existing.name)}`);
+        closeSurface(); ctx.toast(formatSyncToast("已删除路由", r?.clientSync)); mount(root, ctx);
       } catch (err) { ctx.toast(err.message); }
     });
     document.getElementById("dr-save").onclick = async () => {
@@ -113,9 +121,8 @@ export async function mount(root, ctx) {
       if (!name) { ctx.toast("请输入路由名称"); return; }
       const body = { name, strategy: document.getElementById("dr-strat").value, toolPolicy: document.getElementById("dr-mode").value, targets: draft.targets, enabled: isEdit ? Boolean(existing.enabled) : true };
       try {
-        if (isEdit) await apiPut(`/routes/${encodeURIComponent(existing.name)}`, body);
-        else await apiPost("/routes", body);
-        closeSurface(); ctx.toast("已保存路由"); mount(root, ctx);
+        const r = isEdit ? await apiPut(`/routes/${encodeURIComponent(existing.name)}`, body) : await apiPost("/routes", body);
+        closeSurface(); ctx.toast(formatSyncToast("已保存路由", r?.clientSync)); mount(root, ctx);
       } catch (err) { ctx.toast(err.message); }
     };
   };

@@ -5,6 +5,7 @@ import {
   type EffortMode,
 } from "@cortex/contracts";
 import { autoMapCellsFromWords } from "@cortex/protocol";
+import { syncConnectedCliClients } from "./clients.ts";
 import { readJsonBody, sendJson, type AdminRouteHandler } from "./context.ts";
 
 const VALID_EFFORT_MODES = new Set<string>(["none", "fixed", "mapped", "modelSuffix"]);
@@ -139,7 +140,8 @@ export const handleModelRoutes: AdminRouteHandler = async ({
       effortMapping: { mode: effortMode, nativeWords, cells },
     });
     deps.catalog.invalidate(backendId);
-    sendJson(res, 201, { ok: true, id: modelId, channelId: backendId });
+    const clientSync = await syncConnectedCliClients(deps);
+    sendJson(res, 201, { ok: true, id: modelId, channelId: backendId, clientSync });
     return true;
   }
 
@@ -150,7 +152,8 @@ export const handleModelRoutes: AdminRouteHandler = async ({
     deps.config.resetModelEffortMapping(backendId, modelId);
     deps.catalog.invalidate(backendId);
     const refreshed = await deps.catalog.getModel(backendId, modelId);
-    sendJson(res, 200, { ok: true, model: refreshed });
+    const clientSync = await syncConnectedCliClients(deps);
+    sendJson(res, 200, { ok: true, model: refreshed, clientSync });
     return true;
   }
 
@@ -183,7 +186,8 @@ export const handleModelRoutes: AdminRouteHandler = async ({
       effortMapping: cells ? { mode, nativeWords, cells } : null,
     });
     deps.catalog.invalidate(backendId);
-    sendJson(res, 200, { ok: true });
+    const clientSync = await syncConnectedCliClients(deps);
+    sendJson(res, 200, { ok: true, clientSync });
     return true;
   }
 
@@ -192,7 +196,8 @@ export const handleModelRoutes: AdminRouteHandler = async ({
     const modelId = decodeURIComponent(modelMatch[2]);
     deps.config.deleteModelOverride(backendId, modelId);
     deps.catalog.invalidate(backendId);
-    sendJson(res, 200, { ok: true });
+    const clientSync = await syncConnectedCliClients(deps);
+    sendJson(res, 200, { ok: true, clientSync });
     return true;
   }
 

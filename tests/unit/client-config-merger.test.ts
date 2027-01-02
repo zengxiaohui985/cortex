@@ -5,6 +5,7 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import {
   listClientBackups,
+  previewClientWrite,
   restoreClientBackup,
   writeClientConfig,
 } from "@cortex/platform";
@@ -247,6 +248,121 @@ describe("non-destructive client config merger (TC-47 ~ TC-50)", () => {
       assert.deepEqual(m.limit, { context: 1048576, output: 32768 });
       assert.deepEqual(m.variants.high, { reasoningEffort: "high" });
       assert.deepEqual(m.variants.xhigh, { reasoningEffort: "xhigh" });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("emits OpenCode compaction/missing-context/duplicate-provider warnings and builds dynamic variants", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "cortex-oc-warn-"));
+    try {
+      const cfgPath = path.join(dir, "opencode.jsonc");
+      const original = `{
+        "compaction": { "auto": true, "buffer": "75%" },
+        "provider": {
+          "cortex-next": {
+            "options": { "baseURL": "http://127.0.0.1:3425/v1", "apiKey": "old" },
+            "models": { "stale": { "limit": { "context": 350000 } } }
+          }
+        }
+      }`;
+      await writeFile(cfgPath, original, "utf8");
+
+      const preview = await previewClientWrite({
+        clientId: "opencode",
+        configPathOverride: cfgPath,
+        providerKey: "cortex",
+        providerName: "Cortex",
+        baseUrl: "http://127.0.0.1:3425/v1",
+        apiKey: "ctx_secret",
+        routes: [
+          {
+            name: "deepseek-1m",
+            label: "deepseek-1m",
+            contextWindow: 1048576,
+            maxOutputTokens: 16384,
+            reasoning: true,
+            reasoningEfforts: ["none", "low", "high", "max"],
+          },
+          {
+            name: "plain-chat",
+            label: "plain-chat",
+            contextWindow: 131072,
+            reasoning: false,
+          },
+          {
+            name: "fixed-think",
+            label: "fixed-think",
+            reasoning: true,
+            reasoningEfforts: [],
+          },
+        ],
+        primaryRoute: "deepseek-1m",
+        setAsDefault: false,
+      });
+
+      assert.ok(preview.warnings?.some((w) => w.includes('compaction.buffer') && w.includes('"75%"')));
+      assert.ok(preview.warnings?.some((w) => w.includes("fixed-think") && w.includes("200K")));
+      assert.ok(preview.warnings?.some((w) => w.includes("cortex-next")));
+
+      const written = await writeClientConfig({
+        clientId: "opencode",
+        configPathOverride: cfgPath,
+        providerKey: "cortex",
+        providerName: "Cortex",
+        baseUrl: "http://127.0.0.1:3425/v1",
+        apiKey: "ctx_secret",
+        routes: [
+          {
+            name: "deepseek-1m",
+            label: "deepseek-1m",
+            contextWindow: 1048576,
+            maxOutputTokens: 16384,
+            reasoning: true,
+            reasoningEfforts: ["none", "low", "high", "max"],
+          },
+          {
+            name: "plain-chat",
+            label: "plain-chat",
+            contextWindow: 131072,
+            reasoning: false,
+          },
+          {
+            name: "fixed-think",
+            label: "fixed-think",
+            reasoning: true,
+            reasoningEfforts: [],
+          },
+        ],
+        primaryRoute: "deepseek-1m",
+        setAsDefault: false,
+      });
+      assert.ok(written.warnings?.length === 3);
+
+      const after = JSON.parse(await readFile(cfgPath, "utf8"));
+      // Existing compaction and cortex-next untouched
+      assert.deepEqual(after.compaction, { auto: true, buffer: "75%" });
+      assert.ok(after.provider["cortex-next"]);
+
+      const deepseek = after.provider.cortex.models["deepseek-1m"];
+      assert.deepEqual(deepseek.limit, { context: 1048576, output: 16384 });
+      assert.deepEqual(deepseek.variants, {
+        none: { reasoningEffort: "none" },
+        low: { reasoningEffort: "low" },
+        high: { reasoningEffort: "high" },
+        xhigh: { reasoningEffort: "xhigh" },
+        max: { reasoningEffort: "max" },
+      });
+
+      const plain = after.provider.cortex.models["plain-chat"];
+      assert.equal(plain.reasoning, false);
+      assert.equal(plain.interleaved, undefined);
+      assert.equal(plain.variants, undefined);
+
+      const fixed = after.provider.cortex.models["fixed-think"];
+      assert.equal(fixed.reasoning, true);
+      assert.equal(fixed.limit, undefined);
+      assert.equal(fixed.variants, undefined);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

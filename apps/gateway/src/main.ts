@@ -4,7 +4,7 @@ import { CHANNEL_CATALOG, createDefaultRegistry } from "@cortex/backends";
 import { CheckinService, ModelCatalogService, QuotaService } from "@cortex/control-plane";
 import { computeQuotaScore } from "@cortex/contracts";
 import { RoutingPipeline } from "@cortex/orchestrator";
-import { assertSupportedPlatform, EnvelopeSecretStore, MemorySecretStore } from "@cortex/platform";
+import { assertSupportedPlatform, type CliClientId, EnvelopeSecretStore, MemorySecretStore } from "@cortex/platform";
 import {
   ApiKeyStore,
   CheckinStore,
@@ -40,6 +40,7 @@ export async function startCortexGateway(opts?: {
   useMemorySecrets?: boolean;
   requireApiKey?: boolean;
   enableAutoCheckinScheduler?: boolean;
+  clientConfigPaths?: Partial<Record<CliClientId, string>>;
 }): Promise<StartedGateway> {
   // 1. OS guard (darwin + win32 only)
   assertSupportedPlatform();
@@ -183,6 +184,7 @@ export async function startCortexGateway(opts?: {
     pipeline,
     secrets,
     probeCache: new Map<string, { ok: boolean; latencyMs: number; checkedAt: number }>(),
+    clientConfigPaths: opts?.clientConfigPaths,
     adminRootAbs,
   };
 

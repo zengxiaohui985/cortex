@@ -174,6 +174,7 @@ export async function mount(root, ctx) {
           <div class="kv-row"><span class="kv-k">目标配置文件</span><span class="kv-v">${escHtml(pv.targetPath)}</span></div>
           <div class="kv-row"><span class="kv-k">自动备份路径</span><span class="kv-v">${escHtml(pv.backupPath)}</span></div>
         </div>
+        ${pv.warnings?.length ? `<div class="notice-strip amber" style="margin-bottom:12px;"><div style="display:flex;flex-direction:column;gap:4px;">${pv.warnings.map((w) => `<span>${escHtml(w)}</span>`).join("")}</div></div>` : ""}
         <div class="diff-box"><div class="diff-title" style="color:var(--accent);">仅更新字段（写入时后端自动注入真实密钥）</div>
           ${pv.changedKeys.map((k) => `<div class="diff-item"><span class="tag blue">~</span>${escHtml(k)}</div>`).join("")}
         </div>
@@ -185,9 +186,9 @@ export async function mount(root, ctx) {
       document.getElementById("cw-no").onclick = ctx.closeModal;
       document.getElementById("cw-yes").onclick = async () => {
         try {
-          await apiPost(`/clients/${agent.id}/write-config`, payload);
+          const wr = await apiPost(`/clients/${agent.id}/write-config`, payload);
           ctx.closeModal();
-          ctx.toast(`已增量合并写入 ${agent.name}`);
+          ctx.toast(wr.warnings?.length ? `已增量合并写入 ${agent.name}（${wr.warnings[0]}）` : `已增量合并写入 ${agent.name}`);
           mount(root, ctx);
         } catch (err) { ctx.toast(err.message); }
       };

@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { readdirSync } from "node:fs";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { spawnSync } from "node:child_process";
@@ -241,6 +243,175 @@ describe("Batch 2 Admin API, UI syntax & SQLite hot-path invariants", () => {
       );
     } finally {
       await gw.close();
+    }
+  });
+
+  it("auto-syncs connected CLI client configs on route/model updates without clobbering user compaction", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "cortex-admin-sync-"));
+    const cfgPath = path.join(dir, "opencode.jsonc");
+    await writeFile(
+      cfgPath,
+      JSON.stringify(
+        {
+          compaction: { auto: true, buffer: "75%" },
+          provider: {
+            "cortex-next": {
+              options: { baseURL: "http://127.0.0.1:0/v1", apiKey: "legacy" },
+            },
+          },
+        },
+        null,
+        2,
+      ),
+      "utf8",
+    );
+
+    const gw = await startCortexGateway({
+      port: 0,
+      dbPath: ":memory:",
+      useMemorySecrets: true,
+      clientConfigPaths: { opencode: cfgPath },
+    });
+    const h = { "content-type": "application/json", "x-cortex-admin-session": gw.adminSession };
+    try {
+      await fetch(`${gw.url}/admin/api/channels`, {
+        method: "POST",
+        headers: h,
+        body: JSON.stringify({ catalogId: "codex" }),
+      });
+
+      // Add 350K and 1M models
+      await fetch(`${gw.url}/admin/api/models`, {
+        method: "POST",
+        headers: h,
+        body: JSON.stringify({
+          channelId: "codex",
+          id: "m-350k",
+          contextTokens: 350000,
+          maxOutputTokens: 128000,
+          effortMode: "mapped",
+          nativeWords: ["low", "high"],
+        }),
+      });
+      await fetch(`${gw.url}/admin/api/models`, {
+        method: "POST",
+        headers: h,
+        body: JSON.stringify({
+          channelId: "codex",
+          id: "m-1m",
+          contextTokens: 1048576,
+          maxOutputTokens: 16384,
+          effortMode: "mapped",
+          nativeWords: ["none", "low", "high", "max"],
+          cells: {
+            low: { value: "low", exact: true },
+            medium: { value: "high", exact: false },
+            high: { value: "high", exact: true },
+            max: { value: "max", exact: true },
+            off: { value: "none", exact: true },
+          },
+        }),
+      });
+
+      // Initial route pointing to m-350k
+      await fetch(`${gw.url}/admin/api/routes`, {
+        method: "POST",
+        headers: h,
+        body: JSON.stringify({
+          name: "deepseek-v4.1-flash-1214",
+          strategy: "smart",
+          toolPolicy: "enhanced",
+          targets: [{ channelId: "codex", model: "m-350k", effort: "high" }],
+        }),
+      });
+
+      // Preview detects 75% compaction buffer
+      const pvRes = await fetch(`${gw.url}/admin/api/clients/opencode/preview-write`, {
+        method: "POST",
+        headers: h,
+        body: JSON.stringify({ syncedRoutes: ["deepseek-v4.1-flash-1214"], setAsDefault: false }),
+      });
+      assert.equal(pvRes.status, 200);
+      const pvJson = (await pvRes.json()) as { warnings?: string[] };
+      assert.ok(pvJson.warnings?.some((w) => w.includes("compaction.buffer")));
+
+      // First write connects OpenCode and writes 350K limit
+      const wrRes = await fetch(`${gw.url}/admin/api/clients/opencode/write-config`, {
+        method: "POST",
+        headers: h,
+        body: JSON.stringify({ syncedRoutes: ["deepseek-v4.1-flash-1214"], setAsDefault: false }),
+      });
+      assert.equal(wrRes.status, 200);
+      const oc1 = JSON.parse(await readFile(cfgPath, "utf8"));
+      assert.deepEqual(oc1.provider.cortex.models["deepseek-v4.1-flash-1214"].limit, {
+        context: 350000,
+        output: 128000,
+      });
+
+      // Update route target to 1M model -> connected OpenCode must auto-update
+      const updRoute = await fetch(`${gw.url}/admin/api/routes/deepseek-v4.1-flash-1214`, {
+        method: "PUT",
+        headers: h,
+        body: JSON.stringify({
+          targets: [{ channelId: "codex", model: "m-1m", effort: "high" }],
+        }),
+      });
+      assert.equal(updRoute.status, 200);
+      const updJson = (await updRoute.json()) as { clientSync?: { syncedClients: string[] } };
+      assert.deepEqual(updJson.clientSync?.syncedClients, ["opencode"]);
+
+      const oc2 = JSON.parse(await readFile(cfgPath, "utf8"));
+      assert.deepEqual(oc2.compaction, { auto: true, buffer: "75%" });
+      assert.deepEqual(oc2.provider.cortex.models["deepseek-v4.1-flash-1214"].limit, {
+        context: 1048576,
+        output: 16384,
+      });
+      assert.deepEqual(oc2.provider.cortex.models["deepseek-v4.1-flash-1214"].variants, {
+        none: { reasoningEffort: "none" },
+        low: { reasoningEffort: "low" },
+        high: { reasoningEffort: "high" },
+        xhigh: { reasoningEffort: "xhigh" },
+        max: { reasoningEffort: "max" },
+      });
+
+      // Update model context limit -> connected OpenCode must auto-update
+      const updModel = await fetch(`${gw.url}/admin/api/models/codex/m-1m`, {
+        method: "PUT",
+        headers: h,
+        body: JSON.stringify({ contextTokens: 524288, maxOutputTokens: 32768 }),
+      });
+      assert.equal(updModel.status, 200);
+      const oc3 = JSON.parse(await readFile(cfgPath, "utf8"));
+      assert.deepEqual(oc3.provider.cortex.models["deepseek-v4.1-flash-1214"].limit, {
+        context: 524288,
+        output: 32768,
+      });
+
+      // Rename route -> old name removed, new name synced
+      const renRes = await fetch(`${gw.url}/admin/api/routes/deepseek-v4.1-flash-1214`, {
+        method: "PUT",
+        headers: h,
+        body: JSON.stringify({ name: "deepseek-renamed" }),
+      });
+      assert.equal(renRes.status, 200);
+      const oc4 = JSON.parse(await readFile(cfgPath, "utf8"));
+      assert.equal(oc4.provider.cortex.models["deepseek-v4.1-flash-1214"], undefined);
+      assert.deepEqual(oc4.provider.cortex.models["deepseek-renamed"].limit, {
+        context: 524288,
+        output: 32768,
+      });
+
+      // Delete route -> deleted from provider.cortex.models
+      const delRes = await fetch(`${gw.url}/admin/api/routes/deepseek-renamed`, {
+        method: "DELETE",
+        headers: h,
+      });
+      assert.equal(delRes.status, 200);
+      const oc5 = JSON.parse(await readFile(cfgPath, "utf8"));
+      assert.equal(oc5.provider.cortex.models["deepseek-renamed"], undefined);
+    } finally {
+      await gw.close();
+      await rm(dir, { recursive: true, force: true });
     }
   });
 });

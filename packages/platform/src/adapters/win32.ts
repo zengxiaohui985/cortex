@@ -66,6 +66,46 @@ function findExecutableInWinPath(
   return undefined;
 }
 
+function sleepSync(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+function resolveNpmCmdShimTarget(binPath: string): string | null {
+  if (!/\.(?:cmd|bat)$/i.test(binPath) || !existsSync(binPath)) return null;
+  try {
+    const raw = readFileSync(binPath, "utf8");
+    const m = /"(?:%~dp0|%dp0%)\\([^"\r\n]+?\.(?:mjs|cjs|js))"/i.exec(raw);
+    if (!m?.[1]) return null;
+    const rel = m[1].replaceAll("/", "\\");
+    const candidate = path.win32.resolve(path.win32.dirname(binPath), rel);
+    return existsSync(candidate) ? candidate : null;
+  } catch {
+    return null;
+  }
+}
+
+function resolveWinSystemExe(exeName: string, env: NodeJS.ProcessEnv = process.env): string {
+  const sysRoot = env.SystemRoot || env.windir || "C:\\Windows";
+  const candidates =
+    exeName.toLowerCase() === "powershell.exe"
+      ? [path.win32.join(sysRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")]
+      : [path.win32.join(sysRoot, "System32", exeName)];
+  for (const c of candidates) {
+    if (existsSync(c)) return c;
+  }
+  return exeName;
+}
+
+function encodePowerShellUtf8(script: string): string {
+  const full = [
+    "[Console]::InputEncoding = [System.Text.Encoding]::UTF8;",
+    "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8;",
+    "$OutputEncoding = [System.Text.Encoding]::UTF8;",
+    script,
+  ].join("\n");
+  return Buffer.from(full, "utf16le").toString("base64");
+}
+
 function runCmd(
   cmd: string,
   args: string[],
@@ -93,10 +133,15 @@ function runCmd(
 
 function runPowerShellWithStdin(script: string, stdinData: string): Promise<string> {
   return new Promise((resolve, reject) => {
-    const child = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], {
-      stdio: ["pipe", "pipe", "pipe"],
-      windowsHide: true,
-    });
+    const encoded = encodePowerShellUtf8(script);
+    const child = spawn(
+      resolveWinSystemExe("powershell.exe"),
+      ["-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+      {
+        stdio: ["pipe", "pipe", "pipe"],
+        windowsHide: true,
+      },
+    );
     let stdout = "";
     let stderr = "";
     const timer = setTimeout(() => {
@@ -182,10 +227,14 @@ async function listWinListeningPortsByProcessNames(
   `;
   let procOut = "";
   try {
-    const r = await execFileAsync("powershell.exe", ["-NoProfile", "-Command", psScript], {
-      timeout: 8_000,
-      windowsHide: true,
-    });
+    const r = await execFileAsync(
+      resolveWinSystemExe("powershell.exe"),
+      ["-NoProfile", "-NonInteractive", "-EncodedCommand", encodePowerShellUtf8(psScript)],
+      {
+        timeout: 8_000,
+        windowsHide: true,
+      },
+    );
     procOut = r.stdout;
   } catch {
     return [];
@@ -224,7 +273,7 @@ function getWinStartupVbsPath(env: NodeJS.ProcessEnv = process.env): string {
 }
 
 function launchWindowsServiceHidden(vbsPath: string): void {
-  const child = spawn("wscript.exe", [vbsPath], {
+  const child = spawn(resolveWinSystemExe("wscript.exe"), [vbsPath], {
     detached: true,
     stdio: "ignore",
     windowsHide: true,
@@ -274,7 +323,7 @@ function renderWindowsServiceScripts(ctx: ServiceContext): {
 }
 
 function listWinPortListenerPids(port: number): number[] {
-  const res = runCmd("netstat.exe", ["-ano", "-p", "tcp"], true, 4_000);
+  const res = runCmd(resolveWinSystemExe("netstat.exe"), ["-ano", "-p", "tcp"], true, 4_000);
   if (!res.out) return [];
   const pids = new Set<number>();
   const portSuffixRe = new RegExp(`:${port}$`);
@@ -291,6 +340,7 @@ function listWinPortListenerPids(port: number): number[] {
 
 function stopWindowsGatewayProcesses(dataDir: string, port: number): void {
   const stopFlagPath = path.join(dataDir, WIN_STOP_FLAG);
+  const cmdPath = path.win32.resolve(dataDir, "cortex-service.cmd").toLowerCase();
   try {
     mkdirSync(dataDir, { recursive: true });
     writeFileSync(stopFlagPath, "stop\n", "utf8");
@@ -299,31 +349,34 @@ function stopWindowsGatewayProcesses(dataDir: string, port: number): void {
   }
   const listenerPids = listWinPortListenerPids(port);
   const pidFilter = listenerPids.map((id) => `ProcessId=${id}`).join(" OR ");
+  const cmdLiteral = cmdPath.replaceAll("'", "''");
   const psLines = [
     "$ErrorActionPreference = 'SilentlyContinue';",
     ...(pidFilter
       ? [
           `$listeners = @(Get-CimInstance Win32_Process -Filter "${pidFilter}");`,
           `foreach ($proc in $listeners) {`,
-          `  if ($proc.CommandLine -match 'apps[/\\\\]gateway[/\\\\]src[/\\\\]main\\.ts') {`,
+          `  if ($proc.ProcessId -ne $PID -and $proc.ProcessId -ne ${process.pid} -and $proc.CommandLine -match 'apps[/\\\\]gateway[/\\\\]src[/\\\\]main\\.ts') {`,
           `    Stop-Process -Id $proc.ProcessId -Force;`,
           `  }`,
           `}`,
         ]
       : []),
+    `$targetCmd = '${cmdLiteral}';`,
     `Get-CimInstance Win32_Process -Filter "Name='cmd.exe'" |`,
-    `  Where-Object { $_.CommandLine -match 'cortex-service\\.cmd' } |`,
+    `  Where-Object { $_.CommandLine -and $_.CommandLine.ToLowerInvariant().Contains($targetCmd) } |`,
     `  ForEach-Object { Stop-Process -Id $_.ProcessId -Force };`,
   ];
   const psRes = runCmd(
-    "powershell.exe",
-    ["-NoProfile", "-NonInteractive", "-Command", psLines.join(" ")],
+    resolveWinSystemExe("powershell.exe"),
+    ["-NoProfile", "-NonInteractive", "-EncodedCommand", encodePowerShellUtf8(psLines.join("\n"))],
     true,
     6_000,
   );
   if (!psRes.ok && listenerPids.length > 0) {
     for (const pid of listenerPids) {
-      runCmd("taskkill.exe", ["/PID", String(pid), "/T", "/F"], true, 3_000);
+      if (pid === process.pid) continue;
+      runCmd(resolveWinSystemExe("taskkill.exe"), ["/PID", String(pid), "/T", "/F"], true, 3_000);
     }
   }
 }
@@ -343,35 +396,45 @@ export const win32PlatformAdapter: PlatformAdapter = {
       // NTFS ACLs are enforced by Windows; POSIX numeric uid checks do not apply.
     },
     async replaceFileAtomic(tmpPath: string, targetPath: string): Promise<void> {
-      try {
-        await fs.rename(tmpPath, targetPath);
-      } catch {
-        await fs.rm(targetPath, { force: true }).catch(() => {});
-        await fs.rename(tmpPath, targetPath);
+      const delays = [20, 50, 120];
+      for (let i = 0; ; i += 1) {
+        try {
+          await fs.rename(tmpPath, targetPath);
+          return;
+        } catch (err) {
+          const code = (err as { code?: string })?.code;
+          if ((code === "EPERM" || code === "EACCES" || code === "EBUSY") && i < delays.length) {
+            await new Promise((r) => setTimeout(r, delays[i]));
+            continue;
+          }
+          await fs.rm(tmpPath, { force: true }).catch(() => {});
+          throw err;
+        }
       }
     },
     replaceFileAtomicSync(tmpPath: string, targetPath: string, fallbackContent?: string): void {
-      try {
-        renameSync(tmpPath, targetPath);
-        return;
-      } catch {
-        // Windows rename can fail over an existing file
-      }
-      try {
-        rmSync(targetPath, { force: true });
-        renameSync(tmpPath, targetPath);
-        return;
-      } catch (err) {
+      const delays = [15, 40, 100];
+      for (let i = 0; i <= delays.length; i += 1) {
         try {
-          rmSync(tmpPath, { force: true });
-        } catch {
-          // ignore
-        }
-        if (fallbackContent !== undefined) {
-          writeFileSync(targetPath, fallbackContent, "utf8");
+          renameSync(tmpPath, targetPath);
           return;
+        } catch (err) {
+          const code = (err as { code?: string })?.code;
+          if ((code === "EPERM" || code === "EACCES" || code === "EBUSY") && i < delays.length) {
+            sleepSync(delays[i]);
+            continue;
+          }
+          try {
+            rmSync(tmpPath, { force: true });
+          } catch {
+            // ignore
+          }
+          if (fallbackContent !== undefined) {
+            writeFileSync(targetPath, fallbackContent, { encoding: "utf8", mode: 0o600 });
+            return;
+          }
+          throw err;
         }
-        throw err;
       }
     },
   },
@@ -379,21 +442,41 @@ export const win32PlatformAdapter: PlatformAdapter = {
   workspace: {
     pathSep: "\\",
     normalizePath(p: string): string {
-      return path.win32.resolve(p).replace(/[\\/]+$/, "").toLowerCase();
+      const stripped = p.trim().replace(/^\\\\\?\\(?:UNC\\)?/i, (m) => (m.toUpperCase().endsWith("UNC\\") ? "\\\\" : ""));
+      return path.win32.resolve(stripped).replace(/[\\/]+$/, "").toLowerCase();
     },
     isBlockedExact(normalizedPath: string): boolean {
-      return /^([a-z]:)\\?$/i.test(normalizedPath);
+      return /^([a-z]:)\\?$/i.test(normalizedPath) || normalizedPath.startsWith("\\\\");
     },
     getBlockedPrefixes(homeDir: string, env: NodeJS.ProcessEnv = process.env): string[] {
       const appData = env.APPDATA || path.win32.join(homeDir, "AppData", "Roaming");
+      const localAppData = env.LOCALAPPDATA || path.win32.join(homeDir, "AppData", "Local");
+      const winDir = env.SystemRoot || env.WINDIR || "C:\\Windows";
+      const pfDir = env.ProgramFiles || "C:\\Program Files";
+      const pf86Dir = env["ProgramFiles(x86)"] || "C:\\Program Files (x86)";
+      const progData = env.ProgramData || "C:\\ProgramData";
       return [
-        "C:\\Windows",
-        "C:\\Program Files",
-        "C:\\Program Files (x86)",
-        path.win32.join(homeDir, ".ssh"),
-        path.win32.join(homeDir, ".aws"),
-        path.win32.join(homeDir, ".gnupg"),
-        path.win32.join(appData, "Microsoft", "Protect"),
+        ...new Set([
+          "C:\\Windows",
+          "C:\\Program Files",
+          "C:\\Program Files (x86)",
+          winDir,
+          pfDir,
+          pf86Dir,
+          progData,
+          appData,
+          localAppData,
+          path.win32.join(homeDir, ".ssh"),
+          path.win32.join(homeDir, ".aws"),
+          path.win32.join(homeDir, ".gnupg"),
+          path.win32.join(homeDir, ".kube"),
+          path.win32.join(homeDir, ".docker"),
+          path.win32.join(homeDir, ".codex"),
+          path.win32.join(homeDir, ".phanthy-code"),
+          path.win32.join(homeDir, ".gemini"),
+          path.win32.join(homeDir, ".codebuddy-intl"),
+          path.win32.join(appData, "Microsoft", "Protect"),
+        ]),
       ];
     },
   },
@@ -406,25 +489,23 @@ export const win32PlatformAdapter: PlatformAdapter = {
       if (env.CORTEX_DISABLE_KEYCHAIN) return null;
       const dpapiPath = `${keyFilePath}.dpapi`;
       if (!existsSync(dpapiPath)) return null;
-      try {
-        const cipherB64 = (await fs.readFile(dpapiPath, "utf8")).trim();
-        if (!cipherB64) return null;
-        // Pass ciphertext via stdin (never argv).
-        const script = [
-          "Add-Type -AssemblyName System.Security;",
-          "$in = [Console]::In.ReadToEnd().Trim();",
-          "$bytes = [Convert]::FromBase64String($in);",
-          "$plain = [System.Security.Cryptography.ProtectedData]::Unprotect($bytes, $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser);",
-          "[Console]::Out.Write([System.Text.Encoding]::UTF8.GetString($plain));",
-        ].join(" ");
-        const hex = await runPowerShellWithStdin(script, cipherB64);
-        if (/^[0-9a-f]{64}$/i.test(hex)) {
-          return Buffer.from(hex, "hex");
-        }
-      } catch {
-        // PowerShell unavailable or DPAPI blob invalid
+      const cipherB64 = (await fs.readFile(dpapiPath, "utf8")).trim();
+      if (!cipherB64) {
+        throw new Error(`Windows DPAPI 密钥文件为空或已损坏: ${dpapiPath}`);
       }
-      return null;
+      // Pass ciphertext via stdin (never argv).
+      const script = [
+        "Add-Type -AssemblyName System.Security;",
+        "$in = [Console]::In.ReadToEnd().Trim();",
+        "$bytes = [Convert]::FromBase64String($in);",
+        "$plain = [System.Security.Cryptography.ProtectedData]::Unprotect($bytes, $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser);",
+        "[Console]::Out.Write([System.Text.Encoding]::UTF8.GetString($plain));",
+      ].join(" ");
+      const hex = await runPowerShellWithStdin(script, cipherB64);
+      if (/^[0-9a-f]{64}$/i.test(hex)) {
+        return Buffer.from(hex, "hex");
+      }
+      throw new Error(`Windows DPAPI 解密返回非法主密钥: ${dpapiPath}`);
     },
     async writeMasterKey(
       keyFilePath: string,
@@ -459,7 +540,20 @@ export const win32PlatformAdapter: PlatformAdapter = {
       args: string[],
       env: NodeJS.ProcessEnv = process.env,
     ) {
+      for (const arg of args) {
+        if (/[\r\n\0]/.test(arg)) {
+          throw new Error("CLI 参数包含非法控制字符");
+        }
+      }
       if (/\.(?:cmd|bat)$/i.test(bin)) {
+        const directTarget = resolveNpmCmdShimTarget(bin);
+        if (directTarget) {
+          return {
+            command: process.execPath,
+            args: [directTarget, ...args],
+            windowsHide: true,
+          };
+        }
         return {
           command: env.ComSpec || env.COMSPEC || "cmd.exe",
           args: ["/d", "/s", "/c", bin, ...args],
@@ -533,8 +627,9 @@ export const win32PlatformAdapter: PlatformAdapter = {
       return ports;
     },
     killProcessTree(pid: number): void {
+      if (!Number.isInteger(pid) || pid <= 1 || pid === process.pid) return;
       try {
-        execFileSync("taskkill.exe", ["/PID", String(pid), "/T", "/F"], {
+        execFileSync(resolveWinSystemExe("taskkill.exe"), ["/PID", String(pid), "/T", "/F"], {
           stdio: "ignore",
           windowsHide: true,
         });
@@ -603,17 +698,18 @@ export const win32PlatformAdapter: PlatformAdapter = {
         `$req = '${reqEsc}'.ToLowerInvariant();`,
         `$exc = '${excEsc}'.ToLowerInvariant();`,
         "$p = Get-CimInstance Win32_Process | Where-Object {",
+        `  if ($_.ProcessId -eq $PID -or $_.ProcessId -eq ${process.pid}) { return $false }`,
         "  $c = [string]$_.CommandLine;",
         "  if (-not $c) { return $false }",
         "  $cl = $c.ToLowerInvariant();",
         "  return $cl.Contains($req) -and ($exc -eq '' -or -not $cl.Contains($exc)) -and -not $cl.Contains('crashpad');",
         "} | Select-Object -First 1 -ExpandProperty ProcessId;",
         "if ($p) { Write-Output $p }",
-      ].join(" ");
+      ].join("\n");
       try {
         const { stdout } = await execFileAsync(
-          "powershell.exe",
-          ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps],
+          resolveWinSystemExe("powershell.exe"),
+          ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", encodePowerShellUtf8(ps)],
           { timeout: 5_000, windowsHide: true },
         );
         const pid = Number(stdout.trim());
@@ -627,6 +723,8 @@ export const win32PlatformAdapter: PlatformAdapter = {
       visibility: "hidden" | "visible",
     ): Promise<boolean> {
       if (!Number.isInteger(pid) || pid <= 0) return false;
+      const dllDir = path.win32.join(getLocalAppData(), "cortex", "cache");
+      const dllPath = path.win32.join(dllDir, "cortex-win-v1.dll").replaceAll("'", "''");
       const bodyLines =
         visibility === "hidden"
           ? [
@@ -650,8 +748,7 @@ export const win32PlatformAdapter: PlatformAdapter = {
         visibility === "hidden"
           ? "if ($script:hits -gt 0 -or $script:alreadyHidden -gt 0) { 'ok' } else { 'miss' }"
           : "if ($script:hits -gt 0) { 'ok' } else { 'miss' }";
-      const ps = [
-        "Add-Type -TypeDefinition @'",
+      const typeDef = [
         "using System;",
         "using System.Text;",
         "using System.Runtime.InteropServices;",
@@ -666,7 +763,25 @@ export const win32PlatformAdapter: PlatformAdapter = {
         '  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowTextLength(IntPtr hWnd);',
         '  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);',
         "}",
+      ].join("\n");
+      const ps = [
+        `$dll = '${dllPath}';`,
+        "if (Test-Path $dll) {",
+        "  try { Add-Type -Path $dll -ErrorAction Stop } catch {}",
+        "}",
+        "if (-not ('CortexWin' -as [type])) {",
+        "  $def = @'",
+        typeDef,
         "'@;",
+        "  $dllParent = Split-Path -Parent $dll;",
+        "  try {",
+        "    if (-not (Test-Path $dllParent)) { New-Item -ItemType Directory -Force -Path $dllParent | Out-Null }",
+        "    Add-Type -TypeDefinition $def -OutputAssembly $dll -ErrorAction Stop;",
+        "    Add-Type -Path $dll -ErrorAction Stop;",
+        "  } catch {",
+        "    Add-Type -TypeDefinition $def;",
+        "  }",
+        "}",
         `$target = [uint32]${pid};`,
         "$script:hits = 0;",
         "$script:alreadyHidden = 0;",
@@ -686,8 +801,8 @@ export const win32PlatformAdapter: PlatformAdapter = {
       ].join("\n");
       try {
         const { stdout } = await execFileAsync(
-          "powershell.exe",
-          ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps],
+          resolveWinSystemExe("powershell.exe"),
+          ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", encodePowerShellUtf8(ps)],
           { timeout: 5_000, windowsHide: true },
         );
         return stdout.trim() === "ok";
@@ -707,9 +822,13 @@ export const win32PlatformAdapter: PlatformAdapter = {
         const command = targetExe
           ? `Start-Process -FilePath '${targetExe.replaceAll("'", "''")}'`
           : `Start-Process '${appName.replaceAll("'", "''")}'`;
-        await execFileAsync("powershell.exe", ["-NoProfile", "-Command", command], {
-          windowsHide: true,
-        });
+        await execFileAsync(
+          resolveWinSystemExe("powershell.exe"),
+          ["-NoProfile", "-NonInteractive", "-EncodedCommand", encodePowerShellUtf8(command)],
+          {
+            windowsHide: true,
+          },
+        );
         return { launched: true, detail: `已调用 Start-Process ${targetExe || appName}` };
       } catch (err) {
         return {
@@ -993,7 +1112,7 @@ export const win32PlatformAdapter: PlatformAdapter = {
             const shim = readFileSync(cliPath, "utf8");
             const m = /([^"'\s]*@tencent-ai[/\\]codebuddy-code[/\\][^"'\s]*)/i.exec(shim);
             if (m?.[1]) {
-              const cleaned = m[1].replaceAll("%dp0%", "").replaceAll("%~dp0", "");
+              const cleaned = m[1].replace(/%(?:~)?dp0%[\\/]?/gi, "");
               const resolved = path.win32.resolve(path.win32.dirname(cliPath), cleaned);
               candidates.push(path.win32.join(path.win32.dirname(resolved), "..", "product.json"));
               candidates.push(path.win32.join(path.win32.dirname(resolved), "product.json"));
@@ -1089,7 +1208,7 @@ export const win32PlatformAdapter: PlatformAdapter = {
       stopWindowsGatewayProcesses(ctx.dataDir, ctx.port);
       if (existsSync(startupVbsPath)) unlinkSync(startupVbsPath);
       // Clean up legacy Scheduled Task if it was previously created with admin privileges
-      runCmd("schtasks", ["/Delete", "/F", "/TN", WIN_TASK_NAME], true);
+      runCmd(resolveWinSystemExe("schtasks.exe"), ["/Delete", "/F", "/TN", WIN_TASK_NAME], true);
       console.log(`Uninstalled Windows Startup launcher: ${startupVbsPath}`);
     },
     async stop(ctx: ServiceContext): Promise<void> {

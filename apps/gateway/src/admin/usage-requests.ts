@@ -2,7 +2,10 @@ import { CortexError } from "@cortex/contracts";
 import { buildChannelNameMap, sendJson, type AdminRouteHandler } from "./context.ts";
 
 function csvCell(val: unknown): string {
-  const s = val == null ? "" : String(val);
+  let s = val == null ? "" : String(val);
+  if (/^[=+\-@\t\r]/.test(s)) {
+    s = `'${s}`;
+  }
   if (/[",\r\n]/.test(s)) {
     return `"${s.replaceAll('"', '""')}"`;
   }
@@ -95,8 +98,8 @@ export const handleUsageAndRequestRoutes: AdminRouteHandler = async ({
     let pageNum: number | undefined;
     if (rawPage !== null && rawPage !== "") {
       const parsed = Number(rawPage);
-      if (!Number.isInteger(parsed) || parsed < 1) {
-        throw new CortexError("invalid_request", "page 必须为大于等于 1 的整数", {
+      if (!Number.isInteger(parsed) || parsed < 1 || parsed > 10_000) {
+        throw new CortexError("invalid_request", "page 必须为 1~10000 的整数", {
           details: { param: "page" },
         });
       }
@@ -115,6 +118,11 @@ export const handleUsageAndRequestRoutes: AdminRouteHandler = async ({
       cursorTs = parsed;
     }
     const cursorId = searchParams.get("cursorId") || undefined;
+    if ((cursorTs !== undefined) !== (cursorId !== undefined)) {
+      throw new CortexError("invalid_request", "cursorTs 与 cursorId 必须成对提供", {
+        details: { param: cursorTs !== undefined ? "cursorId" : "cursorTs" },
+      });
+    }
     if (pageNum !== undefined && (cursorTs !== undefined || cursorId !== undefined)) {
       throw new CortexError("invalid_request", "page 与 cursorTs/cursorId 不能同时使用", {
         details: { param: "page" },

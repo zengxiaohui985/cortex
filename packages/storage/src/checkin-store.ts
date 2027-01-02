@@ -74,6 +74,14 @@ export class CheckinStore {
         }
       | undefined;
     if (!r) return null;
+    let detail: Record<string, unknown> | null = null;
+    if (r.detail_json) {
+      try {
+        detail = JSON.parse(r.detail_json) as Record<string, unknown>;
+      } catch {
+        detail = null;
+      }
+    }
     return {
       day: r.day,
       channelId: r.channel_id,
@@ -82,7 +90,7 @@ export class CheckinStore {
       final: r.final === 1,
       earnedPoints: r.earned_points,
       pointsBalance: r.points_balance,
-      detail: r.detail_json ? JSON.parse(r.detail_json) : null,
+      detail,
       updatedAt: r.updated_at,
     };
   }

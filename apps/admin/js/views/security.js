@@ -14,6 +14,7 @@ let tab = "keys";
 
 export async function mount(root, ctx) {
   const [kData, priv] = await Promise.all([apiGet("/keys"), apiGet("/privacy")]);
+  if (ctx.isCurrent && !ctx.isCurrent()) return;
   const keys = kData.items || [];
 
   root.innerHTML = `
@@ -44,15 +45,34 @@ export async function mount(root, ctx) {
     document.getElementById("nk-ok").onclick = async () => {
       const name = document.getElementById("nk-name").value.trim();
       if (!name) return;
-      const created = await apiPost("/keys", { name });
-      ctx.openModal("密钥已创建（仅显示一次）", `<div class="copy-field-row"><span class="copy-field-val">${escHtml(created.fullKey)}</span><button class="btn btn-sm" id="nk-cp">复制</button></div>`, '<button class="btn btn-primary" id="nk-done">完成</button>');
-      document.getElementById("nk-cp").onclick = () => ctx.copy(created.fullKey);
-      document.getElementById("nk-done").onclick = () => { ctx.closeModal(); mount(root, ctx); };
+      try {
+        const created = await apiPost("/keys", { name });
+        ctx.openModal("密钥已创建（仅显示一次）", `<div class="copy-field-row"><span class="copy-field-val">${escHtml(created.fullKey)}</span><button class="btn btn-sm" id="nk-cp">复制</button></div>`, '<button class="btn btn-primary" id="nk-done">完成</button>');
+        document.getElementById("nk-cp").onclick = () => ctx.copy(created.fullKey);
+        document.getElementById("nk-done").onclick = () => { ctx.closeModal(); mount(root, ctx); };
+      } catch (err) { ctx.toast(err.message); }
     };
   });
-  root.querySelectorAll("[data-cpk]").forEach((b) => b.onclick = async () => { const r = await apiPost(`/keys/${b.dataset.cpk}/reveal`); ctx.copy(r.key); });
-  root.querySelectorAll("[data-tk]").forEach((b) => b.onclick = async () => { const k = keys.find((x) => x.id === b.dataset.tk); await apiPut(`/keys/${k.id}`, { enabled: !k.enabled }); mount(root, ctx); });
-  root.querySelectorAll("[data-dk]").forEach((b) => b.onclick = async () => { await apiDelete(`/keys/${b.dataset.dk}`); ctx.toast("已删除密钥"); mount(root, ctx); });
-  root.querySelector("#pm-tg")?.addEventListener("click", async () => { await apiPut("/privacy", { enabled: !priv.enabled, rules: priv.rules }); mount(root, ctx); });
-  root.querySelectorAll("[data-pr]").forEach((b) => b.onclick = async () => { const rules = { ...priv.rules, [b.dataset.pr]: !priv.rules[b.dataset.pr] }; await apiPut("/privacy", { enabled: priv.enabled, rules }); mount(root, ctx); });
+  root.querySelectorAll("[data-cpk]").forEach((b) => b.onclick = async () => {
+    try { const r = await apiPost(`/keys/${encodeURIComponent(b.dataset.cpk)}/reveal`); ctx.copy(r.key); }
+    catch (err) { ctx.toast(err.message); }
+  });
+  root.querySelectorAll("[data-tk]").forEach((b) => b.onclick = async () => {
+    const k = keys.find((x) => x.id === b.dataset.tk);
+    try { await apiPut(`/keys/${encodeURIComponent(k.id)}`, { enabled: !k.enabled }); mount(root, ctx); }
+    catch (err) { ctx.toast(err.message); }
+  });
+  root.querySelectorAll("[data-dk]").forEach((b) => b.onclick = async () => {
+    try { await apiDelete(`/keys/${encodeURIComponent(b.dataset.dk)}`); ctx.toast("已删除密钥"); mount(root, ctx); }
+    catch (err) { ctx.toast(err.message); }
+  });
+  root.querySelector("#pm-tg")?.addEventListener("click", async () => {
+    try { await apiPut("/privacy", { enabled: !priv.enabled, rules: priv.rules }); mount(root, ctx); }
+    catch (err) { ctx.toast(err.message); }
+  });
+  root.querySelectorAll("[data-pr]").forEach((b) => b.onclick = async () => {
+    const rules = { ...priv.rules, [b.dataset.pr]: !priv.rules[b.dataset.pr] };
+    try { await apiPut("/privacy", { enabled: priv.enabled, rules }); mount(root, ctx); }
+    catch (err) { ctx.toast(err.message); }
+  });
 }

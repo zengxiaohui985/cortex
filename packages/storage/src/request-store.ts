@@ -57,6 +57,15 @@ export function formatDayInTz(ts: number, timeZone: string = "Asia/Shanghai"): s
   return `${y}-${m}-${d}`;
 }
 
+function safeJsonParse<T>(raw: unknown, fallback: T): T {
+  if (raw === null || raw === undefined || raw === "") return fallback;
+  try {
+    return JSON.parse(String(raw)) as T;
+  } catch {
+    return fallback;
+  }
+}
+
 export class RequestStore {
   private readonly db: DatabaseSync;
 
@@ -117,12 +126,10 @@ export class RequestStore {
       errorCode: (r.error_code as string | null) ?? null,
       ttftMs: r.ttft_ms == null ? null : Number(r.ttft_ms),
       durationMs: Number(r.duration_ms),
-      usage: r.usage_json ? (JSON.parse(String(r.usage_json)) as UsageInfo) : null,
-      decision: JSON.parse(String(r.decision_json)) as Record<string, unknown>,
-      privacyHits: r.privacy_hits_json ? (JSON.parse(String(r.privacy_hits_json)) as PrivacyHit[]) : [],
-      toolSummary: r.tool_summary_json
-        ? (JSON.parse(String(r.tool_summary_json)) as Record<string, unknown>)
-        : null,
+      usage: safeJsonParse<UsageInfo | null>(r.usage_json, null),
+      decision: safeJsonParse<Record<string, unknown>>(r.decision_json, {}),
+      privacyHits: safeJsonParse<PrivacyHit[]>(r.privacy_hits_json, []),
+      toolSummary: safeJsonParse<Record<string, unknown> | null>(r.tool_summary_json, null),
       cancelReason,
     };
   }
@@ -143,9 +150,10 @@ export class RequestStore {
       params.push(opts.mode);
     }
     if (opts?.search && opts.search.trim()) {
-      const like = `%${opts.search.trim().toLowerCase()}%`;
+      const escaped = opts.search.trim().toLowerCase().replace(/[\\%_]/g, "\\$&");
+      const like = `%${escaped}%`;
       where.push(
-        "(LOWER(l.alias) LIKE ? OR LOWER(COALESCE(l.model_actual,'')) LIKE ? OR LOWER(COALESCE(l.backend_id,'')) LIKE ? OR LOWER(COALESCE(k.name,'')) LIKE ?)",
+        "(LOWER(l.alias) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(l.model_actual,'')) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(l.backend_id,'')) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(k.name,'')) LIKE ? ESCAPE '\\')",
       );
       params.push(like, like, like, like);
     }
@@ -214,14 +222,19 @@ export class RequestStore {
     const ok = Number(row.ok_cnt || 0);
     const successRate = total === 0 ? 0 : Number(((ok / total) * 100).toFixed(1));
     const now = Date.now();
-    const hourlySeries: number[] = [];
-    for (let h = 11; h >= 0; h -= 1) {
-      const start = now - (h + 1) * 3_600_000;
-      const end = now - h * 3_600_000;
-      const hr = this.db
-        .prepare("SELECT COUNT(*) AS cnt FROM request_logs WHERE ts >= ? AND ts < ?")
-        .get(start, end) as { cnt: number };
-      hourlySeries.push(Number(hr.cnt || 0));
+    const start = now - 12 * 3_600_000;
+    const hourlySeries = new Array<number>(12).fill(0);
+    const hrRows = this.db
+      .prepare(
+        `SELECT CAST((ts - ?) / 3600000 AS INTEGER) AS bucket, COUNT(*) AS cnt
+         FROM request_logs
+         WHERE ts >= ? AND ts < ?
+         GROUP BY bucket`,
+      )
+      .all(start, start, now) as Array<{ bucket: number; cnt: number }>;
+    for (const hr of hrRows) {
+      const b = Number(hr.bucket);
+      if (b >= 0 && b < 12) hourlySeries[b] = Number(hr.cnt || 0);
     }
 
     return {
@@ -231,6 +244,17 @@ export class RequestStore {
       avgTtftMs: row.avg_ttft ? Math.round(row.avg_ttft) : 0,
       hourlySeries,
     };
+  }
+
+  countByAlias(): Map<string, number> {
+    const rows = this.db
+      .prepare("SELECT alias, COUNT(*) AS cnt FROM request_logs GROUP BY alias")
+      .all() as Array<{ alias: string; cnt: number }>;
+    const counts = new Map<string, number>();
+    for (const r of rows) {
+      counts.set(String(r.alias), Number(r.cnt || 0));
+    }
+    return counts;
   }
 
   getChannelMetrics(
@@ -309,7 +333,7 @@ export class RequestStore {
     >();
 
     for (const r of rows) {
-      const usage = r.usage_json ? (JSON.parse(r.usage_json) as UsageInfo) : null;
+      const usage = safeJsonParse<UsageInfo | null>(r.usage_json, null);
       const inp = usage?.promptTokens ?? 0;
       const out = usage?.completionTokens ?? 0;
       const cached = usage?.cachedTokens ?? 0;
@@ -436,7 +460,7 @@ export class RequestStore {
     let totalCostCny = 0;
 
     for (const r of rows) {
-      const usage = r.usage_json ? (JSON.parse(r.usage_json) as UsageInfo) : null;
+      const usage = safeJsonParse<UsageInfo | null>(r.usage_json, null);
       const inp = usage?.promptTokens ?? 0;
       const out = usage?.completionTokens ?? 0;
       const cached = usage?.cachedTokens ?? 0;

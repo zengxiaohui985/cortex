@@ -18,6 +18,7 @@ import {
 import { wrapAgentContract } from "@cortex/protocol";
 import { SwrCache } from "@cortex/contracts";
 import { appendDebugTrace, createFrameCollector } from "../../shared/debug-trace.ts";
+import { extractPlainTextContent, sleepWithAbort } from "../../shared/async-utils.ts";
 import { streamOpenAIChatResponse, throwUpstreamHttpError } from "../../shared/sse-chat.ts";
 import {
   getLobsterAIDataDir,
@@ -59,19 +60,10 @@ export interface LobsterAIBackendOptions {
 
 const MAX_CACHED_BINDINGS = 128;
 
-function messagePlainText(m: CanonicalMessage): string {
-  if (typeof m.content === "string") return m.content;
-  if (!Array.isArray(m.content)) return "";
-  return m.content
-    .filter((p) => p.type === "text" && p.text)
-    .map((p) => p.text!)
-    .join("\n");
-}
-
 function firstUserText(messages: CanonicalMessage[]): string {
   for (const m of messages) {
     if (m.role !== "user") continue;
-    const t = messagePlainText(m).trim();
+    const t = extractPlainTextContent(m.content, "\n").trim();
     if (t) return t;
   }
   return "";
@@ -117,28 +109,6 @@ function extractLobsterWorkDir(messages: CanonicalMessage[], explicitCwd?: strin
     return candidate;
   }
   return path.join(os.homedir(), "lobsterai", "project");
-}
-
-function sleepWithAbort(ms: number, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (signal.aborted) {
-      reject(signal.reason ?? new Error("aborted"));
-      return;
-    }
-    const timer = setTimeout(() => {
-      cleanup();
-      resolve();
-    }, ms);
-    const onAbort = () => {
-      cleanup();
-      reject(signal.reason ?? new Error("aborted"));
-    };
-    const cleanup = () => {
-      clearTimeout(timer);
-      signal.removeEventListener("abort", onAbort);
-    };
-    signal.addEventListener("abort", onAbort, { once: true });
-  });
 }
 
 export function encodeLobsterAIExternalUserMessage(messages: CanonicalMessage[]): string | null {
@@ -233,6 +203,16 @@ export class LobsterAIBackend implements Backend, BackendAdmin {
     this.sessionBindTimeoutMs = opts?.sessionBindTimeoutMs ?? 15_000;
     this.sessionBindPollMs = opts?.sessionBindPollMs ?? 250;
     this.traceFile = opts?.traceFile;
+  }
+
+  private invalidateDshPorts(): void {
+    this.dshRpcClient?.invalidatePort();
+    this.dshRpcOverride?.invalidatePort();
+  }
+
+  close(): void {
+    this.conversationBindings.clear();
+    this.invalidateDshPorts();
   }
 
   private getDshRpc(dataDir: string): LobsterAIDshRpcClient {
@@ -564,15 +544,26 @@ export class LobsterAIBackend implements Backend, BackendAdmin {
           ...(extUserMsg ? { "x-lobsterai-external-user-message": extUserMsg } : {}),
         });
         traceHeaders = buildHdrs(lb);
-        res = await this.fetchImpl(endpoint, {
-          method: "POST",
-          redirect: "error",
-          headers: traceHeaders,
-          body: bodyStr,
-          signal: resolved.signal,
-        });
+        try {
+          res = await this.fetchImpl(endpoint, {
+            method: "POST",
+            redirect: "error",
+            headers: traceHeaders,
+            body: bodyStr,
+            signal: resolved.signal,
+          });
+        } catch (err) {
+          const code =
+            (err as { code?: string; cause?: { code?: string } })?.code ||
+            (err as { cause?: { code?: string } })?.cause?.code;
+          if (code === "ECONNREFUSED" || code === "ECONNRESET") {
+            this.invalidateDshPorts();
+          }
+          throw err;
+        }
         if (res.status === 401) {
           await res.body?.cancel().catch(() => {});
+          this.invalidateDshPorts();
           lb = await readLobsterAILoopbackState(dir);
           if (lb) {
             endpoint = `http://127.0.0.1:${lb.tokenProxyPort}/v1/lobsterai-server/chat/completions`;

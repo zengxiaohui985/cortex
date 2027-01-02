@@ -25,16 +25,50 @@ export function addDaysInTz(day: string, deltaDays: number): string {
   return `${y}-${m}-${d}`;
 }
 
+function computeTzOffsetMs(utcMs: number, timeZone: string): number {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(new Date(utcMs));
+  const num = (t: Intl.DateTimeFormatPartTypes) => Number(parts.find((p) => p.type === t)?.value ?? "0");
+  const tzAsUtc = Date.UTC(
+    num("year"),
+    num("month") - 1,
+    num("day"),
+    num("hour") % 24,
+    num("minute"),
+    num("second"),
+  );
+  return tzAsUtc - utcMs;
+}
+
 export function computeTodayScheduledAtMs(
   day: string,
   timeStr: string,
   randomWindowMinutes: number,
   randomValue: number = Math.random(),
+  timeZone: string = "Asia/Shanghai",
 ): number {
+  const dm = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
+  const year = dm ? Number(dm[1]) : 1970;
+  const month = dm ? Number(dm[2]) : 1;
+  const dom = dm ? Number(dm[3]) : 1;
   const m = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(timeStr);
   const hh = m ? Number(m[1]) : 10;
   const mm = m ? Number(m[2]) : 0;
-  const baseMs = new Date(`${day}T${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}:00+08:00`).getTime();
+
+  const guessMs = Date.UTC(year, month - 1, dom, hh, mm, 0);
+  const off1 = computeTzOffsetMs(guessMs, timeZone);
+  const est1 = guessMs - off1;
+  const off2 = computeTzOffsetMs(est1, timeZone);
+  const baseMs = guessMs - off2;
+
   const win = Math.max(0, Math.min(720, Math.round(randomWindowMinutes)));
   const offsetMs = Math.round(randomValue * win * 60_000);
   return baseMs + offsetMs;
@@ -52,7 +86,9 @@ export class CheckinService {
   private readonly now: () => number;
   private readonly random: () => number;
   private readonly timers = new Map<string, NodeJS.Timeout>();
+  private readonly inFlight = new Set<string>();
   private schedulerActive = false;
+  private schedulerGeneration = 0;
 
   constructor(
     registry: ChannelRegistryReader,
@@ -113,11 +149,13 @@ export class CheckinService {
       day = today;
     }
 
+    const tz = sched.timezone || "Asia/Shanghai";
     let scheduledAtMs = computeTodayScheduledAtMs(
       day,
       sched.time,
       sched.randomWindowMinutes,
       this.random(),
+      tz,
     );
     if (!opts?.targetDay && day === today && scheduledAtMs <= nowMs && !sched.autoOnStartup) {
       day = tomorrow;
@@ -126,6 +164,7 @@ export class CheckinService {
         sched.time,
         sched.randomWindowMinutes,
         this.random(),
+        tz,
       );
     }
 
@@ -242,11 +281,13 @@ export class CheckinService {
 
   /** Starts pure one-shot per-channel timers (zero polling). */
   startScheduler(): void {
+    this.schedulerGeneration += 1;
     this.schedulerActive = true;
     this.rescheduleAll();
   }
 
   stopScheduler(): void {
+    this.schedulerGeneration += 1;
     this.schedulerActive = false;
     for (const timer of this.timers.values()) {
       clearTimeout(timer);
@@ -305,82 +346,93 @@ export class CheckinService {
   }
 
   private async onChannelTimerFired(channelId: string, plan: CheckinChannelPlan): Promise<void> {
-    if (!this.schedulerActive) return;
-    const setting = this.config.getChannelSetting(channelId);
-    const ch = this.registry.get(channelId);
-    const admin = this.registry.getAdmin(channelId);
-    if (!setting || !setting.enabled || !setting.autoCheckin || !ch || !admin || !isSchedulableCheckinMode(ch.descriptor.checkinMode)) {
-      return;
-    }
-    if (this.now() < plan.scheduledAtMs - 1_000) {
-      this.armTimerForChannel(channelId, plan);
-      return;
-    }
-
-    const today = this.getTodayDay();
-    const tomorrow = addDaysInTz(today, 1);
-    const rec = this.store.get(today, channelId);
-    if (ch.descriptor.checkinMode === "desktop_launch_only") {
-      if (rec?.status === "desktop_started" || rec?.status === "already_running_desktop") {
-        const nextPlan = this.ensureChannelPlan(channelId, { targetDay: tomorrow, forceReroll: true });
-        this.armTimerForChannel(channelId, nextPlan);
+    const gen = this.schedulerGeneration;
+    if (!this.schedulerActive || this.inFlight.has(channelId)) return;
+    this.inFlight.add(channelId);
+    try {
+      const setting = this.config.getChannelSetting(channelId);
+      const ch = this.registry.get(channelId);
+      const admin = this.registry.getAdmin(channelId);
+      if (!setting || !setting.enabled || !setting.autoCheckin || !ch || !admin || !isSchedulableCheckinMode(ch.descriptor.checkinMode)) {
         return;
       }
-      try {
-        await this.runForChannel(channelId, {
-          action: "claim",
-          confirmDesktopLaunch: true,
-          silentAutoClose: true,
+      if (this.now() < plan.scheduledAtMs - 1_000) {
+        this.armTimerForChannel(channelId, plan);
+        return;
+      }
+
+      const today = this.getTodayDay();
+      const tomorrow = addDaysInTz(today, 1);
+      const rec = this.store.get(today, channelId);
+      if (ch.descriptor.checkinMode === "desktop_launch_only") {
+        if (rec?.status === "desktop_started" || rec?.status === "already_running_desktop") {
+          const nextPlan = this.ensureChannelPlan(channelId, { targetDay: tomorrow, forceReroll: true });
+          if (this.schedulerActive && gen === this.schedulerGeneration) {
+            this.armTimerForChannel(channelId, nextPlan);
+          }
+          return;
+        }
+        try {
+          await this.runForChannel(channelId, {
+            action: "claim",
+            confirmDesktopLaunch: true,
+            silentAutoClose: true,
+          });
+        } catch {
+          // Handled below by advancing plan if runForChannel didn't roll past plan.day
+        }
+      } else {
+        if (rec?.status === "claimed" && rec.final) {
+          const nextPlan = this.ensureChannelPlan(channelId, { targetDay: tomorrow, forceReroll: true });
+          if (this.schedulerActive && gen === this.schedulerGeneration) {
+            this.armTimerForChannel(channelId, nextPlan);
+          }
+          return;
+        }
+
+        const auth = await admin
+          .getAuthStatus()
+          .catch(() => ({ authenticated: false, accountLabel: "" }));
+        if (!this.schedulerActive || gen !== this.schedulerGeneration) return;
+        if (!auth.authenticated) {
+          // Unadapted or logged-out channel: advance silently to tomorrow without recording bogus failure
+          const nextPlan = this.ensureChannelPlan(channelId, { targetDay: tomorrow, forceReroll: true });
+          this.armTimerForChannel(channelId, nextPlan);
+          return;
+        }
+
+        try {
+          await this.runForChannel(channelId, { action: "claim" });
+        } catch {
+          // Handled below by advancing plan if runForChannel didn't roll past plan.day
+        }
+      }
+      if (!this.schedulerActive || gen !== this.schedulerGeneration) return;
+      const afterPlan = this.config.getCheckinChannelPlan(channelId);
+      if (!afterPlan || (afterPlan.day <= plan.day && !afterPlan.fired)) {
+        this.config.setCheckinChannelPlan(channelId, {
+          day: plan.day,
+          scheduledAtMs: plan.scheduledAtMs,
+          fired: true,
         });
-      } catch {
-        // Handled below by advancing plan if runForChannel didn't roll past plan.day
-      }
-    } else {
-      if (rec?.status === "claimed" && rec.final) {
         const nextPlan = this.ensureChannelPlan(channelId, { targetDay: tomorrow, forceReroll: true });
         this.armTimerForChannel(channelId, nextPlan);
-        return;
       }
-
-      const auth = await admin
-        .getAuthStatus()
-        .catch(() => ({ authenticated: false, accountLabel: "" }));
-      if (!auth.authenticated) {
-        // Unadapted or logged-out channel: advance silently to tomorrow without recording bogus failure
-        const nextPlan = this.ensureChannelPlan(channelId, { targetDay: tomorrow, forceReroll: true });
-        this.armTimerForChannel(channelId, nextPlan);
-        return;
-      }
-
-      try {
-        await this.runForChannel(channelId, { action: "claim" });
-      } catch {
-        // Handled below by advancing plan if runForChannel didn't roll past plan.day
-      }
-    }
-    const afterPlan = this.config.getCheckinChannelPlan(channelId);
-    if (!afterPlan || (afterPlan.day <= plan.day && !afterPlan.fired)) {
-      this.config.setCheckinChannelPlan(channelId, {
-        day: plan.day,
-        scheduledAtMs: plan.scheduledAtMs,
-        fired: true,
-      });
-      const nextPlan = this.ensureChannelPlan(channelId, { targetDay: tomorrow, forceReroll: true });
-      if (this.schedulerActive) {
-        this.armTimerForChannel(channelId, nextPlan);
-      }
+    } finally {
+      this.inFlight.delete(channelId);
     }
   }
 
   /** Persists legacy global daily slot (kept for compatibility). */
   ensureDailyPlan(): { day: string; scheduledAtMs: number; fired: boolean } {
     const sched = this.config.getCheckinSchedule();
-    const day = formatDayInTz(this.now(), sched.timezone || "Asia/Shanghai");
+    const tz = sched.timezone || "Asia/Shanghai";
+    const day = formatDayInTz(this.now(), tz);
     const existing = this.config.getCheckinDailyPlan();
     if (existing && existing.day === day) return existing;
     const plan = {
       day,
-      scheduledAtMs: computeTodayScheduledAtMs(day, sched.time, sched.randomWindowMinutes, this.random()),
+      scheduledAtMs: computeTodayScheduledAtMs(day, sched.time, sched.randomWindowMinutes, this.random(), tz),
       fired: false,
     };
     this.config.setCheckinDailyPlan(plan);

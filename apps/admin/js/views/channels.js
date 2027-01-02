@@ -2,6 +2,16 @@ import { apiDelete, apiGet, apiPost, apiPut } from "../api.js";
 import { escHtml, renderQuotaBlock } from "../format.js";
 import { brandIcon } from "../icons.js";
 
+function safeAuthUrl(rawUrl) {
+  if (typeof rawUrl !== "string") return "";
+  try {
+    const u = new URL(rawUrl);
+    return u.protocol === "https:" || u.protocol === "http:" ? u.href : "";
+  } catch {
+    return "";
+  }
+}
+
 function formatNextCheckin(ms) {
   const parts = new Intl.DateTimeFormat("zh-CN", {
     timeZone: "Asia/Shanghai",
@@ -57,7 +67,10 @@ export async function mount(root, ctx, refreshTry = 0) {
       }).join("") : `<div class="card card-pad muted" style="grid-column:1/-1;text-align:center;">暂未添加渠道，点击右上角「添加渠道」</div>`}
     </div>`;
 
-  root.querySelector("#ch-probe-all").onclick = async () => { await apiPost("/channels/probe"); ctx.toast("全部渠道探测完成"); mount(root, ctx); };
+  root.querySelector("#ch-probe-all").onclick = async () => {
+    try { await apiPost("/channels/probe"); ctx.toast("全部渠道探测完成"); mount(root, ctx); }
+    catch (err) { ctx.toast(err.message); }
+  };
   root.querySelector("#ch-add").onclick = () => {
     ctx.openModal("添加渠道", `<div class="provider-grid">${catalog.map((p) => {
       const added = p.singleton && channels.some((c) => c.catalogId === p.id);
@@ -82,41 +95,54 @@ export async function mount(root, ctx, refreshTry = 0) {
         };
         return;
       }
-      await apiPost("/channels", { catalogId: id });
-      ctx.closeModal(); ctx.toast("已添加渠道"); mount(root, ctx);
+      try {
+        await apiPost("/channels", { catalogId: id });
+        ctx.closeModal(); ctx.toast("已添加渠道"); mount(root, ctx);
+      } catch (err) { ctx.toast(err.message); }
     }));
   };
 
   root.querySelectorAll("[data-tg]").forEach((b) => b.onclick = async () => {
     const c = channels.find((x) => x.id === b.dataset.tg);
-    await apiPut(`/channels/${encodeURIComponent(c.id)}/settings`, { enabled: !c.enabled }); mount(root, ctx);
+    try { await apiPut(`/channels/${encodeURIComponent(c.id)}/settings`, { enabled: !c.enabled }); mount(root, ctx); }
+    catch (err) { ctx.toast(err.message); }
   });
   root.querySelectorAll("[data-aci]").forEach((b) => b.onclick = async () => {
     const c = channels.find((x) => x.id === b.dataset.aci);
-    await apiPut(`/channels/${encodeURIComponent(c.id)}/settings`, { autoCheckin: !c.autoCheckin }); mount(root, ctx);
+    try { await apiPut(`/channels/${encodeURIComponent(c.id)}/settings`, { autoCheckin: !c.autoCheckin }); mount(root, ctx); }
+    catch (err) { ctx.toast(err.message); }
   });
   root.querySelectorAll("[data-ci]").forEach((b) => b.onclick = async () => {
-    await apiPost(`/channels/${encodeURIComponent(b.dataset.ci)}/checkin`, { action: "claim" }); ctx.toast("签到已完成"); mount(root, ctx);
+    try { await apiPost(`/channels/${encodeURIComponent(b.dataset.ci)}/checkin`, { action: "claim" }); ctx.toast("签到已完成"); mount(root, ctx); }
+    catch (err) { ctx.toast(err.message); }
   });
   root.querySelectorAll("[data-launch]").forEach((b) => b.onclick = () => {
     const id = b.dataset.launch;
     ctx.openModal("唤起 PhanthyWork 桌面端", `<div class="notice-strip amber"><span>手动唤起仅打开 PhanthyWork 桌面端，不会自动关闭；若开启卡片上的「自动」开关，则每天定时在未运行时后台静默拉起 60 秒后自动关闭（已在运行时自动跳过，不影响正在使用的窗口）。</span></div>`, `<button class="btn" id="ph-no">取消</button><button class="btn btn-primary" id="ph-ok">确认唤起</button>`);
     document.getElementById("ph-no").onclick = ctx.closeModal;
     document.getElementById("ph-ok").onclick = async () => {
-      await apiPost(`/channels/${encodeURIComponent(id)}/checkin`, { action: "claim", confirmDesktopLaunch: true });
-      ctx.closeModal(); ctx.toast("已唤起桌面端"); mount(root, ctx);
+      try {
+        await apiPost(`/channels/${encodeURIComponent(id)}/checkin`, { action: "claim", confirmDesktopLaunch: true });
+        ctx.closeModal(); ctx.toast("已唤起桌面端"); mount(root, ctx);
+      } catch (err) { ctx.toast(err.message); }
     };
   });
-  root.querySelectorAll("[data-cd]").forEach((b) => b.onclick = async () => { await apiDelete(`/cooldowns/${encodeURIComponent(b.dataset.cd)}`); ctx.toast("已解除冷却"); mount(root, ctx); });
+  root.querySelectorAll("[data-cd]").forEach((b) => b.onclick = async () => {
+    try { await apiDelete(`/cooldowns/${encodeURIComponent(b.dataset.cd)}`); ctx.toast("已解除冷却"); mount(root, ctx); }
+    catch (err) { ctx.toast(err.message); }
+  });
   root.querySelectorAll("[data-probe]").forEach((b) => b.onclick = async () => {
-    const r = await apiPost("/channels/probe", { channelId: b.dataset.probe });
-    const item = r.results?.[0];
-    ctx.toast(item?.ok ? `探测正常 · ${item.latencyMs}ms` : `探测失败: ${item?.message || ""}`);
+    try {
+      const r = await apiPost("/channels/probe", { channelId: b.dataset.probe });
+      const item = r.results?.[0];
+      ctx.toast(item?.ok ? `探测正常 · ${item.latencyMs}ms` : `探测失败: ${item?.message || ""}`);
+    } catch (err) { ctx.toast(err.message); }
   });
   root.querySelectorAll("[data-cfg]").forEach((b) => b.onclick = () => {
     const c = channels.find((x) => x.id === b.dataset.cfg);
     let pollTimer = null;
     const stopPoll = () => { if (pollTimer) { clearInterval(pollTimer); pollTimer = null; } };
+    ctx.onUnmount?.(stopPoll);
     const EXTRA_SECTION_HANDLERS = {
       trae_bridge: {
         render: (ch) => {
@@ -211,13 +237,16 @@ export async function mount(root, ctx, refreshTry = 0) {
         },
       },
       workbuddy_oauth: {
-        render: (ch) => `<div class="kv-row"><span class="kv-k">CodeBuddy CLI</span><span class="kv-v">${ch.extra.cliInstalled ? escHtml(`${ch.extra.cliPath || ""} (${ch.extra.cliVersion || "cli"})`) : "未检测到 codebuddy CLI"}</span></div>
+        render: (ch) => {
+          const authHref = safeAuthUrl(ch.extra.cloudAuthUrl);
+          return `<div class="kv-row"><span class="kv-k">CodeBuddy CLI</span><span class="kv-v">${ch.extra.cliInstalled ? escHtml(`${ch.extra.cliPath || ""} (${ch.extra.cliVersion || "cli"})`) : "未检测到 codebuddy CLI"}</span></div>
           <div class="kv-row"><span class="kv-k">云端授权（额度/签到）</span><span class="kv-v" id="cd-wb-status">${ch.extra.cloudAuthorized ? `已授权 · ${escHtml(ch.extra.cloudNickname || "已连接")}` : ch.extra.cloudPending ? "等待浏览器完成授权…" : ch.extra.cloudExpired ? "已过期，请重新授权" : "未授权"}</span></div>
-          <div id="cd-wb-url" style="margin-top:8px;font-size:11.5px;word-break:break-all;">${ch.extra.cloudAuthUrl ? `<a href="${escHtml(ch.extra.cloudAuthUrl)}" target="_blank" rel="noopener">点击打开官方授权页面</a>` : ""}</div>
+          <div id="cd-wb-url" style="margin-top:8px;font-size:11.5px;word-break:break-all;">${authHref ? `<a href="${escHtml(authHref)}" target="_blank" rel="noopener">点击打开官方授权页面</a>` : ""}</div>
           <div style="margin-top:10px;display:flex;gap:8px;">
             <button class="btn" id="cd-wb-oauth" style="flex:1;">${ch.extra.cloudAuthorized ? "重新授权登录" : "云端 OAuth 授权登录"}</button>
             ${ch.extra.cloudAuthorized ? `<button class="btn btn-danger" id="cd-wb-revoke">撤销云端授权</button>` : ""}
-          </div>`,
+          </div>`;
+        },
         bind: (ch) => {
           const startPolling = () => {
             stopPoll();
@@ -244,10 +273,13 @@ export async function mount(root, ctx, refreshTry = 0) {
           document.getElementById("cd-wb-oauth")?.addEventListener("click", async () => {
             try {
               const r = await apiPost(`/channels/${encodeURIComponent(ch.id)}/action`, { action: "start_oauth" });
+              const safeUrl = safeAuthUrl(r.authUrl);
               const urlBox = document.getElementById("cd-wb-url");
-              if (r.authUrl && urlBox) {
-                urlBox.innerHTML = `<a href="${escHtml(r.authUrl)}" target="_blank" rel="noopener">点击打开官方授权页面</a>`;
-                window.open(r.authUrl, "_blank", "noopener");
+              if (safeUrl && urlBox) {
+                urlBox.innerHTML = `<a href="${escHtml(safeUrl)}" target="_blank" rel="noopener">点击打开官方授权页面</a>`;
+                window.open(safeUrl, "_blank", "noopener");
+              } else if (r.authUrl) {
+                ctx.toast("授权链接协议不受支持");
               }
               const el = document.getElementById("cd-wb-status");
               if (el) el.textContent = "等待浏览器完成授权…";
@@ -281,17 +313,23 @@ export async function mount(root, ctx, refreshTry = 0) {
       <div class="kv-row"><span class="kv-k">支持原生 HTTP 工具</span><span class="kv-v">${c.nativeHttp ? "是" : "否"}</span></div>
       ${c.baseUrl ? `<div class="kv-row"><span class="kv-k">Base URL</span><span class="kv-v">${escHtml(c.baseUrl)}</span></div>` : ""}
       ${extraHandler ? extraHandler.render(c) : ""}
-    </div>`, `<button class="btn btn-danger" id="cd-rm" style="margin-right:auto;">移除渠道</button><button class="btn btn-primary" id="cd-ok">完成</button>`);
-    document.getElementById("cd-ok").onclick = () => { stopPoll(); ctx.closeDrawer(); };
+    </div>`, `<button class="btn btn-danger" id="cd-rm" style="margin-right:auto;">移除渠道</button><button class="btn btn-primary" id="cd-ok">完成</button>`, stopPoll);
+    document.getElementById("cd-ok").onclick = () => { ctx.closeDrawer(); };
     extraHandler?.bind(c);
-    document.getElementById("cd-rm").onclick = async () => { stopPoll(); await apiDelete(`/channels/${encodeURIComponent(c.id)}`); ctx.closeDrawer(); ctx.toast("已移除渠道"); mount(root, ctx); };
+    document.getElementById("cd-rm").onclick = async () => {
+      try {
+        await apiDelete(`/channels/${encodeURIComponent(c.id)}`);
+        ctx.closeDrawer(); ctx.toast("已移除渠道"); mount(root, ctx);
+      } catch (err) { ctx.toast(err.message); }
+    };
   });
 
   if (data.pendingRefresh && refreshTry < 3) {
-    setTimeout(() => {
+    const t = setTimeout(() => {
       if (ctx.isCurrent && !ctx.isCurrent()) return;
       if (document.querySelector(".modal-backdrop.open,.drawer-backdrop.open")) return;
       void mount(root, ctx, refreshTry + 1);
     }, 1800);
+    ctx.onUnmount?.(() => clearTimeout(t));
   }
 }

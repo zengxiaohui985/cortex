@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { existsSync, mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { getPlatformAdapter, type ServiceContext } from "@cortex/platform";
 
@@ -14,6 +15,31 @@ function configuredPort(): number {
   if (raw) {
     const parsed = Number(raw);
     if (Number.isInteger(parsed) && parsed > 0 && parsed <= 65535) return parsed;
+  }
+  const dbPath = join(DATA_DIR, "cortex.db");
+  if (existsSync(dbPath)) {
+    let db: DatabaseSync | null = null;
+    try {
+      db = new DatabaseSync(dbPath, { readOnly: true });
+      const row = db
+        .prepare("SELECT value FROM settings WHERE key = 'listen_address'")
+        .get() as { value?: string } | undefined;
+      if (row?.value) {
+        const m = /:(\d+)$/.exec(row.value.trim());
+        if (m) {
+          const parsed = Number(m[1]);
+          if (Number.isInteger(parsed) && parsed > 0 && parsed <= 65535) return parsed;
+        }
+      }
+    } catch {
+      // ignore unreadable DB and fall back to default port
+    } finally {
+      try {
+        db?.close();
+      } catch {
+        // ignore
+      }
+    }
   }
   return 3425;
 }

@@ -15,11 +15,15 @@ export const PAGE_BRIDGE_SRC = `(() => {
     pending: new Map(),
     streamIdByReq: new Map(),
     reqByStreamId: new Map(),
+    streamTimers: new Map(),
     earlyChunks: new Map(),
     cmdLog: [],
     otherReqs: [],
     connected: true,
   };
+  const STREAM_IDLE_MS = 120000;
+  const MAX_EARLY_STREAMS = 32;
+  const MAX_EARLY_FRAMES = 256;
   const ALLOWED_EXEC_COMMANDS = new Set([
     "icube.common.commands.tooling.getConfigurationValue",
     "icube.common.commands.tooling.getHubClientInfo",
@@ -34,15 +38,37 @@ export const PAGE_BRIDGE_SRC = `(() => {
     try { if (typeof window.__traeBridgePush === "function") window.__traeBridgePush(JSON.stringify(obj)); } catch {}
   };
   const cleanupStream = (reqId, sid) => {
+    if (reqId !== undefined) {
+      const t = state.streamTimers.get(reqId);
+      if (t) { clearTimeout(t); state.streamTimers.delete(reqId); }
+      if (!sid) sid = state.streamIdByReq.get(reqId);
+      state.streamIdByReq.delete(reqId);
+    }
     if (sid) state.reqByStreamId.delete(sid);
-    if (reqId !== undefined) state.streamIdByReq.delete(reqId);
+  };
+  const armStreamIdleTimer = (reqId) => {
+    if (reqId === undefined) return;
+    const prev = state.streamTimers.get(reqId);
+    if (prev) clearTimeout(prev);
+    const t = setTimeout(() => {
+      state.streamTimers.delete(reqId);
+      push({ type: "error", reqId, error: { message: "stream idle timeout" } });
+      cleanupStream(reqId);
+    }, STREAM_IDLE_MS);
+    state.streamTimers.set(reqId, t);
   };
   const handleStreamFrame = (sid, msg, rawP, meta) => {
     let reqId = state.reqByStreamId.get(sid);
     if (reqId === undefined) {
+      if (!state.earlyChunks.has(sid) && state.earlyChunks.size >= MAX_EARLY_STREAMS) {
+        const oldest = state.earlyChunks.keys().next().value;
+        if (oldest !== undefined) state.earlyChunks.delete(oldest);
+      }
       const arr = state.earlyChunks.get(sid) || [];
-      arr.push([msg, rawP, meta]);
-      state.earlyChunks.set(sid, arr);
+      if (arr.length < MAX_EARLY_FRAMES) {
+        arr.push([msg, rawP, meta]);
+        state.earlyChunks.set(sid, arr);
+      }
       return;
     }
     if (rawP && rawP.error) {
@@ -52,6 +78,7 @@ export const PAGE_BRIDGE_SRC = `(() => {
       push({ type: "end", reqId });
       cleanupStream(reqId, sid);
     } else {
+      armStreamIdleTimer(reqId);
       const payload = rawP && typeof rawP === "object" && "data" in rawP ? rawP.data : rawP;
       push({ type: "data", reqId, data: payload });
     }
@@ -139,6 +166,7 @@ export const PAGE_BRIDGE_SRC = `(() => {
         if (typeof sid === "string" && sid) {
           state.reqByStreamId.set(sid, p.reqId);
           state.streamIdByReq.set(p.reqId, sid);
+          armStreamIdleTimer(p.reqId);
           const early = state.earlyChunks.get(sid) || [];
           state.earlyChunks.delete(sid);
           for (const [m2, r2, mt2] of early) handleStreamFrame(sid, m2, r2, mt2);
@@ -163,8 +191,21 @@ export const PAGE_BRIDGE_SRC = `(() => {
   });
   conn.on("disconnect", () => {
     state.connected = false;
-    for (const p of state.pending.values()) { clearTimeout(p.timer); p.reject(new Error("ahaIpc disconnected")); }
+    for (const p of state.pending.values()) {
+      clearTimeout(p.timer);
+      if (p.isStream) {
+        push({ type: "error", reqId: p.reqId, error: { message: "ahaIpc disconnected" } });
+        cleanupStream(p.reqId);
+      } else {
+        p.reject(new Error("ahaIpc disconnected"));
+      }
+    }
     state.pending.clear();
+    for (const [reqId, sid] of Array.from(state.streamIdByReq.entries())) {
+      push({ type: "error", reqId, error: { message: "ahaIpc disconnected" } });
+      cleanupStream(reqId, sid);
+    }
+    state.earlyChunks.clear();
   });
   window.__traeBridge = {
     version: 5,

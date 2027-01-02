@@ -6,10 +6,15 @@ let selectedId = "opencode";
 
 export async function mount(root, ctx) {
   const [cData, rData] = await Promise.all([apiGet("/clients"), apiGet("/routes")]);
+  if (ctx.isCurrent && !ctx.isCurrent()) return;
   const clients = cData.items || [];
   const routes = rData.items || [];
   const port = cData.port || 3425;
   const agent = clients.find((a) => a.id === selectedId) || clients[0];
+  if (!agent) {
+    root.innerHTML = '<div class="page-header"><h1 class="page-title">客户端</h1></div><div class="card card-pad muted">暂无客户端配置</div>';
+    return;
+  }
 
   const renderRight = () => {
     if (!agent) return "";
@@ -124,11 +129,13 @@ export async function mount(root, ctx) {
   root.querySelectorAll("[data-ag]").forEach((el) => el.addEventListener("click", () => { selectedId = el.dataset.ag; mount(root, ctx); }));
   root.querySelectorAll("[data-copy]").forEach((el) => el.addEventListener("click", () => ctx.copy(el.dataset.copy)));
   root.querySelector("#btn-copy-real")?.addEventListener("click", async () => {
-    const r = agent.keyId
-      ? await apiPost(`/keys/${agent.keyId}/reveal`)
-      : await apiPost(`/clients/${agent.id}/ensure-key`);
-    if (r.keyId) agent.keyId = r.keyId;
-    ctx.copy(r.key);
+    try {
+      const r = agent.keyId
+        ? await apiPost(`/keys/${agent.keyId}/reveal`)
+        : await apiPost(`/clients/${agent.id}/ensure-key`);
+      if (r.keyId) agent.keyId = r.keyId;
+      ctx.copy(r.key);
+    } catch (err) { ctx.toast(err.message); }
   });
   root.querySelectorAll("[data-sync]").forEach((el) => el.addEventListener("click", () => {
     const name = el.dataset.sync;

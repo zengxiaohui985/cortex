@@ -187,14 +187,14 @@ export async function discoverAgyCli(
   const now = Date.now();
   if (!opts?.forceRefresh) {
     const cached = cliDiscoverCache.get(cacheKey);
-    if (cached && cached.expiresAt > now) {
+    if (cached && cached.value && cached.expiresAt > now) {
       return cached.value;
     }
   }
 
   const bin = locateAgyBinary(override);
   if (!bin) {
-    cliDiscoverCache.set(cacheKey, { value: null, expiresAt: now + 15_000 });
+    cliDiscoverCache.delete(cacheKey);
     return null;
   }
 
@@ -734,6 +734,7 @@ export class AgyAcpSession implements AgyAcpSessionLike {
   private stdoutBuffer = "";
   private stderrTail = "";
   private closed = false;
+  private closePromise: Promise<void> | null = null;
   private activeTurn: {
     content: string;
     reasoning: string;
@@ -914,6 +915,7 @@ export class AgyAcpSession implements AgyAcpSessionLike {
   }
 
   private attachStreams(): void {
+    this.proc.stdin?.on("error", () => {});
     this.proc.stdout?.on("data", (chunk: Buffer) => {
       this.handleStdoutChunk(chunk);
     });
@@ -1312,6 +1314,12 @@ export class AgyAcpSession implements AgyAcpSessionLike {
         stopReason,
         usage: turnState.usage,
       };
+    } catch (err) {
+      if (err instanceof CortexError && err.code === "timeout" && !turnState.aborted) {
+        turnState.aborted = true;
+        this.notify("session/cancel", { sessionId: this.sessionId });
+      }
+      throw err;
     } finally {
       options?.signal?.removeEventListener("abort", onSignalAbort);
       if (this.activeTurn === turnState) {
@@ -1320,7 +1328,14 @@ export class AgyAcpSession implements AgyAcpSessionLike {
     }
   }
 
-  async close(): Promise<void> {
+  close(): Promise<void> {
+    if (!this.closePromise) {
+      this.closePromise = this.closeOnce();
+    }
+    return this.closePromise;
+  }
+
+  private async closeOnce(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
     const sid = this.sessionId;
@@ -1348,16 +1363,13 @@ export class AgyAcpSession implements AgyAcpSessionLike {
       // ignore
     }
     if (this.proc.exitCode === null && this.proc.signalCode === null) {
-      try {
-        this.proc.kill("SIGTERM");
-      } catch {
-        // ignore
-      }
+      const pf = getPlatformAdapter();
       await new Promise<void>((resolve) => {
         const timer = setTimeout(() => {
           try {
             if (this.proc.exitCode === null && this.proc.signalCode === null) {
-              this.proc.kill("SIGKILL");
+              if (this.proc.pid) pf.process.killProcessTree(this.proc.pid, "SIGKILL");
+              else this.proc.kill("SIGKILL");
             }
           } catch {
             // ignore
@@ -1369,6 +1381,13 @@ export class AgyAcpSession implements AgyAcpSessionLike {
           clearTimeout(timer);
           resolve();
         });
+        try {
+          if (this.proc.pid) pf.process.killProcessTree(this.proc.pid, "SIGTERM");
+          else this.proc.kill("SIGTERM");
+        } catch {
+          clearTimeout(timer);
+          resolve();
+        }
       });
     }
     await rm(this.cwd, { recursive: true, force: true }).catch(() => {});

@@ -2,9 +2,9 @@ import { CortexError } from "@cortex/contracts";
 import { assertNotSelfLoopUrl } from "@cortex/privacy";
 import { assertSafeEffortFieldPath } from "@cortex/protocol";
 import {
+  hydrateChannels,
   readJsonBody,
   sendJson,
-  withSoftBudget,
   type AdminRouteHandler,
 } from "./context.ts";
 
@@ -35,76 +35,10 @@ export const handleChannelRoutes: AdminRouteHandler = async ({
       return true;
     }
 
-    const chMetrics = deps.requests.getChannelMetrics(7);
-    const openAIById = new Map(deps.config.listOpenAIInstances().map((x) => [x.id, x]));
-    const forceFresh = searchParams.get("fresh") === "1";
-    const budgetMs = forceFresh ? 15_000 : 500;
-    let pendingRefresh = false;
-
-    const items = await Promise.all(
-      added.map(async (row) => {
-        const b = deps.registry.get(row.channelId);
-        const admin = deps.registry.getAdmin(row.channelId);
-        const [authRes, quotaRes, extraRes] = await Promise.all([
-          admin
-            ? withSoftBudget(admin.getAuthStatus(), budgetMs, {
-                authenticated: false,
-                accountLabel: "正在检测登录态…",
-              })
-            : Promise.resolve({
-                value: { authenticated: false, accountLabel: "未连接" },
-                pending: false,
-              }),
-          withSoftBudget(deps.quota.getQuota(row.channelId), budgetMs, {
-            type: "usage_only" as const,
-            label: "加载中…",
-            detail: "正在后台拉取额度",
-          }),
-          admin?.getExtraStatus
-            ? withSoftBudget<Record<string, unknown> | undefined>(
-                admin.getExtraStatus(),
-                budgetMs,
-                undefined,
-              )
-            : Promise.resolve({ value: undefined, pending: false }),
-        ]);
-        if (authRes.pending || quotaRes.pending || extraRes.pending) pendingRefresh = true;
-        const auth = authRes.value;
-        const quota = quotaRes.value;
-        const extra = extraRes.value;
-        const cd = deps.pipeline.getCooldown(row.channelId);
-        const ci = deps.checkin.getStatusForChannel(row.channelId);
-        const modelCount = deps.config.listModelOverrides(row.channelId).length;
-        const oa = openAIById.get(row.channelId);
-        const metrics = chMetrics.get(row.channelId);
-        const cachedProbe = deps.probeCache.get(row.channelId);
-        return {
-          id: row.channelId,
-          catalogId: b?.descriptor.catalogId ?? "openai-custom",
-          name: b?.descriptor.name ?? row.channelId,
-          family: b?.descriptor.family ?? "OpenAI HTTP",
-          account: auth.accountLabel,
-          authenticated: auth.authenticated,
-          enabled: row.enabled,
-          status: cd ? "cooldown" : auth.authenticated ? "online" : "offline",
-          cooldownReason: cd?.reason ?? "",
-          cooldownLeftSec: cd ? Math.max(1, Math.round((cd.untilMs - Date.now()) / 1000)) : 0,
-          hostExec: b?.descriptor.hostExec ?? false,
-          nativeHttp: b?.descriptor.nativeHttp ?? true,
-          quota,
-          latency: metrics?.latencyMs ?? cachedProbe?.latencyMs ?? null,
-          successRate: metrics?.successRate ?? null,
-          modelCount,
-          checkinMode: b?.descriptor.checkinMode ?? "none",
-          autoCheckin: ci.autoCheckin,
-          checkinStatus: ci.checkinStatus,
-          checkinReward: ci.checkinReward,
-          nextCheckinAt: ci.nextCheckinAt,
-          ...(extra ? { extra } : {}),
-          ...(oa ? { baseUrl: oa.baseUrl, effortFieldPath: oa.effortFieldPath } : {}),
-        };
-      }),
-    );
+    const { items, pendingRefresh } = await hydrateChannels(deps, {
+      forceFresh: searchParams.get("fresh") === "1",
+      includeDetails: true,
+    });
     sendJson(res, 200, { items, catalog: deps.channelCatalog, pendingRefresh });
     return true;
   }
@@ -120,10 +54,17 @@ export const handleChannelRoutes: AdminRouteHandler = async ({
       if (!rawName || !baseUrl) {
         throw new CortexError("invalid_request", "自定义 OpenAI 渠道必须提供名称与 Base URL");
       }
+      const suffix = (rawName.startsWith("openai:") ? rawName.slice("openai:".length) : rawName).trim();
+      if (!suffix) {
+        throw new CortexError("invalid_request", "自定义 OpenAI 渠道名称不能为空");
+      }
       assertNotSelfLoopUrl(baseUrl, deps.listenPort);
       assertSafeEffortFieldPath(effortFieldPath);
-      const id = rawName.startsWith("openai:") ? rawName : `openai:${rawName}`;
-      const displayName = rawName.startsWith("openai:") ? rawName.slice("openai:".length) || rawName : rawName;
+      const id = `openai:${suffix}`;
+      if (deps.config.listOpenAIInstances().some((x) => x.id === id)) {
+        throw new CortexError("invalid_request", `渠道已存在: ${id}`, { httpStatus: 409 });
+      }
+      const displayName = suffix;
       const keyRef = apiKey ? `${id}:apiKey` : null;
       if (keyRef && apiKey) {
         await deps.secrets.set(keyRef, apiKey);
@@ -217,10 +158,21 @@ export const handleChannelRoutes: AdminRouteHandler = async ({
             : oa.effortFieldPath;
         assertNotSelfLoopUrl(nextBaseUrl, deps.listenPort);
         assertSafeEffortFieldPath(nextEffortFieldPath);
+        const prevOrigin = new URL(oa.baseUrl).origin;
+        const nextOrigin = new URL(nextBaseUrl).origin;
+        const originChanged = prevOrigin !== nextOrigin;
         let nextKeyRef = oa.keyRef;
         if (typeof body.apiKey === "string" && body.apiKey.trim()) {
           nextKeyRef = oa.keyRef || `${chId}:apiKey`;
           await deps.secrets.set(nextKeyRef, body.apiKey.trim());
+        } else if (body.clearApiKey === true || (originChanged && body.apiKey === "")) {
+          if (oa.keyRef) await deps.secrets.delete(oa.keyRef).catch(() => {});
+          nextKeyRef = null;
+        } else if (originChanged && oa.keyRef) {
+          throw new CortexError(
+            "invalid_request",
+            "修改上游域名（origin）时出于安全原因必须重新提供 API Key（或传空/clearApiKey=true 清空）",
+          );
         }
         deps.config.upsertOpenAIInstance({
           id: chId,
@@ -299,13 +251,15 @@ export const handleChannelRoutes: AdminRouteHandler = async ({
   const chDelMatch = /^\/channels\/([^/]+)$/.exec(sub);
   if (method === "DELETE" && chDelMatch) {
     const chId = decodeURIComponent(chDelMatch[1]);
+    deps.probeCache.delete(chId);
     deps.config.removeChannelSetting(chId);
     deps.config.deleteCheckinChannelPlan(chId);
     deps.checkin.rescheduleChannel(chId);
     if (chId.startsWith("openai:")) {
       deps.config.deleteOpenAIInstance(chId);
+      deps.config.deleteModelOverridesByBackend(chId);
       deps.onUnregisterChannel(chId);
-      await deps.secrets.delete(`${chId}:apiKey`);
+      await deps.secrets.delete(`${chId}:apiKey`).catch(() => {});
     }
     sendJson(res, 200, { ok: true });
     return true;

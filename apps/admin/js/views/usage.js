@@ -1,4 +1,4 @@
-import { apiGet } from "../api.js";
+import { apiGet, downloadApiFile } from "../api.js";
 import { escHtml, formatTokenCount } from "../format.js";
 
 let range = "1d";
@@ -108,7 +108,7 @@ function buildHeatmapHtml(activity) {
     </div>`;
 }
 
-function attachHeatmapTooltip(root, activity) {
+function attachHeatmapTooltip(root, activity, ctx) {
   document.getElementById("heat-tooltip")?.remove();
   const weeksEl = root.querySelector("#heat-weeks");
   if (!weeksEl || !activity) return;
@@ -170,10 +170,15 @@ function attachHeatmapTooltip(root, activity) {
     hide();
   };
   window.addEventListener("scroll", onScroll, true);
+  ctx?.onUnmount?.(() => {
+    tip.remove();
+    window.removeEventListener("scroll", onScroll, true);
+  });
 }
 
 export async function mount(root, ctx) {
   const data = await apiGet(`/usage?range=${range}&group=${group}`);
+  if (ctx.isCurrent && !ctx.isCurrent()) return;
   const act = data.activity || null;
   const actMeta = act
     ? `近 ${act.spanDays || 365} 天 · 活跃 ${act.activeDays || 0} 天 · 累计 ${formatTokenCount(act.totalTokens)} Token · 预估 ¥${(act.totalCostCny || 0).toFixed(2)}`
@@ -212,11 +217,15 @@ export async function mount(root, ctx) {
       <tbody>${data.items.map((r) => `<tr><td class="mono" style="font-weight:600;">${escHtml(r.name)}</td><td class="mono muted">${r.reqs}</td><td class="mono muted">${r.inp.toLocaleString()}</td><td class="mono muted">${r.out.toLocaleString()}</td><td class="mono muted">${(r.cached || 0).toLocaleString()}</td><td class="mono muted">${r.cachePct}%</td><td class="mono" style="text-align:right;">${r.costCny === null ? "—" : "¥" + r.costCny.toFixed(4)}</td></tr>`).join("") || '<tr><td colspan="7" class="muted" style="text-align:center;padding:24px;">暂无记录</td></tr>'}</tbody>
     </table></div></div>`;
 
-  attachHeatmapTooltip(root, act);
+  attachHeatmapTooltip(root, act, ctx);
   root.querySelectorAll("[data-ur]").forEach((b) => b.addEventListener("click", () => { range = b.dataset.ur; mount(root, ctx); }));
   root.querySelectorAll("[data-ug]").forEach((b) => b.addEventListener("click", () => { group = b.dataset.ug; mount(root, ctx); }));
-  root.querySelector("#u-exp").addEventListener("click", () => {
-    window.open(`/admin/api/usage/export?range=${range}`, "_blank");
-    ctx.toast("已开始导出 CSV");
+  root.querySelector("#u-exp").addEventListener("click", async () => {
+    try {
+      await downloadApiFile(`/usage/export?range=${range}`, `cortex-usage-${range}.csv`);
+      ctx.toast("已开始导出 CSV");
+    } catch (err) {
+      ctx.toast(err?.message || "导出失败");
+    }
   });
 }

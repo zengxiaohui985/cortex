@@ -22,6 +22,7 @@ export async function mount(root, ctx) {
 
   let loadSeq = 0;
   let searchTimer = null;
+  ctx.onUnmount?.(() => { if (searchTimer) clearTimeout(searchTimer); });
 
   const openDetail = (r) => {
     const d = r.decision || {};
@@ -78,12 +79,13 @@ export async function mount(root, ctx) {
           <td class="mono muted">${escHtml(d.effortReq || "—")} → ${escHtml(d.effortResolved || "—")}</td>
           <td class="mono muted">${(r.durationMs / 1000).toFixed(2)}s</td>
           <td>${r.status === "ok" ? '<span class="tag green">完成</span>' : '<span class="tag red">失败</span>'}</td>
-          <td style="text-align:right;" onclick="event.stopPropagation()"><button class="btn btn-ghost btn-sm" data-rdb="${escHtml(r.id)}">详情</button></td>
+          <td style="text-align:right;"><button class="btn btn-ghost btn-sm" data-rdb="${escHtml(r.id)}">详情</button></td>
         </tr>`;
       }).join("") || '<tr><td colspan="9" class="muted" style="text-align:center;padding:24px;">暂无请求记录</td></tr>'}</tbody>
     </table></div>${renderPagerHtml(pg, "requests")}`;
 
-    card.querySelectorAll("[data-rd],[data-rdb]").forEach((el) => el.onclick = () => {
+    card.querySelectorAll("[data-rd],[data-rdb]").forEach((el) => el.onclick = (e) => {
+      e.stopPropagation();
       const r = items.find((x) => x.id === (el.dataset.rd || el.dataset.rdb));
       if (r) openDetail(r);
     });

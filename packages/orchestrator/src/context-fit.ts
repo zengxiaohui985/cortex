@@ -1,27 +1,46 @@
 import type { CanonicalRequest } from "@cortex/contracts";
 
+function weightedTokenUnits(text: string): number {
+  let cjk = 0;
+  let total = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code >= 0x3000 && code <= 0x9fff) {
+      cjk += 1;
+    }
+    total += 1;
+  }
+  const nonCjk = total - cjk;
+  return cjk / 1.6 + nonCjk / 3.5;
+}
+
 export function estimateInputTokens(req: CanonicalRequest, calibrationFactor: number = 1.0): number {
-  let chars = 0;
+  let baseTokens = 0;
+  if (req.systemText) {
+    baseTokens += weightedTokenUnits(req.systemText);
+  }
   for (const m of req.messages) {
     if (typeof m.content === "string") {
-      chars += m.content.length;
+      baseTokens += weightedTokenUnits(m.content);
     } else if (Array.isArray(m.content)) {
       for (const p of m.content) {
-        if (p.type === "text" && p.text) chars += p.text.length;
-        else if (p.type === "image_url") chars += 1600; // conservative image token estimate
+        if (p.type === "text" && p.text) baseTokens += weightedTokenUnits(p.text);
+        else if (p.type === "image_url") baseTokens += 460; // ~1600 / 3.5 image token estimate
       }
+    }
+    if (m.reasoningContent) {
+      baseTokens += weightedTokenUnits(m.reasoningContent);
     }
     if (m.toolCalls) {
       for (const tc of m.toolCalls) {
-        chars += tc.name.length + tc.arguments.length + 16;
+        baseTokens += weightedTokenUnits(tc.name) + weightedTokenUnits(tc.arguments) + 5;
       }
     }
   }
   if (req.tools) {
-    chars += JSON.stringify(req.tools).length;
+    baseTokens += JSON.stringify(req.tools).length / 3.5;
   }
-  // Rough 3.5 chars/token heuristic multiplied by EMA calibration factor
-  const raw = Math.ceil(chars / 3.5) + req.messages.length * 4;
+  const raw = Math.ceil(baseTokens) + req.messages.length * 4;
   return Math.max(1, Math.ceil(raw * Math.max(0.95, calibrationFactor)));
 }
 

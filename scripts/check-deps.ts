@@ -93,6 +93,10 @@ function checkFile(fileAbs: string): void {
       continue;
     }
 
+    // packages/* must never import from apps/* or scripts/*
+    if (rel.startsWith("packages/") && (/(?:^|\/)apps\//.test(spec) || relTarget?.startsWith("apps/"))) {
+      violations.push(`${rel}: package must not import from apps ("${spec}")`);
+    }
     // runtime never imports scripts/
     if ((rel.startsWith("packages/") || rel.startsWith("apps/")) && /(?:^|\/)scripts\//.test(spec)) {
       violations.push(`${rel}: runtime must not import scripts ("${spec}")`);
@@ -201,14 +205,13 @@ function checkFile(fileAbs: string): void {
 }
 
 const extraPlatformFiles = [
-  path.join(ROOT, "packages/backends/src/families/trae/bridge-runtime/bridge.mjs"),
   path.join(ROOT, "scripts/service.ts"),
   path.join(ROOT, "scripts/run-tests.ts"),
 ];
 const files = [
-  ...walk(path.join(ROOT, "packages"), [".ts"]),
-  ...walk(path.join(ROOT, "apps/gateway/src"), [".ts"]),
-  ...walk(path.join(ROOT, "apps/admin/js"), [".js"]),
+  ...walk(path.join(ROOT, "packages"), [".ts", ".mjs", ".js"]),
+  ...walk(path.join(ROOT, "apps/gateway/src"), [".ts", ".mjs", ".js"]),
+  ...walk(path.join(ROOT, "apps/admin/js"), [".js", ".mjs"]),
   ...extraPlatformFiles.filter((p) => {
     try {
       return statSync(p).isFile();

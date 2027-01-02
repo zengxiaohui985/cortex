@@ -9,6 +9,16 @@ import {
 } from "@cortex/platform";
 import { readJsonBody, sendJson, type AdminRouteHandler } from "./context.ts";
 
+export const RESERVED_CLIENT_KEY_NAMES = new Set<string>([
+  "OpenCode",
+  "DSH",
+  "Claude Code",
+  "Codex",
+  "Trae",
+  "WorkBuddy 国内版",
+  "WorkBuddy 国际版",
+]);
+
 const CLI_CLIENT_DEFS: ReadonlyArray<{
   id: CliClientId;
   name: string;
@@ -125,9 +135,22 @@ export const handleClientRoutes: AdminRouteHandler = async ({ req, res, deps, me
     const realKey = (await deps.keys.revealKey(keySummary.id)) ?? "";
 
     const allRoutes = deps.config.listRoutes();
+    const routeSet = new Set(allRoutes.map((r) => r.name));
     const syncedNames = Array.isArray(body.syncedRoutes)
-      ? body.syncedRoutes.map(String)
+      ? body.syncedRoutes.map(String).filter((name) => routeSet.has(name))
       : allRoutes.map((r) => r.name);
+    const rawPrimary = typeof body.primaryRoute === "string" ? body.primaryRoute.trim() : "";
+    if (rawPrimary && !routeSet.has(rawPrimary)) {
+      throw new CortexError("invalid_request", `未知主力路由: ${rawPrimary}`, {
+        details: { param: "primaryRoute" },
+      });
+    }
+    const rawFast = typeof body.fastRoute === "string" ? body.fastRoute.trim() : "";
+    if (rawFast && !routeSet.has(rawFast)) {
+      throw new CortexError("invalid_request", `未知快速路由: ${rawFast}`, {
+        details: { param: "fastRoute" },
+      });
+    }
     const selectedRoutes = [];
     for (const r of allRoutes) {
       if (def.mode === "multi" && !syncedNames.includes(r.name)) continue;
@@ -164,8 +187,8 @@ export const handleClientRoutes: AdminRouteHandler = async ({ req, res, deps, me
       apiKey: realKey,
       routes: selectedRoutes,
       previousSyncedRoutes: prevPref?.syncedRoutes,
-      primaryRoute: String(body.primaryRoute || selectedRoutes[0]?.name || ""),
-      fastRoute: typeof body.fastRoute === "string" ? body.fastRoute : undefined,
+      primaryRoute: rawPrimary || selectedRoutes[0]?.name || "",
+      fastRoute: rawFast || undefined,
       setAsDefault: body.setAsDefault === true,
     };
 
@@ -188,8 +211,12 @@ export const handleClientRoutes: AdminRouteHandler = async ({ req, res, deps, me
 
   const clientRestoreMatch = /^\/clients\/([^/]+)\/restore-backup$/.exec(sub);
   if (method === "POST" && clientRestoreMatch) {
-    const clientId = clientRestoreMatch[1] as CliClientId;
-    const result = await restoreClientBackup(clientId);
+    const clientId = clientRestoreMatch[1];
+    const def = CLI_CLIENT_DEFS.find((c) => c.id === clientId);
+    if (!def) {
+      throw new CortexError("not_found", `未知或不支持配置恢复的客户端: ${clientId}`);
+    }
+    const result = await restoreClientBackup(def.id);
     sendJson(res, 200, result);
     return true;
   }

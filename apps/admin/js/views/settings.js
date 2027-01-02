@@ -3,6 +3,7 @@ import { escHtml, formatCheckinWindow } from "../format.js";
 
 export async function mount(root, ctx) {
   const s = await apiGet("/settings");
+  if (ctx.isCurrent && !ctx.isCurrent()) return;
   const ci = s.checkinSchedule;
   const sb = s.sandbox;
 
@@ -29,17 +30,33 @@ export async function mount(root, ctx) {
   };
   root.querySelector("#s-time").addEventListener("input", updatePv);
   root.querySelector("#s-win").addEventListener("input", updatePv);
-  root.querySelector("#s-port").onchange = async (e) => { await apiPut("/settings", { port: e.target.value }); ctx.toast("已保存（重启后生效）"); };
-  root.querySelector("#s-up").onclick = async () => { await apiPut("/settings", { checkinSchedule: { ...ci, autoOnStartup: !ci.autoOnStartup } }); mount(root, ctx); };
-  root.querySelector("#s-save-ci").onclick = async () => {
-    await apiPut("/settings", { checkinSchedule: { time: document.getElementById("s-time").value, randomWindowMinutes: Number(document.getElementById("s-win").value), autoOnStartup: ci.autoOnStartup } });
-    ctx.toast("已保存自动签到计划"); mount(root, ctx);
+  root.querySelector("#s-port").onchange = async (e) => {
+    try { await apiPut("/settings", { port: e.target.value }); ctx.toast("已保存（重启后生效）"); }
+    catch (err) { ctx.toast(err.message); }
   };
-  root.querySelector("#s-sb").onchange = async (e) => { await apiPut("/settings", { sandbox: { ...sb, mode: e.target.value } }); ctx.toast("已更新沙箱模式"); };
-  root.querySelector("#s-net").onclick = async () => { await apiPut("/settings", { sandbox: { ...sb, networkAccess: !sb.networkAccess } }); mount(root, ctx); };
+  root.querySelector("#s-up").onclick = async () => {
+    try { await apiPut("/settings", { checkinSchedule: { ...ci, autoOnStartup: !ci.autoOnStartup } }); mount(root, ctx); }
+    catch (err) { ctx.toast(err.message); }
+  };
+  root.querySelector("#s-save-ci").onclick = async () => {
+    try {
+      await apiPut("/settings", { checkinSchedule: { time: document.getElementById("s-time").value, randomWindowMinutes: Number(document.getElementById("s-win").value), autoOnStartup: ci.autoOnStartup } });
+      ctx.toast("已保存自动签到计划"); mount(root, ctx);
+    } catch (err) { ctx.toast(err.message); }
+  };
+  root.querySelector("#s-sb").onchange = async (e) => {
+    try { await apiPut("/settings", { sandbox: { ...sb, mode: e.target.value } }); ctx.toast("已更新沙箱模式"); }
+    catch (err) { ctx.toast(err.message); }
+  };
+  root.querySelector("#s-net").onclick = async () => {
+    try { await apiPut("/settings", { sandbox: { ...sb, networkAccess: !sb.networkAccess } }); mount(root, ctx); }
+    catch (err) { ctx.toast(err.message); }
+  };
   root.querySelector("#s-doc").onclick = async () => {
-    const d = await apiGet("/doctor");
-    ctx.openModal("cortex doctor", `<div class="kv-list">${d.items.map((i) => `<div class="kv-row"><span class="kv-k">${escHtml(i.name)}</span><span class="tag ${i.ok ? "green" : "amber"}">${escHtml(i.detail)}</span></div>`).join("")}</div>`, '<button class="btn btn-primary" id="doc-ok">完成</button>');
-    document.getElementById("doc-ok").onclick = ctx.closeModal;
+    try {
+      const d = await apiGet("/doctor");
+      ctx.openModal("cortex doctor", `<div class="kv-list">${d.items.map((i) => `<div class="kv-row"><span class="kv-k">${escHtml(i.name)}</span><span class="tag ${i.ok ? "green" : "amber"}">${escHtml(i.detail)}</span></div>`).join("")}</div>`, '<button class="btn btn-primary" id="doc-ok">完成</button>');
+      document.getElementById("doc-ok").onclick = ctx.closeModal;
+    } catch (err) { ctx.toast(err.message); }
   };
 }

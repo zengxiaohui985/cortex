@@ -1,11 +1,12 @@
-import { existsSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { constants as fsConstants, existsSync } from "node:fs";
 import {
-  chmod,
-  copyFile,
+  lstat,
   mkdir,
   open,
   readdir,
   readFile,
+  rm,
   unlink,
 } from "node:fs/promises";
 import os from "node:os";
@@ -101,6 +102,9 @@ export function stripJsonc(input: string): string {
     if (ch === "/" && next === "*") {
       i += 2;
       while (i < input.length && !(input[i] === "*" && input[i + 1] === "/")) i += 1;
+      if (i >= input.length) {
+        throw new Error("unclosed block comment /*");
+      }
       i += 2;
       continue;
     }
@@ -192,23 +196,37 @@ function mergeJsonClient(
 
   // OpenCode & DSH: ONLY patch provider.<providerKey> (+ optional top-level model)
   const providerKey = input.providerKey || "cortex";
+  if (
+    providerKey === "__proto__" ||
+    providerKey === "constructor" ||
+    providerKey === "prototype"
+  ) {
+    throw new CortexError("invalid_request", `非法 providerKey: ${providerKey}`);
+  }
   const providerName = input.providerName || "Cortex";
-  const prevProviders =
+  const prevProviders: Record<string, unknown> = Object.assign(
+    Object.create(null) as Record<string, unknown>,
     root.provider && typeof root.provider === "object" && !Array.isArray(root.provider)
-      ? { ...(root.provider as Record<string, unknown>) }
-      : {};
+      ? (root.provider as Record<string, unknown>)
+      : {},
+  );
+  const existingProviderRaw = Object.hasOwn(prevProviders, providerKey)
+    ? prevProviders[providerKey]
+    : undefined;
   const existingProvider =
-    prevProviders[providerKey] &&
-    typeof prevProviders[providerKey] === "object" &&
-    !Array.isArray(prevProviders[providerKey])
-      ? (prevProviders[providerKey] as Record<string, unknown>)
+    existingProviderRaw &&
+    typeof existingProviderRaw === "object" &&
+    !Array.isArray(existingProviderRaw)
+      ? (existingProviderRaw as Record<string, unknown>)
       : {};
-  const existingModels =
+  const existingModels: Record<string, unknown> = Object.assign(
+    Object.create(null) as Record<string, unknown>,
     existingProvider.models &&
-    typeof existingProvider.models === "object" &&
-    !Array.isArray(existingProvider.models)
-      ? { ...(existingProvider.models as Record<string, unknown>) }
-      : {};
+      typeof existingProvider.models === "object" &&
+      !Array.isArray(existingProvider.models)
+      ? (existingProvider.models as Record<string, unknown>)
+      : {},
+  );
   const prevSyncedSet = new Set(input.previousSyncedRoutes ?? []);
   const nextRouteNames = new Set(input.routes.map((r) => r.name));
   // Preserve historical custom models; only remove previously synced routes unchecked now.
@@ -217,8 +235,14 @@ function mergeJsonClient(
       delete existingModels[oldName];
     }
   }
-  const modelsMap: Record<string, unknown> = { ...existingModels };
+  const modelsMap: Record<string, unknown> = Object.assign(
+    Object.create(null) as Record<string, unknown>,
+    existingModels,
+  );
   for (const r of input.routes) {
+    if (r.name === "__proto__" || r.name === "constructor" || r.name === "prototype") {
+      throw new CortexError("invalid_request", `非法路由名称: ${r.name}`);
+    }
     if (input.clientId === "opencode") {
       const limit: Record<string, number> = {};
       if (r.contextWindow) limit.context = r.contextWindow;
@@ -442,6 +466,67 @@ function validateTomlSyntax(raw: string, targetPath: string): string[] {
   return lines;
 }
 
+function escapeTomlBasicString(val: string): string {
+  let out = "";
+  for (let i = 0; i < val.length; i += 1) {
+    const ch = val[i];
+    const code = val.charCodeAt(i);
+    if (ch === "\\") out += "\\\\";
+    else if (ch === '"') out += '\\"';
+    else if (ch === "\b") out += "\\b";
+    else if (ch === "\t") out += "\\t";
+    else if (ch === "\n") out += "\\n";
+    else if (ch === "\f") out += "\\f";
+    else if (ch === "\r") out += "\\r";
+    else if (code < 0x20 || code === 0x7f) {
+      out += `\\u${code.toString(16).padStart(4, "0")}`;
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
+
+function isTomlTableHeaderLine(trimmed: string): string | null {
+  if (!trimmed.startsWith("[")) return null;
+  let inQuote: '"' | "'" | null = null;
+  let headerEnd = -1;
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const ch = trimmed[i];
+    if (inQuote) {
+      if (inQuote === '"' && ch === "\\") {
+        i += 1;
+      } else if (ch === inQuote) {
+        inQuote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      inQuote = ch;
+    } else if (ch === "#") {
+      break;
+    } else if (ch === "]") {
+      headerEnd = i;
+    }
+  }
+  if (headerEnd === -1) return null;
+  const candidate = trimmed.slice(0, headerEnd + 1).trim();
+  if (candidate.startsWith("[[") && candidate.endsWith("]]")) {
+    return candidate.slice(2, -2).trim();
+  }
+  if (candidate.startsWith("[") && candidate.endsWith("]")) {
+    return candidate.slice(1, -1).trim();
+  }
+  return null;
+}
+
+function isCortexProviderSectionHeader(headerInner: string): boolean {
+  const parts = headerInner
+    .split(".")
+    .map((p) => p.trim().replace(/^(['"])(.*)\1$/, "$2").toLowerCase());
+  return parts[0] === "model_providers" && parts[1] === "cortex";
+}
+
 /**
  * Validates and merges `[model_providers.cortex]` into Codex config.toml
  * without touching other sections or comments.
@@ -455,33 +540,106 @@ function mergeCodexToml(
   const raw = existingRaw ?? "";
   const lines = validateTomlSyntax(raw, targetPath);
 
-  // Strip any existing [model_providers.cortex] and its child sub-tables while keeping everything else verbatim
+  // Strip any existing [model_providers.cortex] and its child sub-tables while tracking multiline state
   const keptLines: string[] = [];
   let skippingCortex = false;
+  let inMultilineBasic = false;
+  let inMultilineLiteral = false;
+  let arrayDepth = 0;
+
   for (const line of lines) {
     const trimmed = line.trim();
-    if (/^\[/.test(trimmed) && !trimmed.startsWith("#")) {
-      if (/^\[model_providers\.cortex(?:\.|\])/i.test(trimmed)) {
-        skippingCortex = true;
-        continue;
+    if (!inMultilineBasic && !inMultilineLiteral && arrayDepth === 0) {
+      const headerInner = isTomlTableHeaderLine(trimmed);
+      if (headerInner !== null) {
+        if (isCortexProviderSectionHeader(headerInner)) {
+          skippingCortex = true;
+          continue;
+        }
+        skippingCortex = false;
       }
-      skippingCortex = false;
     }
     if (!skippingCortex) keptLines.push(line);
+
+    // Track multiline string/array state across lines so `[` inside multiline literals never flips section state
+    if (inMultilineBasic) {
+      if (line.includes('"""')) inMultilineBasic = false;
+      continue;
+    }
+    if (inMultilineLiteral) {
+      if (line.includes("'''")) inMultilineLiteral = false;
+      continue;
+    }
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    if (line.includes('"""') && !line.startsWith("#")) {
+      const parts = line.split('"""');
+      if ((parts.length - 1) % 2 === 1) inMultilineBasic = true;
+    } else if (line.includes("'''") && !line.startsWith("#")) {
+      const parts = line.split("'''");
+      if ((parts.length - 1) % 2 === 1) inMultilineLiteral = true;
+    } else {
+      let q: '"' | "'" | null = null;
+      for (let j = 0; j < line.length; j += 1) {
+        const ch = line[j];
+        if (q) {
+          if (q === '"' && ch === "\\") j += 1;
+          else if (ch === q) q = null;
+        } else {
+          if (ch === "#") break;
+          if (ch === '"' || ch === "'") q = ch;
+          else if (ch === "[") arrayDepth += 1;
+          else if (ch === "]") arrayDepth = Math.max(0, arrayDepth - 1);
+        }
+      }
+    }
   }
 
   const changedKeys = ["[model_providers.cortex]"];
   let contentLines = keptLines;
 
   if (input.setAsDefault) {
-    // Update or insert top-level model / model_provider before the first [section]
-    let firstSectionIdx = contentLines.findIndex((l) => /^\[/.test(l.trim()));
+    // Update or insert top-level model / model_provider before the first real [section]
+    let firstSectionIdx = -1;
+    let mBasic = false;
+    let mLit = false;
+    let arrD = 0;
+    for (let idx = 0; idx < contentLines.length; idx += 1) {
+      const l = contentLines[idx];
+      const t = l.trim();
+      if (!mBasic && !mLit && arrD === 0 && isTomlTableHeaderLine(t) !== null) {
+        firstSectionIdx = idx;
+        break;
+      }
+      if (mBasic) {
+        if (l.includes('"""')) mBasic = false;
+      } else if (mLit) {
+        if (l.includes("'''")) mLit = false;
+      } else if (l.includes('"""') && !t.startsWith("#")) {
+        if ((l.split('"""').length - 1) % 2 === 1) mBasic = true;
+      } else if (l.includes("'''") && !t.startsWith("#")) {
+        if ((l.split("'''").length - 1) % 2 === 1) mLit = true;
+      } else if (t && !t.startsWith("#")) {
+        let q: '"' | "'" | null = null;
+        for (let j = 0; j < l.length; j += 1) {
+          const ch = l[j];
+          if (q) {
+            if (q === '"' && ch === "\\") j += 1;
+            else if (ch === q) q = null;
+          } else {
+            if (ch === "#") break;
+            if (ch === '"' || ch === "'") q = ch;
+            else if (ch === "[") arrD += 1;
+            else if (ch === "]") arrD = Math.max(0, arrD - 1);
+          }
+        }
+      }
+    }
     if (firstSectionIdx === -1) firstSectionIdx = contentLines.length;
     const head = contentLines.slice(0, firstSectionIdx).filter(
       (l) => !/^\s*model\s*=/.test(l) && !/^\s*model_provider\s*=/.test(l),
     );
     const tail = contentLines.slice(firstSectionIdx);
-    head.push(`model = "${input.primaryRoute}"`, `model_provider = "cortex"`);
+    head.push(`model = "${escapeTomlBasicString(input.primaryRoute)}"`, `model_provider = "cortex"`);
     contentLines = [...head, ...tail];
     changedKeys.push("model", "model_provider");
   }
@@ -494,8 +652,8 @@ function mergeCodexToml(
     ...(contentLines.length > 0 ? [""] : []),
     `[model_providers.cortex]`,
     `name = "Cortex"`,
-    `base_url = "${input.baseUrl.replace(/\/+$/, "")}"`,
-    `experimental_bearer_token = "${keyPreview}"`,
+    `base_url = "${escapeTomlBasicString(input.baseUrl.replace(/\/+$/, ""))}"`,
+    `experimental_bearer_token = "${escapeTomlBasicString(keyPreview)}"`,
   ];
 
   return {
@@ -558,6 +716,24 @@ export async function previewClientWrite(input: ClientMergeInput): Promise<Clien
   };
 }
 
+async function writePrivateNewFile(filePath: string, content: string): Promise<void> {
+  const flags =
+    fsConstants.O_WRONLY |
+    fsConstants.O_CREAT |
+    fsConstants.O_EXCL |
+    (fsConstants.O_NOFOLLOW ?? 0);
+  const fh = await open(filePath, flags, 0o600);
+  try {
+    await fh.writeFile(content, "utf8");
+    await fh.sync();
+  } catch (err) {
+    await fh.close().catch(() => {});
+    await rm(filePath, { force: true }).catch(() => {});
+    throw err;
+  }
+  await fh.close();
+}
+
 export async function writeClientConfig(input: ClientMergeInput): Promise<{
   targetPath: string;
   backupPath: string | null;
@@ -574,26 +750,19 @@ export async function writeClientConfig(input: ClientMergeInput): Promise<{
 
   let backupPath: string | null = null;
   if (existingRaw !== null) {
-    backupPath = `${targetPath}.cortex.bak.${formatTimestamp()}`;
-    // Avoid collision when writing multiple times in the same second
+    const baseBak = `${targetPath}.cortex.bak.${formatTimestamp()}`;
     const existingBaks = await listClientBackups(targetPath);
-    if (existingBaks.includes(backupPath)) {
-      backupPath = `${backupPath}-${String(Date.now()).slice(-3)}`;
-    }
-    await copyFile(targetPath, backupPath);
-    await chmod(backupPath, 0o600).catch(() => {});
+    backupPath = existingBaks.includes(baseBak)
+      ? `${baseBak}-${String(Date.now() % 1000).padStart(3, "0")}-${randomBytes(2).toString("hex")}`
+      : baseBak;
+    // Create backup atomically with mode 0600 directly (avoids copyFile -> chmod world-readable window).
+    await writePrivateNewFile(backupPath, existingRaw);
     await pruneBackups(targetPath);
   }
 
   // Atomic temp + fsync + rename with 0600 permissions
-  const tmpPath = `${targetPath}.cortex.tmp.${process.pid}.${Date.now()}`;
-  const fh = await open(tmpPath, "w", 0o600);
-  try {
-    await fh.writeFile(merged.mergedText, "utf8");
-    await fh.sync();
-  } finally {
-    await fh.close();
-  }
+  const tmpPath = `${targetPath}.cortex.tmp.${process.pid}.${randomBytes(6).toString("hex")}`;
+  await writePrivateNewFile(tmpPath, merged.mergedText);
   await getPlatformAdapter().fs.replaceFileAtomic(tmpPath, targetPath);
 
   return {
@@ -613,15 +782,13 @@ export async function restoreClientBackup(
     throw new CortexError("not_found", "未找到可恢复的备份文件");
   }
   const latest = backups[0];
-  const content = await readFile(latest, "utf8");
-  const tmpPath = `${targetPath}.cortex.tmp.${process.pid}`;
-  const fh = await open(tmpPath, "w", 0o600);
-  try {
-    await fh.writeFile(content, "utf8");
-    await fh.sync();
-  } finally {
-    await fh.close();
+  const st = await lstat(latest);
+  if (st.isSymbolicLink() || !st.isFile()) {
+    throw new CortexError("config_parse_failed", `拒绝从符号链接恢复备份: ${latest}`);
   }
+  const content = await readFile(latest, "utf8");
+  const tmpPath = `${targetPath}.cortex.tmp.${process.pid}.${randomBytes(6).toString("hex")}`;
+  await writePrivateNewFile(tmpPath, content);
   await getPlatformAdapter().fs.replaceFileAtomic(tmpPath, targetPath);
   return { targetPath, restoredFrom: latest };
 }

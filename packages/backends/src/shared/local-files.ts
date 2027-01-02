@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { getPlatformAdapter } from "@cortex/platform";
@@ -32,14 +33,17 @@ export async function writePrivateFileAtomic(filePath: string, content: string):
   const pf = getPlatformAdapter();
   const dir = path.dirname(filePath);
   await fs.mkdir(dir, { recursive: true, mode: 0o700 });
-  const tmpPath = `${filePath}.tmp.${process.pid}.${Date.now()}`;
-  const handle = await fs.open(tmpPath, "w", 0o600);
+  const tmpPath = `${filePath}.tmp.${process.pid}.${randomBytes(6).toString("hex")}`;
+  const handle = await fs.open(tmpPath, "wx", 0o600);
   try {
     await handle.writeFile(content, "utf8");
     await handle.sync();
-  } finally {
-    await handle.close();
+  } catch (err) {
+    await handle.close().catch(() => {});
+    await fs.rm(tmpPath, { force: true }).catch(() => {});
+    throw err;
   }
+  await handle.close();
   await pf.fs.replaceFileAtomic(tmpPath, filePath);
 }
 

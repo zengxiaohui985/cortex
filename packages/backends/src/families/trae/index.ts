@@ -27,6 +27,7 @@ import {
 import { SwrCache } from "@cortex/contracts";
 import { getPlatformAdapter } from "@cortex/platform";
 import { appendDebugTrace, createFrameCollector } from "../../shared/debug-trace.ts";
+import { readChunkWithAbort } from "../../shared/async-utils.ts";
 import { detectImageDimensions, readOwnedPrivateFile } from "../../shared/local-files.ts";
 import { SessionCache, canonicalMessageHash, isStrictPrefix } from "../../shared/session-cache.ts";
 import { TraeAuthManager, findTraeElectronBin, type TraeAuthSession } from "./auth.ts";
@@ -185,6 +186,27 @@ function messagesToText(messages: CanonicalMessage[]): string {
   return parts.join("\n\n");
 }
 
+function isSafeTraeUploadHost(rawHost: string): boolean {
+  const host = rawHost.trim().toLowerCase();
+  if (!host || host.length > 253) return false;
+  if (!/^[a-z0-9.-]+$/.test(host) || host.includes("..") || host.startsWith(".") || host.endsWith(".")) {
+    return false;
+  }
+  if (
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    /^(?:127\.|10\.|192\.168\.|0\.|169\.254\.|172\.(?:1[6-9]|2\d|3[01])\.)/.test(host)
+  ) {
+    return false;
+  }
+  try {
+    const parsed = new URL(`https://${host}/`);
+    return parsed.hostname === host && !parsed.port;
+  } catch {
+    return false;
+  }
+}
+
 function extractImageDataUrls(messages: CanonicalMessage[]): Array<{ mime: string; data: Buffer }> {
   const out: Array<{ mime: string; data: Buffer }> = [];
   for (const m of messages) {
@@ -232,6 +254,7 @@ export class TraeBackend implements Backend, BackendAdmin {
   private readonly catalogCache = new SwrCache<ParsedTraeModel[]>(60_000);
   private readonly sessionCache: SessionCache<TraeSessionEntry>;
   private startLock: Promise<void> | null = null;
+  private spawnedBridgeInProcess = false;
   private relayAgentCache = new Map<string, { agentType: string; agentId: string }>();
 
   constructor(opts?: TraeBackendOptions) {
@@ -258,9 +281,14 @@ export class TraeBackend implements Backend, BackendAdmin {
       idleMs: opts?.sessionIdleMs ?? 15 * 60_000,
       onEvict: (entry) => this.deleteSessionBestEffort(entry),
     });
+    const weakSelf = new WeakRef(this);
     process.once("exit", () => {
-      this.close();
+      weakSelf.deref()?.clearParkedSessionsSync();
     });
+  }
+
+  private clearParkedSessionsSync(): void {
+    this.sessionCache.clear();
   }
 
   private deleteSessionBestEffort(entry: {
@@ -269,23 +297,30 @@ export class TraeBackend implements Backend, BackendAdmin {
     jwt: string;
     chatSessionId: string;
     projectId?: string;
-  }): void {
-    if (this.keepSessions) return;
-    void this.bridgeRpc(
+  }): Promise<void> {
+    if (this.keepSessions) return Promise.resolve();
+    return this.bridgeRpc(
       entry.cfg,
       entry.uid,
       entry.jwt,
       "lite",
       "delete_chat_session",
       { chat_session_id: entry.chatSessionId },
-      { chatSessionId: entry.chatSessionId, projectId: entry.projectId },
-    ).catch(() => {});
+      { chatSessionId: entry.chatSessionId, projectId: entry.projectId, timeoutMs: 3_000 },
+    )
+      .then(() => undefined)
+      .catch(() => undefined);
   }
 
-  close(): void {
+  async close(): Promise<void> {
     const parked = this.sessionCache.clear();
-    for (const entry of parked) {
-      this.deleteSessionBestEffort(entry);
+    await Promise.allSettled(parked.map((entry) => this.deleteSessionBestEffort(entry)));
+    if (this.spawnedBridgeInProcess && process.env.CORTEX_TRAE_KEEP_BRIDGE_ON_EXIT !== "1") {
+      this.spawnedBridgeInProcess = false;
+      const cfg = this.readBridgeConfig();
+      if (cfg) {
+        await this.stopBridgeProcess(cfg).catch(() => {});
+      }
     }
   }
 
@@ -373,12 +408,15 @@ export class TraeBackend implements Backend, BackendAdmin {
     mkdirSync(logsDir, { recursive: true, mode: 0o700 });
     const outFd = openSync(path.join(logsDir, "supervisor.log"), "a", 0o600);
     try {
-      const child = spawn(process.execPath, [scriptPath], {
+      this.spawnedBridgeInProcess = true;
+      const child = spawn(process.env.NODE || process.execPath, [scriptPath], {
         env: {
           ...process.env,
           TRAE_BRIDGE_ROOT: this.bridgeRoot,
           CORTEX_TRAE_ELECTRON_BIN: electronBin,
           TRAE_BRIDGE_WINDOW_MODE: mode,
+          KILL_BRIDGE_ELECTRON_ON_EXIT:
+            process.env.CORTEX_TRAE_KEEP_ELECTRON_ON_EXIT === "1" ? "0" : "1",
         },
         detached: true,
         stdio: ["ignore", outFd, outFd],
@@ -410,7 +448,7 @@ export class TraeBackend implements Backend, BackendAdmin {
   }
 
   private async stopBridgeProcess(cfg: { baseUrl: string; token: string }): Promise<void> {
-    if (await this.isBridgeProcessAlive(cfg.baseUrl)) {
+    if (await this.isBridgeProcessAlive(cfg)) {
       await this.fetchImpl(`${cfg.baseUrl}/shutdown`, {
         method: "POST",
         headers: {
@@ -422,7 +460,7 @@ export class TraeBackend implements Backend, BackendAdmin {
       }).catch(() => {});
       const deadline = Date.now() + 6_000;
       while (Date.now() < deadline) {
-        if (!(await this.isBridgeProcessAlive(cfg.baseUrl))) break;
+        if (!(await this.isBridgeProcessAlive(cfg))) break;
         await new Promise((r) => setTimeout(r, 300));
       }
     }
@@ -442,25 +480,27 @@ export class TraeBackend implements Backend, BackendAdmin {
     this.catalogCache.invalidate();
   }
 
-  private async getBridgeHealthInfo(baseUrl: string): Promise<{
+  private async getBridgeHealthInfo(cfg: { baseUrl: string; token?: string }): Promise<{
     alive: boolean;
     connected: boolean;
     windowMode: "background" | "visible" | "stopped";
   }> {
     try {
-      const res = await this.fetchImpl(`${baseUrl}/health`, {
+      const res = await this.fetchImpl(`${cfg.baseUrl}/health`, {
+        ...(cfg.token ? { headers: { authorization: `Bearer ${cfg.token}` } } : {}),
         signal: AbortSignal.timeout(1_500),
       });
       if (!res.ok) return { alive: false, connected: false, windowMode: "stopped" };
       const json = (await res.json()) as {
         ok?: boolean;
+        connected?: boolean;
         windowMode?: string;
         bridge?: { connected?: boolean };
       };
       if (!json.ok) return { alive: false, connected: false, windowMode: "stopped" };
       return {
         alive: true,
-        connected: Boolean(json.bridge?.connected),
+        connected: Boolean(json.bridge?.connected ?? json.connected),
         windowMode: json.windowMode === "visible" ? "visible" : "background",
       };
     } catch {
@@ -474,7 +514,7 @@ export class TraeBackend implements Backend, BackendAdmin {
       this.bridgeAuthMgr.readSession().catch(() => null),
       this.authMgr.readSession().catch(() => null),
       cfg
-        ? this.getBridgeHealthInfo(cfg.baseUrl)
+        ? this.getBridgeHealthInfo(cfg)
         : Promise.resolve({ alive: false, connected: false, windowMode: "stopped" as const }),
     ]);
     const accountMismatch = Boolean(
@@ -499,7 +539,7 @@ export class TraeBackend implements Backend, BackendAdmin {
 
     if (action === "start_bridge_background") {
       const cfg = this.ensureBridgeConfig();
-      if (await this.isBridgeProcessAlive(cfg.baseUrl)) {
+      if (await this.isBridgeProcessAlive(cfg)) {
         const res = await this.controlBridgeWindow(cfg, "hide").catch(() => ({ ok: false }));
         return {
           ok: true,
@@ -526,7 +566,7 @@ export class TraeBackend implements Backend, BackendAdmin {
 
     if (action === "hide_bridge_window") {
       const cfg = this.readBridgeConfig();
-      if (!cfg || !(await this.isBridgeProcessAlive(cfg.baseUrl))) {
+      if (!cfg || !(await this.isBridgeProcessAlive(cfg))) {
         return { ok: true, windowMode: "stopped", message: "Bridge 当前未运行" };
       }
       await this.controlBridgeWindow(cfg, "hide");
@@ -553,7 +593,7 @@ export class TraeBackend implements Backend, BackendAdmin {
 
     if (action === "show_bridge_window" || action === "bootstrap_bridge_login") {
       const cfg = this.ensureBridgeConfig();
-      if (await this.isBridgeProcessAlive(cfg.baseUrl)) {
+      if (await this.isBridgeProcessAlive(cfg)) {
         await this.controlBridgeWindow(cfg, "show");
         return {
           ok: true,
@@ -599,9 +639,10 @@ export class TraeBackend implements Backend, BackendAdmin {
     }
   }
 
-  private async isBridgeProcessAlive(baseUrl: string): Promise<boolean> {
+  private async isBridgeProcessAlive(cfg: { baseUrl: string; token?: string }): Promise<boolean> {
     try {
-      const res = await this.fetchImpl(`${baseUrl}/health`, {
+      const res = await this.fetchImpl(`${cfg.baseUrl}/health`, {
+        ...(cfg.token ? { headers: { authorization: `Bearer ${cfg.token}` } } : {}),
         signal: AbortSignal.timeout(1_500),
       });
       if (!res.ok) return false;
@@ -612,24 +653,29 @@ export class TraeBackend implements Backend, BackendAdmin {
     }
   }
 
-  private async checkBridgeHealth(baseUrl: string): Promise<boolean> {
+  private async checkBridgeHealth(cfg: { baseUrl: string; token?: string }): Promise<boolean> {
     try {
-      const res = await this.fetchImpl(`${baseUrl}/health`, {
+      const res = await this.fetchImpl(`${cfg.baseUrl}/health`, {
+        ...(cfg.token ? { headers: { authorization: `Bearer ${cfg.token}` } } : {}),
         signal: AbortSignal.timeout(1_500),
       });
       if (!res.ok) return false;
-      const json = (await res.json()) as { ok?: boolean; bridge?: { connected?: boolean } };
-      return Boolean(json.ok && json.bridge?.connected);
+      const json = (await res.json()) as {
+        ok?: boolean;
+        connected?: boolean;
+        bridge?: { connected?: boolean };
+      };
+      return Boolean(json.ok && (json.bridge?.connected ?? json.connected));
     } catch {
       return false;
     }
   }
 
   private async ensureBridgeRunning(
-    cfg: { baseUrl: string },
+    cfg: { baseUrl: string; token?: string },
     mode: "background" | "visible" = "background",
   ): Promise<void> {
-    if (await this.checkBridgeHealth(cfg.baseUrl)) return;
+    if (await this.checkBridgeHealth(cfg)) return;
     if (!this.autoStartBridge) {
       throw new CortexError("channel_unavailable", "TRAE Bridge 未运行", {
         httpStatus: 503,
@@ -645,7 +691,7 @@ export class TraeBackend implements Backend, BackendAdmin {
       const deadline = Date.now() + 45_000;
       while (Date.now() < deadline) {
         await new Promise((r) => setTimeout(r, 800));
-        if (await this.checkBridgeHealth(cfg.baseUrl)) return;
+        if (await this.checkBridgeHealth(cfg)) return;
       }
       throw new CortexError("channel_unavailable", "TRAE Bridge 启动超时 (45s)", {
         httpStatus: 503,
@@ -846,7 +892,7 @@ export class TraeBackend implements Backend, BackendAdmin {
       return { ok: false, latencyMs: Date.now() - start, message: "未登录 Trae CN" };
     }
     const cfg = this.readBridgeConfig();
-    if (cfg && (await this.checkBridgeHealth(cfg.baseUrl))) {
+    if (cfg && (await this.checkBridgeHealth(cfg))) {
       return { ok: true, latencyMs: Date.now() - start, message: "Bridge 已连接" };
     }
     const q = await fetchTraeCredits(mgr, this.fetchImpl);
@@ -862,7 +908,7 @@ export class TraeBackend implements Backend, BackendAdmin {
       const bridgeSess = await this.bridgeAuthMgr.readSession().catch(() => null);
       const cfg = this.readBridgeConfig();
       const health = cfg
-        ? await this.getBridgeHealthInfo(cfg.baseUrl)
+        ? await this.getBridgeHealthInfo(cfg)
         : { alive: false, connected: false, windowMode: "stopped" as const };
       const formatIdentity = (sess: TraeAuthSession) => {
         const identityParts = [sess.username, sess.mobile || sess.email].filter(
@@ -918,7 +964,7 @@ export class TraeBackend implements Backend, BackendAdmin {
       const mgr = await this.activeAuthMgr();
       const sess = await mgr.getValidSession();
       const cfg = this.readBridgeConfig();
-      if (sess && cfg && (await this.checkBridgeHealth(cfg.baseUrl))) {
+      if (sess && cfg && (await this.checkBridgeHealth(cfg))) {
         try {
           const data = await this.bridgeRpc(
             cfg,
@@ -970,7 +1016,7 @@ export class TraeBackend implements Backend, BackendAdmin {
       : null;
 
     if (cfg && !this.bridgeUrlOverride && !bridgeSess) {
-      const running = await this.isBridgeProcessAlive(cfg.baseUrl);
+      const running = await this.isBridgeProcessAlive(cfg);
       if (!running) {
         const seeded = await this.seedBridgeStorageFromDesktop().catch(() => ({
           seeded: false,
@@ -1183,12 +1229,19 @@ export class TraeBackend implements Backend, BackendAdmin {
           override_resource_id?: string;
         }>;
         const info = infos[0];
-        if (!hosts[0] || !info?.store_uri) {
+        const uploadHost = typeof hosts[0] === "string" ? hosts[0].trim() : "";
+        const rawStoreUri = typeof info?.store_uri === "string" ? info.store_uri.replace(/^\/+/, "") : "";
+        if (!uploadHost || !info?.store_uri || !rawStoreUri || !isSafeTraeUploadHost(uploadHost)) {
           throw new CortexError("upstream_error", "TRAE 图片上传地址获取失败", { httpStatus: 502 });
         }
+        const uploadUrl = new URL(`https://${uploadHost}/${rawStoreUri}`);
+        if (uploadUrl.hostname !== uploadHost.toLowerCase()) {
+          throw new CortexError("upstream_error", "TRAE 图片上传地址不安全", { httpStatus: 502 });
+        }
         const crcHex = crc32(img.data).toString(16).padStart(8, "0");
-        const putRes = await this.fetchImpl(`https://${hosts[0]}/${info.store_uri}`, {
+        const putRes = await this.fetchImpl(uploadUrl.toString(), {
           method: "PUT",
+          redirect: "error",
           headers: {
             "content-type": img.mime,
             authorization: info.auth || "",
@@ -1295,14 +1348,17 @@ export class TraeBackend implements Backend, BackendAdmin {
           if (resolved.signal.aborted) {
             throw new CortexError("cancelled", "请求已取消", { httpStatus: 499, retryable: false });
           }
-          const { value, done } = await reader.read();
-          if (done) break;
+          const { value, done } = await readChunkWithAbort(reader, resolved.signal, 120_000);
+          if (done) {
+            buf += decoder.decode();
+            break;
+          }
           buf += decoder.decode(value, { stream: true });
           while (true) {
-            const idx = buf.indexOf("\n\n");
-            if (idx === -1) break;
-            const block = buf.slice(0, idx);
-            buf = buf.slice(idx + 2);
+            const sep = /\r?\n\r?\n/.exec(buf);
+            if (!sep) break;
+            const block = buf.slice(0, sep.index);
+            buf = buf.slice(sep.index + sep[0].length);
             let eventName = "message";
             const dataLines: string[] = [];
             for (const line of block.split(/\r?\n/)) {

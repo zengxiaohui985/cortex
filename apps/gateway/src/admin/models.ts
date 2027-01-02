@@ -1,6 +1,56 @@
-import { CortexError, type EffortMapping, type EffortMode } from "@cortex/contracts";
+import {
+  CortexError,
+  ROUTE_EFFORT_TARGETS,
+  type EffortMapping,
+  type EffortMode,
+} from "@cortex/contracts";
 import { autoMapCellsFromWords } from "@cortex/protocol";
 import { readJsonBody, sendJson, type AdminRouteHandler } from "./context.ts";
+
+const VALID_EFFORT_MODES = new Set<string>(["none", "fixed", "mapped", "modelSuffix"]);
+
+function validateEffortMode(raw: unknown, param: string = "effortMode"): EffortMode {
+  if (typeof raw !== "string" || !VALID_EFFORT_MODES.has(raw)) {
+    throw new CortexError("invalid_request", `${param} 必须为 none / fixed / mapped / modelSuffix`, {
+      details: { param },
+    });
+  }
+  return raw as EffortMode;
+}
+
+function validateCells(raw: unknown): EffortMapping {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new CortexError("invalid_request", "cells 必须为思考档位映射对象", {
+      details: { param: "cells" },
+    });
+  }
+  const rec = raw as Record<string, unknown>;
+  const out = {} as EffortMapping;
+  for (const key of ROUTE_EFFORT_TARGETS) {
+    const cell = rec[key];
+    if (cell === undefined) {
+      out[key] = { value: null, exact: key === "off" };
+      continue;
+    }
+    if (!cell || typeof cell !== "object" || Array.isArray(cell)) {
+      throw new CortexError("invalid_request", `cells.${key} 格式非法`, {
+        details: { param: `cells.${key}` },
+      });
+    }
+    const c = cell as Record<string, unknown>;
+    if (c.value !== null && typeof c.value !== "string") {
+      throw new CortexError("invalid_request", `cells.${key}.value 必须为字符串或 null`, {
+        details: { param: `cells.${key}.value` },
+      });
+    }
+    const trimmedVal = typeof c.value === "string" ? c.value.trim() || null : null;
+    out[key] = {
+      value: trimmedVal,
+      exact: Boolean(c.exact),
+    };
+  }
+  return out;
+}
 
 function parseOptionalPosInt(
   value: unknown,
@@ -56,8 +106,8 @@ export const handleModelRoutes: AdminRouteHandler = async ({
     const body = await readJsonBody(req);
     const backendId = String(body.channelId || body.backendId || "").trim();
     const modelId = String(body.id || body.modelId || "").trim();
-    if (!backendId || !modelId) {
-      throw new CortexError("invalid_request", "缺少 channelId 或 modelId");
+    if (!backendId || !modelId || backendId.length > 200 || modelId.length > 200 || /[\0\r\n]/.test(backendId + modelId)) {
+      throw new CortexError("invalid_request", "非法的 channelId 或 modelId");
     }
     const catalog = await deps.catalog.listCatalogForChannel(backendId).catch(() => []);
     const base = catalog.find((m) => m.id === modelId);
@@ -65,11 +115,13 @@ export const handleModelRoutes: AdminRouteHandler = async ({
       ? body.nativeWords.map(String)
       : (base?.effort.nativeWords ?? []);
     const effortMode =
-      (body.effortMode as EffortMode) || base?.effort.mode || (nativeWords.length ? "mapped" : "none");
+      body.effortMode !== undefined
+        ? validateEffortMode(body.effortMode)
+        : (base?.effort.mode ?? (nativeWords.length ? "mapped" : "none"));
     const cells =
-      (body.cells as EffortMapping | undefined) ??
-      base?.effort.cells ??
-      autoMapCellsFromWords(nativeWords, effortMode);
+      body.cells !== undefined
+        ? validateCells(body.cells)
+        : (base?.effort.cells ?? autoMapCellsFromWords(nativeWords, effortMode));
 
     deps.config.upsertModelOverride({
       backendId,
@@ -109,8 +161,11 @@ export const handleModelRoutes: AdminRouteHandler = async ({
     const body = await readJsonBody(req);
     const existing =
       deps.catalog.getModelLocal(backendId, modelId) ?? (await deps.catalog.getModel(backendId, modelId));
-    const cells = (body.cells as EffortMapping | undefined) ?? existing?.effort.cells;
-    const mode = existing?.effort.mode ?? "mapped";
+    const cells = body.cells !== undefined ? validateCells(body.cells) : existing?.effort.cells;
+    const mode =
+      body.effortMode !== undefined
+        ? validateEffortMode(body.effortMode)
+        : (existing?.effort.mode ?? "mapped");
     const nativeWords = existing?.effort.nativeWords ?? [];
     deps.config.upsertModelOverride({
       backendId,

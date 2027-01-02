@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import type { CanonicalMessage } from "@cortex/contracts";
+import { assertOwnedRegularFile } from "../../shared/async-utils.ts";
 import { getPlatformAdapter } from "@cortex/platform";
 
 export interface CodeoMirrorTool {
@@ -292,8 +293,9 @@ export class CodeoMirrorStore {
   private async open(): Promise<SqliteDb | undefined> {
     if (!existsSync(this.dbPath)) return undefined;
     try {
+      const safePath = await assertOwnedRegularFile(this.dbPath);
       const mod = await import("node:sqlite");
-      const db = new mod.DatabaseSync(this.dbPath) as unknown as SqliteDb;
+      const db = new mod.DatabaseSync(safePath) as unknown as SqliteDb;
       db.exec("PRAGMA busy_timeout = 5000;");
       return db;
     } catch {

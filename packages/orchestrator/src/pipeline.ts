@@ -37,8 +37,9 @@ export class RoutingPipeline {
   private readonly config: ConfigStore;
   private readonly requests: RequestStore;
   private readonly onError?: (record: ErrorLogRecord) => void;
+  private readonly getQuotaScore?: (channelId: string) => Promise<number> | number;
   readonly cooldowns = new CooldownManager();
-  private emaCalibration = 1.0;
+  private readonly emaCalibrations = new Map<string, number>();
 
   constructor(deps: {
     registry: ChannelRegistryReader;
@@ -46,12 +47,14 @@ export class RoutingPipeline {
     config: ConfigStore;
     requests: RequestStore;
     onError?: (record: ErrorLogRecord) => void;
+    getQuotaScore?: (channelId: string) => Promise<number> | number;
   }) {
     this.registry = deps.registry;
     this.catalog = deps.catalog;
     this.config = deps.config;
     this.requests = deps.requests;
     this.onError = deps.onError;
+    this.getQuotaScore = deps.getQuotaScore;
   }
 
   getCooldown(channelId: string) {
@@ -88,10 +91,11 @@ export class RoutingPipeline {
     // Apply reversible privacy encryption outbound
     const privacy = new PrivacySession(this.config.getPrivacySettings());
     const encryptedMessages = privacy.encryptMessages(sourceMessages);
-    const estTokens = estimateInputTokens(
-      { ...rawReq, messages: encryptedMessages, systemText: undefined },
-      this.emaCalibration,
-    );
+    const calKey = `${route.name}:${route.toolPolicy}`;
+    const calFactor = this.emaCalibrations.get(calKey) ?? 1.0;
+    const estReq = { ...rawReq, messages: encryptedMessages, systemText: undefined };
+    const rawEstTokens = estimateInputTokens(estReq, 1.0);
+    const estTokens = estimateInputTokens(estReq, calFactor);
     const hasTools = Boolean(rawReq.tools && rawReq.tools.length > 0);
 
     const eligible: RankedCandidate[] = [];
@@ -99,6 +103,22 @@ export class RoutingPipeline {
     const clientEffort: RouteEffortTarget | undefined = rawReq.thinkingDisabled
       ? "off"
       : rawReq.effort;
+
+    const quotaCache = new Map<string, number>();
+    const resolveQuotaScore = async (channelId: string): Promise<number> => {
+      if (!this.getQuotaScore) return 0.5;
+      const existing = quotaCache.get(channelId);
+      if (existing !== undefined) return existing;
+      let score = 0.5;
+      try {
+        const s = await this.getQuotaScore(channelId);
+        if (Number.isFinite(s)) score = Math.max(0, Math.min(1, s));
+      } catch {
+        score = 0.5;
+      }
+      quotaCache.set(channelId, score);
+      return score;
+    };
 
     for (let i = 0; i < route.targets.length; i += 1) {
       const target = route.targets[i];
@@ -118,9 +138,7 @@ export class RoutingPipeline {
         });
         continue;
       }
-      const modelDesc = this.catalog.peekModel
-        ? this.catalog.peekModel(target.channelId, target.model)
-        : await this.catalog.getModel(target.channelId, target.model);
+      const modelDesc = await this.catalog.getModel(target.channelId, target.model);
       if (!modelDesc) {
         rejections.push({ channelId: target.channelId, model: target.model, reason: "模型不在目录或未添加" });
         continue;
@@ -144,11 +162,12 @@ export class RoutingPipeline {
         });
         continue;
       }
+      const quotaScore = route.strategy === "smart" ? await resolveQuotaScore(target.channelId) : 0.5;
       eligible.push({
         channelId: target.channelId,
         modelId: target.model,
         index: i,
-        quotaScore: 0.5,
+        quotaScore,
         negotiation: neg,
       });
     }
@@ -209,16 +228,23 @@ export class RoutingPipeline {
       }
       const attemptStart = Date.now();
       const backend = this.registry.get(cand.channelId)!;
+      const cleanOpts = {
+        preset: route.toolPolicy,
+        filterSelfSkills: backend.descriptor.filterSelfSkills,
+        rewriteBrandLines: backend.descriptor.filterSelfSkills,
+        trimOpencodeCodeMode: backend.descriptor.filterSelfSkills,
+      };
       const cleanedMessages = encryptedMessages.map((m) => {
-        if ((m.role === "system" || m.role === "developer") && typeof m.content === "string") {
+        if (m.role !== "system" && m.role !== "developer") return m;
+        if (typeof m.content === "string") {
+          return { ...m, content: cleanSystemPrompt(m.content, cleanOpts) };
+        }
+        if (Array.isArray(m.content)) {
           return {
             ...m,
-            content: cleanSystemPrompt(m.content, {
-              preset: route.toolPolicy,
-              filterSelfSkills: backend.descriptor.filterSelfSkills,
-              rewriteBrandLines: backend.descriptor.filterSelfSkills,
-              trimOpencodeCodeMode: backend.descriptor.filterSelfSkills,
-            }),
+            content: m.content.map((p) =>
+              p.type === "text" && p.text ? { ...p, text: cleanSystemPrompt(p.text, cleanOpts) } : p,
+            ),
           };
         }
         return m;
@@ -257,15 +283,18 @@ export class RoutingPipeline {
         }
         if (upstreamClosedBeforeCommit && !signal.aborted) {
           throw new CortexError("upstream_error", "上游响应提前结束（未收到完成事件）", {
-            retryable: false,
+            retryable: true,
           });
         }
       } catch (err) {
+        await iter.return?.().catch(() => {});
         const cxErr =
           err instanceof CortexError
             ? err
             : new CortexError("upstream_error", err instanceof Error ? err.message : String(err));
         lastError = cxErr;
+        const canFailover =
+          !signal.aborted && cxErr.code !== "cancelled" && cxErr.code !== "invalid_request";
         attempts.push({
           channelId: cand.channelId,
           model: cand.negotiation.actualModel,
@@ -273,7 +302,7 @@ export class RoutingPipeline {
           statusCode: cxErr.httpStatus,
           errorCode: cxErr.code,
           errorMessage: scrubSensitiveText(cxErr.message),
-          retryable: cxErr.retryable,
+          retryable: canFailover,
         });
         this.onError?.({
           source: "pipeline",
@@ -285,14 +314,14 @@ export class RoutingPipeline {
           errorCode: cxErr.code,
           message: cxErr.message,
           stack: err instanceof Error ? err.stack : undefined,
-          details: { retryable: cxErr.retryable, preset: activeRoute.toolPolicy },
+          details: { retryable: canFailover, preset: activeRoute.toolPolicy },
         });
         if (cxErr.code === "rate_limited") {
           this.cooldowns.setCooldown(cand.channelId, "429 速率限制", 180_000);
         } else if (cxErr.code === "context_overflow") {
           minFailedWindow = Math.max(minFailedWindow, cand.negotiation.windowTokens ?? 0);
         }
-        if (!cxErr.retryable || signal.aborted) break;
+        if (!canFailover) break;
         continue;
       }
 
@@ -313,7 +342,9 @@ export class RoutingPipeline {
         ? (rawReq.tools ?? []).map((t) => t.name).filter(Boolean)
         : [];
       const toolParser =
-        backend.descriptor.nativeHttp && declaredToolNames.length > 0
+        backend.descriptor.nativeHttp &&
+        route.toolPolicy !== "raw" &&
+        declaredToolNames.length > 0
           ? createCortexToolStreamParser(declaredToolNames)
           : null;
       const textRestorer = privacy.createStreamRestorer();
@@ -369,11 +400,15 @@ export class RoutingPipeline {
           }
           if (ev.type === "usage") {
             capturedUsage = ev.usage;
-            self.emaCalibration = updateEmaCalibration(
-              self.emaCalibration,
-              estTokens,
-              ev.usage.promptTokens,
-              ev.usage.cachedTokens ?? 0,
+            const prevCal = self.emaCalibrations.get(calKey) ?? 1.0;
+            self.emaCalibrations.set(
+              calKey,
+              updateEmaCalibration(
+                prevCal,
+                rawEstTokens,
+                ev.usage.promptTokens,
+                ev.usage.cachedTokens ?? 0,
+              ),
             );
             return [ev];
           }
@@ -440,11 +475,13 @@ export class RoutingPipeline {
           });
           throw streamErr;
         } finally {
+          await iter.return?.().catch(() => {});
           const cancelReason = signal.aborted
             ? "client_aborted"
             : streamErr
               ? `midstream_error:${streamErr.code}`
               : null;
+          const loggedStatus = streamErr ? streamErr.httpStatus : signal.aborted ? 499 : 200;
           try {
             self.requests.insert({
               requestId,
@@ -455,7 +492,7 @@ export class RoutingPipeline {
               backendId: cand.channelId,
               modelRequested: rawReq.model,
               modelActual: cand.negotiation.actualModel,
-              statusCode: 200,
+              statusCode: loggedStatus,
               errorCode: streamErr ? streamErr.code : null,
               ttftMs,
               durationMs: Date.now() - startTs,

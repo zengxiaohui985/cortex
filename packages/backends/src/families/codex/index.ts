@@ -19,7 +19,33 @@ import {
   type ResolvedBackendRequest,
 } from "@cortex/contracts";
 import { assertSafeHostCwd, getPlatformAdapter } from "@cortex/platform";
-import { autoMapCellsFromWords } from "@cortex/protocol";
+import { autoMapCellsFromWords, formatToolCallsAsEnvelope } from "@cortex/protocol";
+import { extractPlainTextContent } from "../../shared/async-utils.ts";
+
+const CODEX_EXTRA_ENV_KEYS = [
+  "CODEX_HOME",
+  "OPENAI_API_KEY",
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "NO_PROXY",
+  "ALL_PROXY",
+  "http_proxy",
+  "https_proxy",
+  "no_proxy",
+  "all_proxy",
+  "SSL_CERT_FILE",
+  "SSL_CERT_DIR",
+  "NODE_EXTRA_CA_CERTS",
+];
+
+function buildCodexEnv(baseKeys: readonly string[]): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { NO_COLOR: "1" };
+  for (const k of [...baseKeys, ...CODEX_EXTRA_ENV_KEYS]) {
+    const v = process.env[k];
+    if (typeof v === "string" && v !== "") env[k] = v;
+  }
+  return env;
+}
 
 export interface CodexBackendOptions {
   /** Override spawned command for mock stdio App-Server contract tests. */
@@ -27,6 +53,7 @@ export interface CodexBackendOptions {
   args?: string[];
   sandboxMode?: () => "workspace-write" | "read-only";
   networkAccess?: () => boolean;
+  extraBlockedPaths?: readonly string[];
 }
 
 const CODEX_CATALOG: ModelDescriptor[] = [
@@ -172,8 +199,16 @@ export class CodexBackend implements Backend, BackendAdmin {
    * 4. turn/interrupt sent immediately on AbortSignal
    */
   async *execute(resolved: ResolvedBackendRequest): AsyncIterable<CanonicalEvent> {
+    if (resolved.signal.aborted) {
+      throw new CortexError("cancelled", "请求已取消", { httpStatus: 499, retryable: false });
+    }
     const pf = getPlatformAdapter();
-    const safeCwd = await assertSafeHostCwd(resolved.request.cwd);
+    const safeCwd = await assertSafeHostCwd(
+      resolved.request.cwd,
+      this.opts.extraBlockedPaths?.length
+        ? { extraBlockedPaths: this.opts.extraBlockedPaths }
+        : undefined,
+    );
     const cmd = pf.apps.codex.locateBinary(this.opts.command);
     const args = this.opts.args || ["app-server"];
     const inv = pf.cli.resolveCommandInvocation(cmd, args);
@@ -182,8 +217,14 @@ export class CodexBackend implements Backend, BackendAdmin {
 
     const child = spawn(inv.command, inv.args, {
       cwd: safeCwd,
+      env: buildCodexEnv(pf.process.baseSystemEnvKeys),
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: inv.windowsHide,
+    });
+    child.stdin.on("error", () => {});
+    let stderrTail = "";
+    child.stderr?.on("data", (chunk: Buffer) => {
+      stderrTail = (stderrTail + chunk.toString("utf8")).slice(-8_192);
     });
 
     const rl = readline.createInterface({ input: child.stdout });
@@ -193,7 +234,7 @@ export class CodexBackend implements Backend, BackendAdmin {
     let interrupted = false;
     const pending = new Map<
       number,
-      { resolve: (v: unknown) => void; reject: (e: Error) => void }
+      { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }
     >();
     const events: CanonicalEvent[] = [];
     let notifyWaiter: (() => void) | null = null;
@@ -210,15 +251,24 @@ export class CodexBackend implements Backend, BackendAdmin {
     };
 
     const sendJson = (obj: Record<string, unknown>) => {
-      if (child.stdin.writable) {
+      if (child.stdin.writable && !child.stdin.destroyed) {
         child.stdin.write(JSON.stringify(obj) + "\n");
       }
     };
 
-    const sendRpc = (method: string, params: Record<string, unknown>): Promise<unknown> => {
+    const sendRpc = (
+      method: string,
+      params: Record<string, unknown>,
+      timeoutMs: number = 30_000,
+    ): Promise<unknown> => {
       const id = nextId++;
       return new Promise((resolve, reject) => {
-        pending.set(id, { resolve, reject });
+        const timer = setTimeout(() => {
+          pending.delete(id);
+          reject(new CortexError("timeout", `Codex App-Server ${method} 超时`, { httpStatus: 504 }));
+        }, timeoutMs);
+        timer.unref?.();
+        pending.set(id, { resolve, reject, timer });
         sendJson({ jsonrpc: "2.0", id, method, params });
       });
     };
@@ -263,6 +313,7 @@ export class CodexBackend implements Backend, BackendAdmin {
       // Response to our RPC
       if (msg.id !== undefined && typeof msg.id === "number" && pending.has(msg.id)) {
         const slot = pending.get(msg.id)!;
+        clearTimeout(slot.timer);
         pending.delete(msg.id);
         if (msg.error) {
           slot.reject(new CortexError("upstream_error", JSON.stringify(msg.error)));
@@ -301,10 +352,21 @@ export class CodexBackend implements Backend, BackendAdmin {
       }
     });
 
-    child.on("close", () => {
+    child.on("close", (code, sig) => {
       done = true;
+      const tail = stderrTail.trim();
+      const crashed = !resolved.signal.aborted && ((code !== 0 && code !== null) || sig !== null);
+      const exitErr = crashed
+        ? new CortexError(
+            "upstream_error",
+            `Codex 子进程异常退出 (${code ?? sig})${tail ? `: ${tail.slice(-300)}` : ""}`,
+            { httpStatus: 502 },
+          )
+        : new CortexError("cancelled", "Codex 子进程已退出");
+      if (crashed && !streamErr) streamErr = exitErr;
       for (const slot of pending.values()) {
-        slot.reject(new CortexError("cancelled", "Codex 子进程已退出"));
+        clearTimeout(slot.timer);
+        slot.reject(exitErr);
       }
       pending.clear();
       if (notifyWaiter) {
@@ -324,14 +386,32 @@ export class CodexBackend implements Backend, BackendAdmin {
       })) as { threadId?: string };
       threadId = threadRes?.threadId ?? "";
 
-      const lastUserText = resolved.request.messages
-        .filter((m) => m.role === "user")
-        .map((m) => (typeof m.content === "string" ? m.content : m.content.map((p) => p.text ?? "").join("")))
-        .join("\n");
+      const msgs = resolved.request.messages;
+      let inputText: string;
+      if (msgs.length === 1 && msgs[0].role === "user") {
+        inputText = extractPlainTextContent(msgs[0].content);
+      } else {
+        const lines: string[] = [];
+        for (const m of msgs) {
+          const text = extractPlainTextContent(m.content);
+          if (m.role === "system" || m.role === "developer") {
+            if (text.trim()) lines.push(`System:\n${text}`);
+          } else if (m.role === "user") {
+            lines.push(`User:\n${text}`);
+          } else if (m.role === "assistant") {
+            lines.push(
+              `Assistant:\n${text}${m.toolCalls?.length ? `\n${formatToolCallsAsEnvelope(m.toolCalls)}` : ""}`,
+            );
+          } else if (m.role === "tool") {
+            lines.push(`Tool result${m.toolCallId ? ` (${m.toolCallId})` : ""}:\n${text}`);
+          }
+        }
+        inputText = lines.join("\n\n");
+      }
 
       const turnRes = (await sendRpc("turn/start", {
         threadId,
-        input: lastUserText,
+        input: inputText,
         ...(resolved.resolvedEffortWord ? { effort: resolved.resolvedEffortWord } : {}),
       })) as { turnId?: string };
       turnId = turnRes?.turnId ?? "";
@@ -353,27 +433,41 @@ export class CodexBackend implements Backend, BackendAdmin {
     } finally {
       resolved.signal.removeEventListener("abort", onAbort);
       rl.close();
+      try {
+        child.stdin.end();
+      } catch {
+        // ignore
+      }
       if (child.exitCode === null && child.signalCode === null) {
         const closed = new Promise<void>((resolve) => {
           const timer = setTimeout(() => {
             if (child.exitCode === null && child.signalCode === null) {
-              try {
-                child.kill("SIGKILL");
-              } catch {
-                // ignore
+              if (child.pid) {
+                pf.process.killProcessTree(child.pid, "SIGKILL");
+              } else {
+                try {
+                  child.kill("SIGKILL");
+                } catch {
+                  // ignore
+                }
               }
             }
             resolve();
           }, 1_500);
+          timer.unref?.();
           child.once("close", () => {
             clearTimeout(timer);
             resolve();
           });
         });
-        try {
-          child.kill("SIGTERM");
-        } catch {
-          // ignore
+        if (child.pid) {
+          pf.process.killProcessTree(child.pid, "SIGTERM");
+        } else {
+          try {
+            child.kill("SIGTERM");
+          } catch {
+            // ignore
+          }
         }
         await closed;
       }

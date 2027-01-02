@@ -68,10 +68,25 @@ export function sendJson(res: ServerResponse, status: number, data: unknown): vo
   res.end(JSON.stringify(data));
 }
 
+const MAX_ADMIN_BODY_BYTES = 1024 * 1024;
+
 export async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+  const lenHdr = req.headers["content-length"];
+  const declared = typeof lenHdr === "string" ? Number.parseInt(lenHdr, 10) : NaN;
+  if (Number.isFinite(declared) && declared > MAX_ADMIN_BODY_BYTES) {
+    req.destroy();
+    throw new CortexError("invalid_request", "请求体超过 1MB 限制", { httpStatus: 413 });
+  }
   const chunks: Buffer[] = [];
+  let totalBytes = 0;
   for await (const chunk of req) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    totalBytes += buf.length;
+    if (totalBytes > MAX_ADMIN_BODY_BYTES) {
+      req.destroy();
+      throw new CortexError("invalid_request", "请求体超过 1MB 限制", { httpStatus: 413 });
+    }
+    chunks.push(buf);
   }
   const raw = Buffer.concat(chunks).toString("utf8").trim();
   if (!raw) return {};
@@ -113,6 +128,91 @@ export async function withSoftBudget<T>(
     timer.unref?.();
   });
   return Promise.race([safePromise, timeoutPromise]);
+}
+
+export async function hydrateChannels(
+  deps: AdminApiDeps,
+  opts: { forceFresh: boolean; includeDetails: boolean },
+) {
+  const added = deps.config.listAddedChannels();
+  const chMetrics = deps.requests.getChannelMetrics(7);
+  const openAIById = opts.includeDetails
+    ? new Map(deps.config.listOpenAIInstances().map((x) => [x.id, x]))
+    : null;
+  const budgetMs = opts.forceFresh ? 15_000 : 500;
+  let pendingRefresh = false;
+
+  const items = await Promise.all(
+    added.map(async (row) => {
+      const b = deps.registry.get(row.channelId);
+      const admin = deps.registry.getAdmin(row.channelId);
+      const [authRes, quotaRes, extraRes] = await Promise.all([
+        admin
+          ? withSoftBudget(admin.getAuthStatus(), budgetMs, {
+              authenticated: false,
+              accountLabel: "正在检测登录态…",
+            })
+          : Promise.resolve({
+              value: { authenticated: false, accountLabel: "未连接" },
+              pending: false,
+            }),
+        withSoftBudget(deps.quota.getQuota(row.channelId), budgetMs, {
+          type: "usage_only" as const,
+          label: "加载中…",
+          detail: "正在后台拉取额度",
+        }),
+        opts.includeDetails && admin?.getExtraStatus
+          ? withSoftBudget<Record<string, unknown> | undefined>(
+              admin.getExtraStatus(),
+              budgetMs,
+              undefined,
+            )
+          : Promise.resolve({ value: undefined, pending: false }),
+      ]);
+      if (authRes.pending || quotaRes.pending || extraRes.pending) pendingRefresh = true;
+      const auth = authRes.value;
+      const quota = quotaRes.value;
+      const extra = extraRes.value;
+      const cd = deps.pipeline.getCooldown(row.channelId);
+      const metrics = chMetrics.get(row.channelId);
+      const cachedProbe = deps.probeCache.get(row.channelId);
+      const status = cd ? ("cooldown" as const) : auth.authenticated ? ("online" as const) : ("offline" as const);
+      const base = {
+        id: row.channelId,
+        catalogId: b?.descriptor.catalogId ?? "openai-custom",
+        name: b?.descriptor.name ?? row.channelId,
+        enabled: row.enabled,
+        authenticated: auth.authenticated,
+        status,
+        quota,
+        latency: metrics?.latencyMs ?? cachedProbe?.latencyMs ?? null,
+      };
+      if (!opts.includeDetails) return base;
+      const ci = deps.checkin.getStatusForChannel(row.channelId);
+      const modelCount = deps.config.listModelOverrides(row.channelId).length;
+      const oa = openAIById?.get(row.channelId);
+      return {
+        ...base,
+        family: b?.descriptor.family ?? "OpenAI HTTP",
+        account: auth.accountLabel,
+        cooldownReason: cd?.reason ?? "",
+        cooldownLeftSec: cd ? Math.max(1, Math.round((cd.untilMs - Date.now()) / 1000)) : 0,
+        hostExec: b?.descriptor.hostExec ?? false,
+        nativeHttp: b?.descriptor.nativeHttp ?? true,
+        successRate: metrics?.successRate ?? null,
+        modelCount,
+        checkinMode: b?.descriptor.checkinMode ?? "none",
+        autoCheckin: ci.autoCheckin,
+        checkinStatus: ci.checkinStatus,
+        checkinReward: ci.checkinReward,
+        nextCheckinAt: ci.nextCheckinAt,
+        ...(extra ? { extra } : {}),
+        ...(oa ? { baseUrl: oa.baseUrl, effortFieldPath: oa.effortFieldPath } : {}),
+      };
+    }),
+  );
+
+  return { items, pendingRefresh };
 }
 
 export function buildChannelNameMap(deps: AdminApiDeps): Map<string, string> {

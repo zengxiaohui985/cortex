@@ -1,8 +1,18 @@
 import { readdirSync } from "node:fs";
 import path from "node:path";
-import { CortexError, type PrivacySettings } from "@cortex/contracts";
+import { CortexError, PRIVACY_RULE_META, type PrivacySettings } from "@cortex/contracts";
 import { getPlatformAdapter, isSupportedPlatform } from "@cortex/platform";
+import { RESERVED_CLIENT_KEY_NAMES } from "./clients.ts";
 import { readJsonBody, sendJson, type AdminRouteHandler } from "./context.ts";
+
+function isValidTimeZone(tz: string): boolean {
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 function normalizeListenAddressInput(val: unknown): string {
   if (typeof val === "number") {
@@ -42,6 +52,12 @@ export const handleSystemRoutes: AdminRouteHandler = async ({ req, res, deps, me
     const body = await readJsonBody(req);
     const name = String(body.name || "").trim();
     if (!name) throw new CortexError("invalid_request", "请输入密钥名称");
+    if (RESERVED_CLIENT_KEY_NAMES.has(name)) {
+      throw new CortexError("invalid_request", `密钥名称 "${name}" 为客户端专用保留名`);
+    }
+    if (deps.keys.getKeyByName(name)) {
+      throw new CortexError("invalid_request", `密钥名称已存在: ${name}`, { httpStatus: 409 });
+    }
     const created = await deps.keys.createKey(name);
     sendJson(res, 201, created);
     return true;
@@ -74,11 +90,26 @@ export const handleSystemRoutes: AdminRouteHandler = async ({ req, res, deps, me
     return true;
   }
   if (method === "PUT" && sub === "/privacy") {
-    const body = (await readJsonBody(req)) as unknown as PrivacySettings;
+    const body = await readJsonBody(req);
     const cur = deps.config.getPrivacySettings();
+    const nextRules = { ...cur.rules };
+    if (body.rules !== undefined) {
+      if (!body.rules || typeof body.rules !== "object" || Array.isArray(body.rules)) {
+        throw new CortexError("invalid_request", "privacy.rules 必须为对象");
+      }
+      const rawRules = body.rules as Record<string, unknown>;
+      for (const meta of PRIVACY_RULE_META) {
+        if (Object.hasOwn(rawRules, meta.id)) {
+          if (typeof rawRules[meta.id] !== "boolean") {
+            throw new CortexError("invalid_request", `privacy.rules.${meta.id} 必须为布尔值`);
+          }
+          nextRules[meta.id] = rawRules[meta.id] as boolean;
+        }
+      }
+    }
     const next: PrivacySettings = {
       enabled: typeof body.enabled === "boolean" ? body.enabled : cur.enabled,
-      rules: { ...cur.rules, ...(body.rules ?? {}) },
+      rules: nextRules,
     };
     deps.config.setPrivacySettings(next);
     sendJson(res, 200, next);
@@ -115,6 +146,11 @@ export const handleSystemRoutes: AdminRouteHandler = async ({ req, res, deps, me
         typeof cs.timezone === "string" && cs.timezone.trim()
           ? cs.timezone.trim()
           : curSched.timezone || "Asia/Shanghai";
+      if (!isValidTimeZone(timezone)) {
+        throw new CortexError("invalid_request", `无效时区: ${timezone}`, {
+          details: { param: "checkinSchedule.timezone" },
+        });
+      }
       deps.config.setCheckinSchedule({
         time,
         randomWindowMinutes: win,

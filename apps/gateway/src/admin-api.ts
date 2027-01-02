@@ -30,35 +30,36 @@ const ADMIN_ROUTE_HANDLERS: readonly AdminRouteHandler[] = [
 
 function verifyAdminSession(req: IncomingMessage, expected: string): boolean {
   const got = req.headers["x-cortex-admin-session"];
-  if (typeof got !== "string" || got.length !== expected.length) return false;
-  return timingSafeEqual(Buffer.from(got), Buffer.from(expected));
+  if (typeof got !== "string") return false;
+  const gotBuf = Buffer.from(got, "utf8");
+  const expBuf = Buffer.from(expected, "utf8");
+  if (gotBuf.length !== expBuf.length) return false;
+  return timingSafeEqual(gotBuf, expBuf);
+}
+
+function isMatchingSameOrigin(rawUrl: string, hostHeader: string | undefined, expectedPort: number): boolean {
+  if (!hostHeader) return false;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== "http:") return false;
+    return (
+      parsed.host.toLowerCase() === hostHeader.trim().toLowerCase() &&
+      isAllowedAdminHost(parsed.host, expectedPort)
+    );
+  } catch {
+    return false;
+  }
 }
 
 function verifySameOrigin(req: IncomingMessage, expectedPort: number): boolean {
   if (req.method === "GET" || req.method === "HEAD") return true;
   const origin = req.headers.origin;
   if (origin) {
-    try {
-      const parsed = new URL(origin);
-      return (
-        parsed.host === req.headers.host &&
-        isAllowedAdminHost(parsed.host, expectedPort)
-      );
-    } catch {
-      return false;
-    }
+    return isMatchingSameOrigin(origin, req.headers.host, expectedPort);
   }
   const referer = req.headers.referer;
   if (referer) {
-    try {
-      const parsed = new URL(referer);
-      return (
-        parsed.host === req.headers.host &&
-        isAllowedAdminHost(parsed.host, expectedPort)
-      );
-    } catch {
-      return false;
-    }
+    return isMatchingSameOrigin(referer, req.headers.host, expectedPort);
   }
   return true;
 }

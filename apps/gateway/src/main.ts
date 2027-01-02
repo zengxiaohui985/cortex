@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import path from "node:path";
 import { CHANNEL_CATALOG, createDefaultRegistry } from "@cortex/backends";
 import { CheckinService, ModelCatalogService, QuotaService } from "@cortex/control-plane";
+import { computeQuotaScore } from "@cortex/contracts";
 import { RoutingPipeline } from "@cortex/orchestrator";
 import { assertSupportedPlatform, EnvelopeSecretStore, MemorySecretStore } from "@cortex/platform";
 import {
@@ -46,6 +47,12 @@ export async function startCortexGateway(opts?: {
   const dataDir = opts?.dataDir || process.env.CORTEX_DATA_DIR || path.resolve(import.meta.dirname, "../../../data");
   const dbPath = opts?.dbPath || path.join(dataDir, "cortex.sqlite");
   const host = opts?.host || process.env.CORTEX_HOST || "127.0.0.1";
+  const normalizedHost = host.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  const isStrictLoopback =
+    normalizedHost === "127.0.0.1" || normalizedHost === "::1" || normalizedHost === "localhost";
+  if (!isStrictLoopback && opts?.requireApiKey === false) {
+    throw new Error("禁止在非本机回环地址上关闭 API Key 鉴权 (requireApiKey=false)");
+  }
 
   // 2. SecretStore
   const secrets = opts?.useMemorySecrets
@@ -126,7 +133,24 @@ export async function startCortexGateway(opts?: {
   const quota = new QuotaService(registry);
 
   // 6. Routing pipeline (L4)
-  const pipeline = new RoutingPipeline({ registry, catalog, config, requests, onError: logError });
+  const pipeline = new RoutingPipeline({
+    registry,
+    catalog,
+    config,
+    requests,
+    onError: logError,
+    getQuotaScore: async (channelId) => {
+      try {
+        const q = await Promise.race([
+          quota.getQuota(channelId),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 120)),
+        ]);
+        return q ? computeQuotaScore(q) : 0.5;
+      } catch {
+        return 0.5;
+      }
+    },
+  });
 
   // 7. Admin session token
   const adminSession = randomBytes(32).toString("hex");
@@ -169,10 +193,27 @@ export async function startCortexGateway(opts?: {
     onError: logError,
   });
 
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(requestedPort, host, () => resolve());
-  });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const onError = (err: Error) => {
+        server.off("error", onError);
+        reject(err);
+      };
+      server.once("error", onError);
+      server.listen(requestedPort, host, () => {
+        server.off("error", onError);
+        resolve();
+      });
+    });
+  } catch (err) {
+    await registry.closeAll().catch(() => {});
+    try {
+      db.close();
+    } catch {
+      // ignore close errors during startup rollback
+    }
+    throw err;
+  }
 
   const addr = server.address();
   const actualPort = typeof addr === "object" && addr ? addr.port : requestedPort;
@@ -210,21 +251,26 @@ export async function startCortexGateway(opts?: {
     warmupTimer.unref?.();
   }
 
+  let closePromise: Promise<void> | null = null;
   return {
     port: actualPort,
     host,
     adminSession,
     url: `http://${host}:${actualPort}`,
-    close: async () => {
-      if (warmupTimer) {
-        clearTimeout(warmupTimer);
-        warmupTimer = null;
-      }
-      checkin.stopScheduler();
-      await registry.closeAll();
-      server.closeAllConnections?.();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
-      db.close();
+    close: () => {
+      if (closePromise) return closePromise;
+      closePromise = (async () => {
+        if (warmupTimer) {
+          clearTimeout(warmupTimer);
+          warmupTimer = null;
+        }
+        checkin.stopScheduler();
+        await registry.closeAll();
+        server.closeAllConnections?.();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+        db.close();
+      })();
+      return closePromise;
     },
   };
 }

@@ -42,6 +42,46 @@ function xmlEscape(s: string): string {
     .replaceAll('"', "&quot;");
 }
 
+function isKeychainNotFoundError(err: unknown): boolean {
+  const e = err as { code?: unknown; stderr?: unknown; message?: unknown };
+  const code = Number(e?.code);
+  const text = `${String(e?.stderr || "")} ${String(e?.message || "")}`.toLowerCase();
+  return code === 44 || text.includes("could not be found") || text.includes("errsecitemnotfound");
+}
+
+function vaultAccountForPath(keyFilePath: string): string {
+  const resolved = path.posix.resolve(keyFilePath);
+  return `vault-${createHash("sha256").update(resolved).digest("hex").slice(0, 12)}`;
+}
+
+function runSecurityStdin(cmdLine: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const child = spawn("/usr/bin/security", ["-i"], { stdio: ["pipe", "pipe", "pipe"] });
+    let stderr = "";
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      reject(new Error("macOS Keychain command timed out"));
+    }, 5_000);
+    child.stderr.on("data", (d: Buffer) => {
+      stderr += d.toString("utf8");
+    });
+    child.once("error", (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.once("close", (code) => {
+      clearTimeout(timer);
+      const errText = stderr.trim();
+      if (code === 0 && !/error|secerr|fail/i.test(errText)) {
+        resolve();
+      } else {
+        reject(new Error(errText || `security exited with code ${code}`));
+      }
+    });
+    child.stdin.end(`${cmdLine}\n`, "utf8");
+  });
+}
+
 function darwinUid(): string {
   return String(typeof process.getuid === "function" ? process.getuid() : 501);
 }
@@ -232,7 +272,7 @@ export const darwinPlatformAdapter: PlatformAdapter = {
           // ignore
         }
         if (fallbackContent !== undefined) {
-          writeFileSync(targetPath, fallbackContent, "utf8");
+          writeFileSync(targetPath, fallbackContent, { encoding: "utf8", mode: 0o600 });
           return;
         }
         throw err;
@@ -258,52 +298,70 @@ export const darwinPlatformAdapter: PlatformAdapter = {
         "/bin",
         "/sbin",
         "/var/root",
+        "/private/var/root",
+        "/private/var/db",
         path.posix.join(homeDir, ".ssh"),
         path.posix.join(homeDir, ".aws"),
         path.posix.join(homeDir, ".gnupg"),
+        path.posix.join(homeDir, ".kube"),
+        path.posix.join(homeDir, ".docker"),
+        path.posix.join(homeDir, ".codex"),
+        path.posix.join(homeDir, ".phanthy-code"),
+        path.posix.join(homeDir, ".gemini"),
+        path.posix.join(homeDir, ".codebuddy-intl"),
+        path.posix.join(homeDir, ".config", "opencode"),
         path.posix.join(homeDir, "Library", "Keychains"),
+        path.posix.join(homeDir, "Library", "Application Support"),
       ];
     },
   },
 
   keyVault: {
-    async readMasterKey(_keyFilePath: string, env: NodeJS.ProcessEnv = process.env): Promise<Buffer | null> {
+    async readMasterKey(keyFilePath: string, env: NodeJS.ProcessEnv = process.env): Promise<Buffer | null> {
       if (env.CORTEX_DISABLE_KEYCHAIN) return null;
-      try {
-        const { stdout } = await execFileAsync("/usr/bin/security", [
-          "find-generic-password",
-          "-s",
-          KEYCHAIN_SERVICE,
-          "-a",
-          KEYCHAIN_ACCOUNT,
-          "-w",
-        ]);
-        const hex = stdout.trim();
-        if (/^[0-9a-f]{64}$/i.test(hex)) {
-          return Buffer.from(hex, "hex");
+      const resolved = path.posix.resolve(keyFilePath);
+      const accounts = [vaultAccountForPath(resolved)];
+      const inTmp =
+        resolved.startsWith("/tmp/") ||
+        resolved.startsWith("/private/tmp/") ||
+        resolved.startsWith("/var/folders/") ||
+        resolved.startsWith("/private/var/folders/") ||
+        resolved.startsWith(os.tmpdir());
+      if (!inTmp) accounts.push(KEYCHAIN_ACCOUNT);
+
+      for (const account of accounts) {
+        try {
+          const { stdout } = await execFileAsync("/usr/bin/security", [
+            "find-generic-password",
+            "-s",
+            KEYCHAIN_SERVICE,
+            "-a",
+            account,
+            "-w",
+          ], { timeout: 5_000 });
+          const hex = stdout.trim();
+          if (/^[0-9a-f]{64}$/i.test(hex)) {
+            return Buffer.from(hex, "hex");
+          }
+          throw new Error("macOS Keychain 返回的主密钥格式无效");
+        } catch (err) {
+          if (isKeychainNotFoundError(err)) continue;
+          throw err;
         }
-      } catch {
-        // Not created yet or headless session
       }
       return null;
     },
     async writeMasterKey(
-      _keyFilePath: string,
+      keyFilePath: string,
       key: Buffer,
       env: NodeJS.ProcessEnv = process.env,
     ): Promise<boolean> {
       if (env.CORTEX_DISABLE_KEYCHAIN) return false;
+      const account = vaultAccountForPath(keyFilePath);
       try {
-        await execFileAsync("/usr/bin/security", [
-          "add-generic-password",
-          "-U",
-          "-s",
-          KEYCHAIN_SERVICE,
-          "-a",
-          KEYCHAIN_ACCOUNT,
-          "-w",
-          key.toString("hex"),
-        ]);
+        await runSecurityStdin(
+          `add-generic-password -U -s "${KEYCHAIN_SERVICE}" -a "${account}" -w "${key.toString("hex")}"`,
+        );
         return true;
       } catch {
         return false;
@@ -388,6 +446,7 @@ export const darwinPlatformAdapter: PlatformAdapter = {
       return ports;
     },
     killProcessTree(pid: number, signal: NodeJS.Signals = "SIGTERM"): void {
+      if (!Number.isInteger(pid) || pid <= 1 || pid === process.pid) return;
       try {
         process.kill(-pid, signal);
       } catch {
@@ -500,7 +559,7 @@ export const darwinPlatformAdapter: PlatformAdapter = {
       const out = await new Promise<string>((resolve) => {
         execFile(
           "/bin/ps",
-          ["-ax", "-o", "pid=,command="],
+          ["-x", "-o", "pid=,command="],
           { timeout: 4_000, maxBuffer: 4 * 1024 * 1024 },
           (err, stdout) => resolve(err ? "" : String(stdout)),
         );
@@ -513,7 +572,7 @@ export const darwinPlatformAdapter: PlatformAdapter = {
         const m = /^(\d+)\s+/.exec(trimmed);
         if (!m) continue;
         const pid = Number(m[1]);
-        if (Number.isInteger(pid) && pid > 0) return pid;
+        if (Number.isInteger(pid) && pid > 1 && pid !== process.pid) return pid;
       }
       return null;
     },

@@ -25,6 +25,12 @@ import {
 import { SwrCache } from "@cortex/contracts";
 import { appendDebugTrace, createFrameCollector } from "../../shared/debug-trace.ts";
 import {
+  AsyncEventQueue,
+  extractBase64Images,
+  extractPlainTextContent,
+  formatPromptTranscript,
+} from "../../shared/async-utils.ts";
+import {
   SessionCache,
   canonicalMessageHash,
   isStrictPrefix,
@@ -36,6 +42,7 @@ import {
   type CodeBuddyAcpLike,
 } from "./acp-runtime.ts";
 import {
+  cancelCodeBuddyOAuth,
   fetchCodeBuddyCloudQuota,
   getCodeBuddyOAuthStatus,
   revokeCodeBuddyOAuth,
@@ -71,53 +78,6 @@ function sha256(s: string): string {
   return createHash("sha256").update(s).digest("hex");
 }
 
-function extractText(content: CanonicalMessage["content"]): string {
-  if (typeof content === "string") return content;
-  return content
-    .filter((p) => p.type === "text" && p.text)
-    .map((p) => p.text!)
-    .join("");
-}
-
-function extractImages(
-  messages: CanonicalMessage[],
-): Array<{ type: "image"; data: string; mimeType: string }> {
-  const out: Array<{ type: "image"; data: string; mimeType: string }> = [];
-  for (const m of messages) {
-    if (typeof m.content === "string") continue;
-    for (const p of m.content) {
-      if (p.type !== "image_url" || !p.imageUrl) continue;
-      const match = /^data:([^;,]+);base64,([A-Za-z0-9+/=]+)$/.exec(p.imageUrl.trim());
-      if (match) {
-        out.push({ type: "image", mimeType: match[1], data: match[2] });
-      }
-    }
-  }
-  return out;
-}
-
-function formatMessagesForPrompt(messages: CanonicalMessage[]): string {
-  const parts: string[] = [];
-  for (const m of messages) {
-    if (m.role === "system" || m.role === "developer") continue;
-    const text = extractText(m.content);
-    if (m.role === "user") {
-      parts.push(`User:\n${text}`);
-    } else if (m.role === "assistant") {
-      if (m.toolCalls?.length) {
-        parts.push(
-          `Assistant:\n${text ? `${text}\n` : ""}${formatToolCallsAsEnvelope(m.toolCalls)}`,
-        );
-      } else {
-        parts.push(`Assistant:\n${text}`);
-      }
-    } else if (m.role === "tool") {
-      parts.push(`Tool result${m.toolCallId ? ` (${m.toolCallId})` : ""}:\n${text}`);
-    }
-  }
-  return parts.join("\n\n");
-}
-
 function buildPromptText(opts: {
   systemText: string;
   messages: CanonicalMessage[];
@@ -130,7 +90,7 @@ function buildPromptText(opts: {
     if (opts.systemText.trim()) sections.push(opts.systemText.trim());
     if (opts.toolEnvelopePrompt) sections.push(opts.toolEnvelopePrompt);
   }
-  const conv = formatMessagesForPrompt(opts.messages);
+  const conv = formatPromptTranscript(opts.messages);
   if (conv.trim()) sections.push(conv);
   if (opts.hasTools) {
     sections.push(buildToolEnvelopeReminder());
@@ -184,56 +144,6 @@ function sumUsage(usages: UsageInfo[]): UsageInfo | null {
     totalTokens,
     ...(hasCached ? { cachedTokens } : {}),
   };
-}
-
-class AsyncEventQueue<T> {
-  private items: T[] = [];
-  private waiters: Array<(res: IteratorResult<T>) => void> = [];
-  private closed = false;
-  private failure: unknown = undefined;
-  private failed = false;
-
-  push(item: T): void {
-    if (this.closed || this.failed) return;
-    const waiter = this.waiters.shift();
-    if (waiter) waiter({ value: item, done: false });
-    else this.items.push(item);
-  }
-
-  close(): void {
-    this.closed = true;
-    while (this.waiters.length > 0) {
-      this.waiters.shift()!({ value: undefined as T, done: true });
-    }
-  }
-
-  fail(err: unknown): void {
-    if (this.closed || this.failed) return;
-    this.failed = true;
-    this.failure = err;
-    while (this.waiters.length > 0) {
-      this.waiters.shift()!({ value: undefined as T, done: true });
-    }
-  }
-
-  async *[Symbol.asyncIterator](): AsyncGenerator<T> {
-    while (true) {
-      if (this.items.length > 0) {
-        yield this.items.shift()!;
-        continue;
-      }
-      if (this.failed) throw this.failure;
-      if (this.closed) return;
-      const next = await new Promise<IteratorResult<T>>((resolve) => {
-        this.waiters.push(resolve);
-      });
-      if (next.done) {
-        if (this.failed) throw this.failure;
-        return;
-      }
-      yield next.value;
-    }
-  }
 }
 
 export class WorkBuddyBackend implements Backend, BackendAdmin {
@@ -327,6 +237,11 @@ export class WorkBuddyBackend implements Backend, BackendAdmin {
       this.warmTimer = null;
     }
     this.warmRuntime = null;
+    if (rt.isAlive && !rt.isAlive()) {
+      this.liveRuntimes.delete(rt);
+      void rt.stop().catch(() => {});
+      return null;
+    }
     return rt;
   }
 
@@ -353,7 +268,8 @@ export class WorkBuddyBackend implements Backend, BackendAdmin {
     return this.spawnRuntime(signal);
   }
 
-  close(): void {
+  async close(): Promise<void> {
+    cancelCodeBuddyOAuth(this.region);
     if (this.warmTimer) {
       clearTimeout(this.warmTimer);
       this.warmTimer = null;
@@ -362,9 +278,7 @@ export class WorkBuddyBackend implements Backend, BackendAdmin {
     this.sessionCache.clear();
     const runtimes = [...this.liveRuntimes];
     this.liveRuntimes.clear();
-    for (const rt of runtimes) {
-      void rt.stop().catch(() => {});
-    }
+    await Promise.allSettled(runtimes.map((rt) => rt.stop().catch(() => {})));
   }
 
   async probe(): Promise<ProbeResult> {
@@ -564,7 +478,7 @@ export class WorkBuddyBackend implements Backend, BackendAdmin {
 
     const systemText = req.messages
       .filter((m) => m.role === "system" || m.role === "developer")
-      .map((m) => extractText(m.content))
+      .map((m) => extractPlainTextContent(m.content))
       .filter(Boolean)
       .join("\n\n");
     const nonSystemMessages = req.messages.filter(
@@ -704,7 +618,7 @@ export class WorkBuddyBackend implements Backend, BackendAdmin {
 
       const promptBlocks: Array<Record<string, unknown>> = [
         { type: "text", text: turnPrompt },
-        ...extractImages(sliceMessages),
+        ...extractBase64Images(sliceMessages),
       ];
 
       let text = "";

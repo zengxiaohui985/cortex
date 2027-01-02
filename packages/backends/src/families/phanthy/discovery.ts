@@ -9,8 +9,17 @@ import { readOwnedPrivateFile } from "../../shared/local-files.ts";
 
 const execFileAsync = promisify(execFile);
 
-const GATEWAY_URL_RE = /^http:\/\/127\.0\.0\.1:(\d+)\/v1$/;
-const CONTROL_URL_RE = /^http:\/\/127\.0\.0\.1:(\d+)$/;
+function isAllowedLocalUrl(raw: string, requireV1: boolean): boolean {
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== "http:" || !u.port || u.username || u.password) return false;
+    const h = u.hostname.toLowerCase();
+    if (h !== "127.0.0.1" && h !== "localhost" && h !== "[::1]" && h !== "::1") return false;
+    return requireV1 ? u.pathname.replace(/\/+$/, "") === "/v1" && !u.search && !u.hash : (u.pathname === "/" || u.pathname === "") && !u.search && !u.hash;
+  } catch {
+    return false;
+  }
+}
 
 function isLocalOrWildcardAddress(addr: string): boolean {
   return (
@@ -215,7 +224,7 @@ export class PhanthyGatewayDiscovery {
     const envUrl = this.overrideControlUrl || process.env.PHANTHY_CONTROL_URL;
     if (envUrl) {
       const cleaned = envUrl.replace(/\/+$/, "");
-      if (CONTROL_URL_RE.test(cleaned)) return cleaned;
+      if (isAllowedLocalUrl(cleaned, false)) return cleaned;
     }
     if (!opts?.force && this.cachedControl && Date.now() - this.cachedControl.at < 30_000) {
       return this.cachedControl.url;
@@ -250,7 +259,7 @@ export class PhanthyGatewayDiscovery {
     const envUrl = this.overrideUrl || process.env.PHANTHY_GATEWAY_URL;
     if (envUrl) {
       const cleaned = envUrl.replace(/\/+$/, "");
-      if (GATEWAY_URL_RE.test(cleaned)) return cleaned;
+      if (isAllowedLocalUrl(cleaned, true)) return cleaned;
     }
     if (!opts?.force && this.cached && Date.now() - this.cached.at < 30_000) {
       return this.cached.url;
@@ -317,6 +326,5 @@ export async function detectPhanthyClientVersion(): Promise<string> {
       // try next
     }
   }
-  cachedVersion = "0.2.21";
-  return cachedVersion;
+  return "0.2.21";
 }

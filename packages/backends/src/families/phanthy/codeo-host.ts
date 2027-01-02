@@ -328,13 +328,33 @@ export class CodeoSessionHost {
     return sid;
   }
 
-  close(): void {
-    try {
-      this.child?.kill();
-    } catch {
-      // ignore
-    }
+  async close(): Promise<void> {
+    const c = this.child;
     this.child = null;
     this.baseUrl = null;
+    if (!c) return;
+    if (c.exitCode === null && c.signalCode === null) {
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(() => {
+          try {
+            if (c.exitCode === null && c.signalCode === null) c.kill("SIGKILL");
+          } catch {
+            // ignore
+          }
+          resolve();
+        }, 1_000);
+        timer.unref?.();
+        c.once("exit", () => {
+          clearTimeout(timer);
+          resolve();
+        });
+        try {
+          c.kill("SIGTERM");
+        } catch {
+          clearTimeout(timer);
+          resolve();
+        }
+      });
+    }
   }
 }

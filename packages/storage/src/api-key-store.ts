@@ -23,6 +23,7 @@ function maskPrefix(plain: string): string {
 export class ApiKeyStore {
   private readonly db: DatabaseSync;
   private readonly secrets: SecretStore;
+  private readonly lastTouchMs = new Map<string, number>();
 
   constructor(db: DatabaseSync, secrets: SecretStore) {
     this.db = db;
@@ -39,12 +40,17 @@ export class ApiKeyStore {
     const now = Date.now();
 
     await this.secrets.set(secretRef, fullKey);
-    this.db
-      .prepare(
-        `INSERT INTO api_keys (id, key_hash, name, prefix, secret_ref, scopes_json, enabled, created_at)
-         VALUES (?, ?, ?, ?, ?, '["inference:run","models:read"]', 1, ?)`,
-      )
-      .run(id, keyHash, name.trim(), prefix, secretRef, now);
+    try {
+      this.db
+        .prepare(
+          `INSERT INTO api_keys (id, key_hash, name, prefix, secret_ref, scopes_json, enabled, created_at)
+           VALUES (?, ?, ?, ?, ?, '["inference:run","models:read"]', 1, ?)`,
+        )
+        .run(id, keyHash, name.trim(), prefix, secretRef, now);
+    } catch (err) {
+      await this.secrets.delete(secretRef).catch(() => {});
+      throw err;
+    }
 
     return {
       summary: { id, name: name.trim(), prefix, enabled: true, createdAt: now, lastUsedAt: null },
@@ -106,22 +112,32 @@ export class ApiKeyStore {
     if (!token) return null;
     const keyHash = hashKey(token.trim());
     const row = this.db
-      .prepare("SELECT id, name FROM api_keys WHERE key_hash = ? AND enabled = 1 AND revoked_at IS NULL")
-      .get(keyHash) as { id: string; name: string } | undefined;
+      .prepare(
+        "SELECT id, name, last_used_at FROM api_keys WHERE key_hash = ? AND enabled = 1 AND revoked_at IS NULL",
+      )
+      .get(keyHash) as { id: string; name: string; last_used_at: number | null } | undefined;
     if (!row) return null;
-    this.db.prepare("UPDATE api_keys SET last_used_at = ? WHERE id = ?").run(Date.now(), row.id);
-    return row;
+    const now = Date.now();
+    const prevTouch = Math.max(row.last_used_at ?? 0, this.lastTouchMs.get(row.id) ?? 0);
+    if (now - prevTouch >= 60_000) {
+      this.lastTouchMs.set(row.id, now);
+      this.db.prepare("UPDATE api_keys SET last_used_at = ? WHERE id = ?").run(now, row.id);
+    }
+    return { id: row.id, name: row.name };
   }
 
   setKeyEnabled(id: string, enabled: boolean): void {
-    this.db.prepare("UPDATE api_keys SET enabled = ? WHERE id = ?").run(enabled ? 1 : 0, id);
+    this.db
+      .prepare("UPDATE api_keys SET enabled = ? WHERE id = ? AND revoked_at IS NULL")
+      .run(enabled ? 1 : 0, id);
   }
 
   async deleteKey(id: string): Promise<void> {
+    this.lastTouchMs.delete(id);
     const row = this.db
       .prepare("SELECT secret_ref FROM api_keys WHERE id = ?")
       .get(id) as { secret_ref: string | null } | undefined;
-    this.db.exec("BEGIN;");
+    this.db.exec("BEGIN IMMEDIATE;");
     try {
       this.db
         .prepare("UPDATE api_keys SET enabled = 0, revoked_at = ? WHERE id = ?")

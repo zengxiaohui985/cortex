@@ -136,7 +136,8 @@ async function startElectron() {
     `--extensions-dir=${extDir}`,
     "--no-sandbox",
     `--remote-debugging-port=${cfg.cdpPort}`,
-    "--remote-allow-origins=*",
+    `--remote-allow-origins=http://127.0.0.1:${cfg.cdpPort}`,
+    "--remote-allow-origins=http://127.0.0.1",
     "--no-first-run",
     "--no-default-browser-check",
     "--use-mock-keychain",
@@ -178,7 +179,9 @@ function shutdownBridge(reason) {
   shuttingDown = true;
   clearHideGuard();
   log("shutting down bridge:", reason);
+  abortActiveHttpStreams(`bridge shutting down: ${reason}`);
   try { server?.close(); } catch {}
+  try { server?.closeAllConnections?.(); } catch {}
   try { cdp?.close(); } catch {}
   setTimeout(() => process.exit(0), 150).unref();
 }
@@ -282,13 +285,27 @@ let pageBridgeReady = false;
 let server = null;
 const activeHttpStreams = new Map(); // reqId -> http.ServerResponse
 
+function abortActiveHttpStreams(reason) {
+  for (const [reqId, streamRes] of Array.from(activeHttpStreams.entries())) {
+    activeHttpStreams.delete(reqId);
+    try {
+      if (!streamRes.writableEnded && !streamRes.destroyed) {
+        streamRes.write(
+          `event: error\ndata: ${JSON.stringify({ message: reason || "bridge disconnected" })}\n\n`,
+        );
+        streamRes.end();
+      }
+    } catch {}
+  }
+}
+
 function attachCdpEvents(client) {
   client.onEvent((method, params) => {
     if (method === "Runtime.bindingCalled" && params.name === "__traeBridgePush") {
       let ev;
       try { ev = JSON.parse(params.payload); } catch { return; }
       const res = activeHttpStreams.get(ev.reqId);
-      if (!res) return;
+      if (!res || res.writableEnded || res.destroyed) return;
       if (ev.type === "stream_ready") {
         res.write(`event: stream_ready\ndata: ${JSON.stringify({ streamId: ev.streamId })}\n\n`);
       } else if (ev.type === "data") {
@@ -302,8 +319,11 @@ function attachCdpEvents(client) {
         res.end();
         activeHttpStreams.delete(ev.reqId);
       }
-    } else if (method === "Inspector.targetCrashed" || method === "Page.frameNavigated") {
-      if (method === "Page.frameNavigated" && params.frame && params.frame.parentId) return;
+    } else if (method === "Inspector.targetCrashed") {
+      pageBridgeReady = false;
+      abortActiveHttpStreams("Electron target crashed");
+    } else if (method === "Page.frameNavigated") {
+      if (params.frame && params.frame.parentId) return;
       pageBridgeReady = false;
     }
   });
@@ -312,6 +332,7 @@ function attachCdpEvents(client) {
     client.ws.onclose = async () => {
       oldOnClose?.();
       pageBridgeReady = false;
+      abortActiveHttpStreams("CDP connection closed");
       if (adoptedElectron && !shuttingDown) {
         const stillUp = await probeExistingCdp(800);
         if (!stillUp) shutdownBridge("adopted electron closed");
@@ -490,10 +511,55 @@ function sendJson(res, code, obj) {
   res.end(s);
 }
 
+function isValidBridgeToken(authHeader, expectedToken) {
+  const m = /^Bearer\s+(.+)$/.exec(String(authHeader || ""));
+  if (!m) return false;
+  const actual = Buffer.from(m[1], "utf8");
+  const expected = Buffer.from(String(expectedToken || ""), "utf8");
+  return expected.length > 0 && actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
+}
+
+function isAllowedLoopbackHostHeader(hostHeader) {
+  const raw = String(hostHeader || "").trim().toLowerCase();
+  if (!raw) return false;
+  try {
+    const parsed = new URL(`http://${raw}`);
+    return ["127.0.0.1", "localhost", "[::1]"].includes(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
+function isAllowedLoopbackOrigin(originHeader) {
+  if (!originHeader) return true;
+  try {
+    const parsed = new URL(String(originHeader));
+    return (
+      parsed.protocol === "http:" &&
+      ["127.0.0.1", "localhost", "[::1]"].includes(parsed.hostname)
+    );
+  } catch {
+    return false;
+  }
+}
+
 server = http.createServer(async (req, res) => {
   const u = new URL(req.url, "http://127.0.0.1");
   try {
+    if (!isAllowedLoopbackHostHeader(req.headers.host)) {
+      return sendJson(res, 403, { error: "host rejected" });
+    }
+    if (!isAllowedLoopbackOrigin(req.headers.origin)) {
+      return sendJson(res, 403, { error: "origin rejected" });
+    }
+    const authenticated = isValidBridgeToken(req.headers.authorization, cfg.bridgeToken);
     if (u.pathname === "/health" && req.method === "GET") {
+      if (!authenticated) {
+        return sendJson(res, 200, {
+          ok: true,
+          connected: Boolean(cdp && !cdp.closed && pageBridgeReady),
+        });
+      }
       const bridge = await getBridgeStatus();
       const harnessHttp = await probeHarnessHttp();
       return sendJson(res, 200, {
@@ -506,11 +572,7 @@ server = http.createServer(async (req, res) => {
         harnessHttp,
       });
     }
-    // Local CSRF guard + bearer token for all action endpoints
-    const origin = req.headers.origin;
-    if (origin && !String(origin).startsWith("http://127.0.0.1")) return sendJson(res, 403, { error: "origin rejected" });
-    const auth = req.headers.authorization || "";
-    if (auth !== `Bearer ${cfg.bridgeToken}`) return sendJson(res, 401, { error: "unauthorized" });
+    if (!authenticated) return sendJson(res, 401, { error: "unauthorized" });
 
     if (u.pathname === "/window" && req.method === "POST") {
       const body = await readBody(req);

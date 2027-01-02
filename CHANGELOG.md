@@ -1,5 +1,21 @@
 # Changelog
 
+## 2027-01-02 — 全链路安全加固、并发与生命周期修复、SQL 性能优化及属性/不变量测试体系
+
+1. **后端公共抽象去重与流式/进程生命周期加固**（`packages/backends/src/shared/async-utils.ts`、`packages/backends/src/shared/sse-chat.ts`、`packages/backends/src/families/{antigravity,codex,lobsterai,openai-http,phanthy,trae,workbuddy}/`、`packages/backends/src/index.ts`）：
+   - 抽取共享 `AsyncEventQueue`、`sleepWithAbort`、`maskPhone`、`extractPlainTextContent`、`extractBase64Images`、`formatPromptTranscript`、`assertOwnedRegularFile` / `assertOwnedRegularFileSync`、`readChunkWithAbort`、`iterateSsePayloads`（按 WHATWG SSE 规范处理 `\r\n\r\n` 与 `data:` 单空格剥离，带 abort 竞态与 120s 空闲超时），消除 `openai-http` 重复 SSE 解析并统一错误/调试追踪。
+   - 强化 `CodexBackend`（环境变量白名单改走 `pf.process.baseSystemEnvKeys`、多轮历史转发、`stdin` 错误隔离、`stderr` 尾日志上抛、30s RPC 超时、`extraBlockedPaths` 阻断 `dataDir`）、`AntigravityBackend`（并发 `activeProcesses` 在 `sessionFactory` 前占位防雪崩、`async close()` 清理）、`WorkBuddy`（HTTPS OAuth URL 校验、流式端口分段边界解析 `(?![0-9])` 与 `isAlive()` 温进程回收）、`PhanthyWork`（SSE 提前 EOF 检测、`CodeoSessionHost.close()`）、`LobsterAI`（去除全盘 `listLoopbackListeningPorts` 扫描、401/`ECONNREFUSED` 自动失效 DSH 端口缓存）及各处只读 SQLite 打开前的 `assertOwnedRegularFile*` 防符号链接校验。
+2. **TRAE Bridge 与 Windows 平台适配安全升级**（`packages/backends/src/families/trae/{index,catalog}.ts`、`packages/backends/src/families/trae/bridge-runtime/{bridge.mjs,page-bridge-src.mjs}`、`packages/platform/src/adapters/win32.ts`、`scripts/{service,check-deps}.ts`）：
+   - `bridge.mjs` 强制校验证明环回的 `Host`/`Origin`、使用 `crypto.timingSafeEqual` 校验 Bearer、`--remote-allow-origins` 限定 `127.0.0.1`、未鉴权 `/health` 仅返回 `{ ok, connected }`、`Inspector.targetCrashed`/`ws.onclose`/`shutdownBridge` 主动中止悬空 HTTP SSE；`page-bridge-src.mjs` 增加逐流空闲超时与 `ahaIpc` 断连清理，限制 `earlyChunks` 队列上限；`trae/index.ts` 增加图片上传域名防 SSRF 校验、`redirect: "error"`、`readChunkWithAbort` + `\r?\n\r?\n` 解析与托管退出清理。
+   - `win32PlatformAdapter` 改用 `resolveWinSystemExe` + `-EncodedCommand` UTF-8 PowerShell 执行，消除中文错误信息乱码，修复 `findProcessPidByArg` 自匹配、`stopWindowsGatewayProcesses` 精确匹配 `dataDir\cortex-service.cmd`，并为 `CortexWin` P/Invoke 增加本地用户目录 DLL 缓存；`scripts/service.ts` 支持读取 SQLite `listen_address`；`scripts/check-deps.ts` 扩展扫描 `.mjs`/`.js` 并禁止 `packages/* -> apps/*`。
+3. **网关、协议、存储、隐私、调度与管理台全量加固**（`packages/{contracts,privacy,storage,protocol,session,control-plane,orchestrator}/`、`apps/gateway/`、`apps/admin/`）：
+   - 统一脱敏模块 `@cortex/contracts` `redact.ts`（`ErrorLogger` / `appendDebugTrace` 输出合法 JSONL）、`EnvelopeSecretStore` 防损坏密钥抹库与并发一致性、`PrivacySession` `id` 字段修正与转义引号 KV 拦截、`TOML`/`JSONC` 配置注入防护、非环回绑定强鉴权、`admin-api` UTF-8 `timingSafeEqual` 与同源校验、`CSV` 公式注入转义。
+   - `RequestStore`（`GROUP BY` 合并概览查询、`countByAlias()` 索引统计、`LIKE ESCAPE` 转义、读写校验 `safeJsonParse`）、`ApiKeyStore`（>=60s 节流写 `last_used_at`、失败回滚）、`SwrCache`（`epochs` 防过期回填 + `maxStaleMs`）、`SessionPool`（`activeHandles` 上限覆盖新建与复用、`abort()` 先关后放）、`tool-envelope` 栈式平衡扫描与三协议 SSE 尾帧/用量保全、`CheckinService` 动态 `Intl.DateTimeFormat` 时区防 DST 漂移、`RoutingPipeline` 真实配额评分与 CJK 加权估算、Admin 前端事件解绑/生命周期清理/鉴权文件下载。
+4. **新增确定性属性测试与不变量测试套件**（`tests/_helpers/property.ts`、`tests/unit/{security,admin-and-storage,runtime,backend-lifecycle}-invariants.test.ts`）：
+   - 将所有关键修复固化为不变量 I1–I10 与 Mulberry32 属性测试（全仓 20 个测试套件共 129 项测试通过、`tsc --noEmit` 0 错误、`check-deps.ts` 112 文件 0 违规）。
+
+---
+
 ## 2027-01-02 — 请求日志真服务端分页、折叠页码条与完整日期展示
 
 1. **后端新增真实页码分页**（`packages/storage/src/request-store.ts`、`apps/gateway/src/admin/usage-requests.ts`）：

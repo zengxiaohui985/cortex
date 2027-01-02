@@ -16,6 +16,28 @@ export type ChannelQuota =
   | { type: "points"; used: number | null; total: number | null; remaining: number; unit: string; resetText?: string }
   | { type: "usage_only"; label: string; detail: string };
 
+export function computeQuotaScore(quota: ChannelQuota | null): number {
+  if (!quota || quota.type === "usage_only") return 0.5;
+  if (quota.type === "points") {
+    if (!Number.isFinite(quota.remaining)) return 0.5;
+    if (quota.total === null || !Number.isFinite(quota.total) || quota.total <= 0) {
+      return quota.remaining > 0 ? 0.65 : 0;
+    }
+    const used = quota.used != null && Number.isFinite(quota.used)
+      ? quota.used
+      : Math.max(0, quota.total - quota.remaining);
+    if (used >= quota.total || quota.remaining <= 0) return 0;
+    const score = Math.min(quota.total, quota.remaining) / quota.total;
+    return Number.isFinite(score) ? Number(score.toFixed(3)) : 0.5;
+  }
+  if (!Array.isArray(quota.windows) || quota.windows.length === 0) return 0.5;
+  const pcts = quota.windows.map((w) => Number(w?.usedPct)).filter(Number.isFinite);
+  if (pcts.length === 0) return 0.5;
+  const maxUsed = Math.max(...pcts);
+  if (maxUsed >= 100) return 0;
+  return Number((Math.max(0, 100 - maxUsed) / 100).toFixed(3));
+}
+
 export interface ChannelDescriptor {
   id: string;
   catalogId: string;

@@ -136,6 +136,17 @@ async function fetchJsonSafe(
   }
 }
 
+export function cancelCodeBuddyOAuth(region?: CodeBuddyRegion): void {
+  const keys = region ? [region] : (["cn", "intl"] as const);
+  for (const r of keys) {
+    const prev = activeOAuthMap.get(r);
+    if (prev) {
+      prev.controller.abort();
+      activeOAuthMap.delete(r);
+    }
+  }
+}
+
 export async function startCodeBuddyOAuth(opts: {
   secrets: SecretStore;
   region?: CodeBuddyRegion;
@@ -171,6 +182,12 @@ export async function startCodeBuddyOAuth(opts: {
   }
   const state = data.state;
   const parsedUrl = new URL(data.authUrl);
+  if (
+    parsedUrl.protocol !== "https:" &&
+    !(opts.originOverride && parsedUrl.protocol === "http:")
+  ) {
+    throw new Error("codebuddy_oauth_invalid_scheme");
+  }
   parsedUrl.searchParams.set("version", "1.106.1");
   parsedUrl.searchParams.set("loginSessionId", randomUUID());
   const authUrl = parsedUrl.toString();

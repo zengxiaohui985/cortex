@@ -56,6 +56,8 @@ export function isAllowedAdminHost(
     const p = Number(portStr);
     if (p < 1 || p > 65535) return false;
     if (expectedPort && expectedPort > 0 && p !== expectedPort) return false;
+  } else if (expectedPort && expectedPort > 0 && expectedPort !== 80) {
+    return false;
   }
   return true;
 }
@@ -69,7 +71,7 @@ export async function handleAdminStatic(
 ): Promise<boolean> {
   const rawUrl = req.url ?? "/";
   const pathname = rawUrl.split("?", 1)[0];
-  if (!pathname.startsWith("/admin")) return false;
+  if (pathname !== "/admin" && !pathname.startsWith("/admin/")) return false;
   if (pathname === "/admin/api" || pathname.startsWith("/admin/api/")) return false;
 
   if (!isLoopbackAddress(req.socket.remoteAddress)) {
@@ -159,6 +161,14 @@ export async function handleAdminStatic(
     res.end();
     return true;
   }
-  createReadStream(realTarget).pipe(res);
+  const rs = createReadStream(realTarget);
+  res.on("close", () => {
+    if (!rs.destroyed) rs.destroy();
+  });
+  rs.on("error", () => {
+    if (!res.headersSent) res.writeHead(500);
+    if (!res.writableEnded) res.end();
+  });
+  rs.pipe(res);
   return true;
 }

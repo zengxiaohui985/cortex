@@ -23,6 +23,12 @@ import {
 import { SwrCache } from "@cortex/contracts";
 import { appendDebugTrace, createFrameCollector } from "../../shared/debug-trace.ts";
 import {
+  AsyncEventQueue,
+  extractBase64Images,
+  extractPlainTextContent,
+  formatPromptTranscript,
+} from "../../shared/async-utils.ts";
+import {
   SessionCache,
   canonicalMessageHash,
   isStrictPrefix,
@@ -74,53 +80,6 @@ function sha256(s: string): string {
   return createHash("sha256").update(s).digest("hex");
 }
 
-function extractText(content: CanonicalMessage["content"]): string {
-  if (typeof content === "string") return content;
-  return content
-    .filter((p) => p.type === "text" && p.text)
-    .map((p) => p.text!)
-    .join("");
-}
-
-function extractImages(
-  messages: CanonicalMessage[],
-): Array<{ type: "image"; data: string; mimeType: string }> {
-  const out: Array<{ type: "image"; data: string; mimeType: string }> = [];
-  for (const m of messages) {
-    if (typeof m.content === "string") continue;
-    for (const p of m.content) {
-      if (p.type !== "image_url" || !p.imageUrl) continue;
-      const match = /^data:([^;,]+);base64,([A-Za-z0-9+/=]+)$/.exec(p.imageUrl.trim());
-      if (match) {
-        out.push({ type: "image", mimeType: match[1], data: match[2] });
-      }
-    }
-  }
-  return out;
-}
-
-function formatMessagesForPrompt(messages: CanonicalMessage[]): string {
-  const parts: string[] = [];
-  for (const m of messages) {
-    if (m.role === "system" || m.role === "developer") continue;
-    const text = extractText(m.content);
-    if (m.role === "user") {
-      parts.push(`User:\n${text}`);
-    } else if (m.role === "assistant") {
-      if (m.toolCalls?.length) {
-        parts.push(
-          `Assistant:\n${text ? `${text}\n` : ""}${formatToolCallsAsEnvelope(m.toolCalls)}`,
-        );
-      } else {
-        parts.push(`Assistant:\n${text}`);
-      }
-    } else if (m.role === "tool") {
-      parts.push(`Tool result${m.toolCallId ? ` (${m.toolCallId})` : ""}:\n${text}`);
-    }
-  }
-  return parts.join("\n\n");
-}
-
 function buildPromptText(opts: {
   systemText: string;
   messages: CanonicalMessage[];
@@ -136,7 +95,7 @@ function buildPromptText(opts: {
     if (opts.systemText.trim()) sections.push(opts.systemText.trim());
     if (opts.toolEnvelopePrompt) sections.push(opts.toolEnvelopePrompt);
   }
-  const conv = formatMessagesForPrompt(opts.messages);
+  const conv = formatPromptTranscript(opts.messages);
   if (conv.trim()) sections.push(conv);
   if (opts.hasTools) {
     sections.push(buildToolEnvelopeReminder());
@@ -166,56 +125,6 @@ function buildChunkedPrompts(
     prefillPrompts,
     finalPrompt: `[Final chunk ${maxPrefill + 1}/${total}] Combine with the stored context chunks above and now respond to the conversation.\n\n${tail}`,
   };
-}
-
-class AsyncEventQueue<T> {
-  private items: T[] = [];
-  private waiters: Array<(res: IteratorResult<T>) => void> = [];
-  private closed = false;
-  private failure: unknown = undefined;
-  private failed = false;
-
-  push(item: T): void {
-    if (this.closed || this.failed) return;
-    const waiter = this.waiters.shift();
-    if (waiter) waiter({ value: item, done: false });
-    else this.items.push(item);
-  }
-
-  close(): void {
-    this.closed = true;
-    while (this.waiters.length > 0) {
-      this.waiters.shift()!({ value: undefined as T, done: true });
-    }
-  }
-
-  fail(err: unknown): void {
-    if (this.closed || this.failed) return;
-    this.failed = true;
-    this.failure = err;
-    while (this.waiters.length > 0) {
-      this.waiters.shift()!({ value: undefined as T, done: true });
-    }
-  }
-
-  async *[Symbol.asyncIterator](): AsyncGenerator<T> {
-    while (true) {
-      if (this.items.length > 0) {
-        yield this.items.shift()!;
-        continue;
-      }
-      if (this.failed) throw this.failure;
-      if (this.closed) return;
-      const next = await new Promise<IteratorResult<T>>((resolve) => {
-        this.waiters.push(resolve);
-      });
-      if (next.done) {
-        if (this.failed) throw this.failure;
-        return;
-      }
-      yield next.value;
-    }
-  }
 }
 
 export class AntigravityBackend implements Backend, BackendAdmin {
@@ -272,11 +181,9 @@ export class AntigravityBackend implements Backend, BackendAdmin {
     });
   }
 
-  close(): void {
+  async close(): Promise<void> {
     const entries = this.sessionCache.clear();
-    for (const entry of entries) {
-      void entry.session.close().catch(() => {});
-    }
+    await Promise.allSettled(entries.map((entry) => entry.session.close().catch(() => {})));
   }
 
   private resolveTargetModelId(
@@ -366,7 +273,7 @@ export class AntigravityBackend implements Backend, BackendAdmin {
     const req = resolved.request;
     const msgSystemText = req.messages
       .filter((m) => m.role === "system" || m.role === "developer")
-      .map((m) => extractText(m.content))
+      .map((m) => extractPlainTextContent(m.content))
       .filter((s) => s.trim())
       .join("\n\n");
     const systemText = msgSystemText || (req.systemText?.trim() ? req.systemText : "");
@@ -410,177 +317,189 @@ export class AntigravityBackend implements Backend, BackendAdmin {
       let current = reuseEntry;
       let isIncremental = Boolean(current);
 
-      if (!current) {
-        if (this.activeProcesses >= this.maxActiveProcesses) {
-          throw new CortexError(
-            "rate_limited",
-            `Antigravity ACP 并发进程数已达上限 (${this.maxActiveProcesses})，请稍后重试`,
-            { httpStatus: 429, retryable: true },
-          );
-        }
-        const preferredModel = resolved.resolvedEffortWord
-          ? `${resolved.actualModel}-${resolved.resolvedEffortWord}`
-          : resolved.actualModel;
-        const session = await this.sessionFactory({
-          modelId: preferredModel,
-          signal: resolved.signal,
-        });
-        try {
+      if (this.activeProcesses >= this.maxActiveProcesses) {
+        throw new CortexError(
+          "rate_limited",
+          `Antigravity ACP 并发进程数已达上限 (${this.maxActiveProcesses})，请稍后重试`,
+          { httpStatus: 429, retryable: true },
+        );
+      }
+      this.activeProcesses += 1;
+      let reserved = true;
+      const releaseReservation = () => {
+        if (!reserved) return;
+        reserved = false;
+        this.activeProcesses = Math.max(0, this.activeProcesses - 1);
+      };
+
+      try {
+        if (!current) {
+          const preferredModel = resolved.resolvedEffortWord
+            ? `${resolved.actualModel}-${resolved.resolvedEffortWord}`
+            : resolved.actualModel;
+          const session = await this.sessionFactory({
+            modelId: preferredModel,
+            signal: resolved.signal,
+          });
+          try {
+            const targetModel = this.resolveTargetModelId(
+              resolved.actualModel,
+              resolved.resolvedEffortWord,
+              session.availableModels,
+            );
+            if (targetModel !== session.currentModelId) {
+              await session.setModel(targetModel);
+            }
+            current = {
+              session,
+              model: targetModel,
+              systemHash,
+              msgHashes: [],
+            };
+            isIncremental = false;
+          } catch (err) {
+            await session.close().catch(() => {});
+            throw err;
+          }
+        } else {
           const targetModel = this.resolveTargetModelId(
             resolved.actualModel,
             resolved.resolvedEffortWord,
-            session.availableModels,
+            current.session.availableModels,
           );
-          if (targetModel !== session.currentModelId) {
-            await session.setModel(targetModel);
+          if (targetModel !== current.session.currentModelId) {
+            await current.session.setModel(targetModel);
           }
-          current = {
-            session,
-            model: targetModel,
-            systemHash,
-            msgHashes: [],
-          };
-          isIncremental = false;
-        } catch (err) {
-          await session.close().catch(() => {});
-          throw err;
+          current = { ...current, model: targetModel };
         }
-      } else {
-        const targetModel = this.resolveTargetModelId(
-          resolved.actualModel,
-          resolved.resolvedEffortWord,
-          current.session.availableModels,
-        );
-        if (targetModel !== current.session.currentModelId) {
-          await current.session.setModel(targetModel);
-        }
-        current = { ...current, model: targetModel };
-      }
 
-      activeModelUsed = current.model;
-      const sliceMessages = isIncremental
-        ? nonSystemMessages.slice(current.msgHashes.length)
-        : nonSystemMessages;
-      const toolEnvelopePrompt =
-        useEnvelope && !isIncremental
-          ? buildToolEnvelopeSystemPrompt(req.tools!, req.toolChoice)
-          : undefined;
-      turnPrompt = buildPromptText({
-        systemText,
-        messages: sliceMessages,
-        incremental: isIncremental,
-        toolEnvelopePrompt,
-        hasTools: useEnvelope,
-      });
+        activeModelUsed = current.model;
+        const sliceMessages = isIncremental
+          ? nonSystemMessages.slice(current.msgHashes.length)
+          : nonSystemMessages;
+        const toolEnvelopePrompt =
+          useEnvelope && !isIncremental
+            ? buildToolEnvelopeSystemPrompt(req.tools!, req.toolChoice)
+            : undefined;
+        turnPrompt = buildPromptText({
+          systemText,
+          messages: sliceMessages,
+          incremental: isIncremental,
+          toolEnvelopePrompt,
+          hasTools: useEnvelope,
+        });
 
-      const { prefillPrompts, finalPrompt } = buildChunkedPrompts(turnPrompt);
-      const blocks: AgyPromptBlock[] = [
-        { type: "text", text: finalPrompt },
-        ...extractImages(sliceMessages),
-      ];
+        const { prefillPrompts, finalPrompt } = buildChunkedPrompts(turnPrompt);
+        const blocks: AgyPromptBlock[] = [
+          { type: "text", text: finalPrompt },
+          ...extractBase64Images(sliceMessages),
+        ];
 
-      const queue = new AsyncEventQueue<CanonicalEvent>();
-      const activeSession = current;
-      let latestUsage: UsageInfo | null = null;
-      this.activeProcesses += 1;
+        const queue = new AsyncEventQueue<CanonicalEvent>();
+        const activeSession = current;
+        let latestUsage: UsageInfo | null = null;
 
-      void (async () => {
-        try {
-          for (const prefill of prefillPrompts) {
-            resolved.signal.throwIfAborted();
-            await activeSession.session.prompt([{ type: "text", text: prefill }], {
+        void (async () => {
+          try {
+            for (const prefill of prefillPrompts) {
+              resolved.signal.throwIfAborted();
+              await activeSession.session.prompt([{ type: "text", text: prefill }], {
+                modelId: activeSession.model,
+                signal: resolved.signal,
+              });
+            }
+
+            const result = await activeSession.session.prompt(blocks, {
               modelId: activeSession.model,
               signal: resolved.signal,
+              hooks: {
+                onDelta: (chunk) => {
+                  if (!useEnvelope) {
+                    queue.push({ type: "text_delta", text: chunk });
+                  }
+                },
+                onReasoning: (chunk) => {
+                  // Stream reasoning deltas live in both direct and tool-envelope modes
+                  queue.push({ type: "reasoning_delta", text: chunk });
+                },
+                onUsage: (u) => {
+                  latestUsage = u;
+                },
+              },
             });
-          }
 
-          const result = await activeSession.session.prompt(blocks, {
-            modelId: activeSession.model,
-            signal: resolved.signal,
-            hooks: {
-              onDelta: (chunk) => {
-                if (!useEnvelope) {
-                  queue.push({ type: "text_delta", text: chunk });
-                }
-              },
-              onReasoning: (chunk) => {
-                // Stream reasoning deltas live in both direct and tool-envelope modes
-                queue.push({ type: "reasoning_delta", text: chunk });
-              },
-              onUsage: (u) => {
-                latestUsage = u;
-              },
-            },
-          });
+            const finalUsage = result.usage ?? latestUsage;
+            if (finalUsage) {
+              frameCollector.push(JSON.stringify({ event: "usage", usage: finalUsage }), true);
+            }
 
-          const finalUsage = result.usage ?? latestUsage;
-          if (finalUsage) {
-            frameCollector.push(JSON.stringify({ event: "usage", usage: finalUsage }), true);
-          }
-
-          if (result.stopReason && result.stopReason !== "end_turn") {
-            queue.fail(
-              new CortexError(
-                "upstream_error",
-                `Antigravity 未完整结束 (${result.stopReason})`,
-                { httpStatus: 502, retryable: false },
-              ),
-            );
-            return;
-          }
-
-          if (useEnvelope) {
-            const loopErr = detectDegenerateLoop(result.content);
-            if (loopErr) {
+            if (result.stopReason && result.stopReason !== "end_turn") {
               queue.fail(
-                new CortexError("upstream_error", `Antigravity 输出退化循环: ${loopErr}`, {
+                new CortexError(
+                  "upstream_error",
+                  `Antigravity 未完整结束 (${result.stopReason})`,
+                  { httpStatus: 502, retryable: false },
+                ),
+              );
+              return;
+            }
+
+            if (useEnvelope) {
+              const loopErr = detectDegenerateLoop(result.content);
+              if (loopErr) {
+                queue.fail(
+                  new CortexError("upstream_error", `Antigravity 输出退化循环: ${loopErr}`, {
+                    httpStatus: 502,
+                    retryable: false,
+                  }),
+                );
+                return;
+              }
+              const parsed = parseToolEnvelopeResponse(
+                result.content,
+                declaredToolNames,
+              );
+              frameCollector.push(result.content);
+              if (parsed.text) {
+                queue.push({ type: "text_delta", text: parsed.text });
+              }
+              for (const call of parsed.calls) {
+                queue.push({ type: "tool_call", call });
+              }
+              if (finalUsage) queue.push({ type: "usage", usage: finalUsage });
+              queue.push({
+                type: "done",
+                finishReason: parsed.calls.length > 0 ? "tool_calls" : "stop",
+              });
+              queue.close();
+              return;
+            }
+
+            if (!result.content) {
+              queue.fail(
+                new CortexError("upstream_error", "Antigravity ACP 返回了空响应", {
                   httpStatus: 502,
-                  retryable: false,
+                  retryable: true,
                 }),
               );
               return;
             }
-            const parsed = parseToolEnvelopeResponse(
-              result.content,
-              declaredToolNames,
-            );
-            frameCollector.push(result.content);
-            if (parsed.text) {
-              queue.push({ type: "text_delta", text: parsed.text });
-            }
-            for (const call of parsed.calls) {
-              queue.push({ type: "tool_call", call });
-            }
+
             if (finalUsage) queue.push({ type: "usage", usage: finalUsage });
-            queue.push({
-              type: "done",
-              finishReason: parsed.calls.length > 0 ? "tool_calls" : "stop",
-            });
+            queue.push({ type: "done", finishReason: "stop" });
             queue.close();
-            return;
+          } catch (err) {
+            queue.fail(err);
+          } finally {
+            releaseReservation();
           }
+        })();
 
-          if (!result.content) {
-            queue.fail(
-              new CortexError("upstream_error", "Antigravity ACP 返回了空响应", {
-                httpStatus: 502,
-                retryable: true,
-              }),
-            );
-            return;
-          }
-
-          if (finalUsage) queue.push({ type: "usage", usage: finalUsage });
-          queue.push({ type: "done", finishReason: "stop" });
-          queue.close();
-        } catch (err) {
-          queue.fail(err);
-        } finally {
-          this.activeProcesses = Math.max(0, this.activeProcesses - 1);
-        }
-      })();
-
-      return { entry: activeSession, events: queue };
+        return { entry: activeSession, events: queue };
+      } catch (err) {
+        releaseReservation();
+        throw err;
+      }
     };
 
     try {

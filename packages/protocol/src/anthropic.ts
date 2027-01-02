@@ -183,10 +183,16 @@ export function decodeAnthropicMessagesRequest(
     : undefined;
 
   const thinking = body.thinking as { type?: string; budget_tokens?: number } | undefined;
-  const eff =
+  const outputConfig =
+    body.output_config && typeof body.output_config === "object"
+      ? (body.output_config as { effort?: unknown })
+      : undefined;
+  const rawEffort =
     thinking?.type === "disabled"
-      ? { thinkingDisabled: true }
-      : normalizeEffortInput(thinking?.budget_tokens);
+      ? "off"
+      : outputConfig?.effort ??
+        (thinking?.type === "adaptive" ? "high" : thinking?.budget_tokens);
+  const eff = normalizeEffortInput(rawEffort);
 
   return {
     protocol: "anthropic_messages",
@@ -197,8 +203,12 @@ export function decodeAnthropicMessagesRequest(
     toolChoice: mapAnthropicToolChoice(body.tool_choice),
     stream: body.stream === true,
     maxTokens: typeof body.max_tokens === "number" ? body.max_tokens : undefined,
-    temperature: typeof body.temperature === "number" ? body.temperature : undefined,
-    topP: typeof body.top_p === "number" ? body.top_p : undefined,
+    temperature:
+      typeof body.temperature === "number" && Number.isFinite(body.temperature)
+        ? body.temperature
+        : undefined,
+    topP:
+      typeof body.top_p === "number" && Number.isFinite(body.top_p) ? body.top_p : undefined,
     effort: eff.effort,
     thinkingDisabled: eff.thinkingDisabled,
     cwd: meta?.cwd,
@@ -438,7 +448,6 @@ export function createAnthropicSseEncoder(id: string, model: string): {
       }
       if (ev.type === "done") {
         finishReason = ev.finishReason;
-        out += emitFinish();
         return out;
       }
       return out;

@@ -40,6 +40,11 @@ export const CHANNEL_CATALOG: readonly ChannelCatalogEntry[] = [
 
 export class DynamicChannelRegistry implements ChannelRegistryReader {
   private readonly backends = new Map<string, Backend & BackendAdmin>();
+  private readonly traceFile?: string;
+
+  constructor(traceFile?: string) {
+    this.traceFile = traceFile;
+  }
 
   register(backend: Backend & BackendAdmin): void {
     this.backends.set(backend.descriptor.id, backend);
@@ -70,7 +75,10 @@ export class DynamicChannelRegistry implements ChannelRegistryReader {
   }
 
   registerOpenAIInstance(cfg: OpenAIHttpConfig, secrets: SecretStore): OpenAIHttpBackend {
-    const inst = new OpenAIHttpBackend(cfg, secrets);
+    const inst = new OpenAIHttpBackend(
+      this.traceFile && !cfg.traceFile ? { ...cfg, traceFile: this.traceFile } : cfg,
+      secrets,
+    );
     this.register(inst);
     return inst;
   }
@@ -110,8 +118,16 @@ export function createDefaultRegistry(
   const traceFile = regOpts.dataDir
     ? path.join(regOpts.dataDir, "debug-traces", "latest.jsonl")
     : undefined;
-  const registry = new DynamicChannelRegistry();
-  registry.register(new CodexBackend(regOpts.codexOpts));
+  const registry = new DynamicChannelRegistry(traceFile);
+  const extraBlocked = regOpts.dataDir
+    ? [regOpts.dataDir, ...(regOpts.codexOpts?.extraBlockedPaths ?? [])]
+    : regOpts.codexOpts?.extraBlockedPaths;
+  registry.register(
+    new CodexBackend({
+      ...regOpts.codexOpts,
+      ...(extraBlocked?.length ? { extraBlockedPaths: extraBlocked } : {}),
+    }),
+  );
   registry.register(
     new AntigravityBackend({
       ...(traceFile ? { traceFile } : {}),

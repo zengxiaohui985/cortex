@@ -169,6 +169,10 @@ export class PhanthyBackend implements Backend, BackendAdmin {
     return this.clientVersionOverride ?? detectPhanthyClientVersion();
   }
 
+  async close(): Promise<void> {
+    await this.codeoHost.close();
+  }
+
   private async getSidecarBearerToken(): Promise<string> {
     if (this.cachedReadOnlyToken && Date.now() - this.cachedReadOnlyToken.at < 60_000) {
       return this.cachedReadOnlyToken.token;

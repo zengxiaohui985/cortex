@@ -2,6 +2,7 @@ import { createHash, createHmac, randomUUID } from "node:crypto";
 import path from "node:path";
 import { CortexError } from "@cortex/contracts";
 import { getPlatformAdapter } from "@cortex/platform";
+import { sleepWithAbort } from "../../shared/async-utils.ts";
 import { readOwnedPrivateFile } from "../../shared/local-files.ts";
 
 const BROWSER_SECRET_KEY = "client-connection/browser-session";
@@ -71,28 +72,6 @@ export function buildLobsterAIDshBrowserCookie(
   const sig = b64url(createHmac("sha256", secret).update(body).digest());
   const cookieName = COOKIE_PREFIX + b64url(createHash("sha256").update(authority).digest());
   return { cookieHeader: `${cookieName}=v1.${body}.${sig}`, expiresAt };
-}
-
-function sleepWithSignal(ms: number, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (signal.aborted) {
-      reject(signal.reason ?? new Error("aborted"));
-      return;
-    }
-    const timer = setTimeout(() => {
-      cleanup();
-      resolve();
-    }, ms);
-    const onAbort = () => {
-      cleanup();
-      reject(signal.reason ?? new Error("aborted"));
-    };
-    const cleanup = () => {
-      clearTimeout(timer);
-      signal.removeEventListener("abort", onAbort);
-    };
-    signal.addEventListener("abort", onAbort, { once: true });
-  });
 }
 
 function dshTurnEndError(reason: unknown): string | null {
@@ -220,6 +199,7 @@ export class LobsterAIDshRpcClient {
       });
       if (res.status === 401) {
         this.cookieCache.delete(port);
+        this.secretB64 = null;
         throw new CortexError("channel_unavailable", "LobsterAI 本地会话接口鉴权未通过", {
           httpStatus: 503,
           retryable: true,
@@ -247,6 +227,14 @@ export class LobsterAIDshRpcClient {
         });
       }
       return result.value as T;
+    } catch (err) {
+      const code =
+        (err as { code?: string; cause?: { code?: string } })?.code ||
+        (err as { cause?: { code?: string } })?.cause?.code;
+      if (code === "ECONNREFUSED" || code === "ECONNRESET") {
+        this.invalidatePort();
+      }
+      throw err;
     } finally {
       clearTimeout(timer);
       opts?.signal?.removeEventListener("abort", onAbort);
@@ -298,16 +286,8 @@ export class LobsterAIDshRpcClient {
       for (const p of await this.opts.listCandidatePorts()) push(p);
     } else {
       const pf = getPlatformAdapter();
-      await Promise.all([
-        (async () => {
-          const listeners = await pf.apps.lobsterai.listDshListeningPorts().catch(() => []);
-          for (const l of listeners) push(l.port);
-        })(),
-        (async () => {
-          const ports = await pf.process.listLoopbackListeningPorts().catch(() => []);
-          for (const p of ports) push(p);
-        })(),
-      ]);
+      const listeners = await pf.apps.lobsterai.listDshListeningPorts().catch(() => []);
+      for (const l of listeners) push(l.port);
     }
 
     try {
@@ -474,7 +454,7 @@ export class LobsterAIDshRpcClient {
         ).catch(() => {});
         throw opts.signal.reason ?? new CortexError("cancelled", "请求已取消", { httpStatus: 499 });
       }
-      await sleepWithSignal(pollMs, opts.signal);
+      await sleepWithAbort(pollMs, opts.signal);
       const events = await this.fetchEventsAfterSeq(port, dshSessionId, lastSeq, opts.signal);
       for (const ev of events) {
         if (ev.seq <= lastSeq) continue;

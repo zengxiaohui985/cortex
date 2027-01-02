@@ -56,8 +56,9 @@ export function renderQuotaSummaryCell(q) {
   if (q.type === "cycle") {
     const short = (q.windows || [])
       .map((w) => {
-        const lbl = w.label && w.label.length <= 16 ? w.label : (w.label.includes("5") ? "5h" : "周");
-        const remPct = Math.max(0, Math.min(100, 100 - (Number(w.usedPct) || 0)));
+        const rawLbl = String(w?.label || "");
+        const lbl = rawLbl && rawLbl.length <= 16 ? rawLbl : (rawLbl.includes("5") ? "5h" : "周");
+        const remPct = Math.max(0, Math.min(100, 100 - (Number(w?.usedPct) || 0)));
         return `${lbl} 剩 ${remPct}%`;
       })
       .join(" · ");

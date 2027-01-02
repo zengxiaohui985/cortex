@@ -146,7 +146,11 @@ export function decodeOpenAIResponsesRequest(
   }
 
   const reasoningObj = body.reasoning as { effort?: unknown } | undefined;
-  const eff = normalizeEffortInput(reasoningObj?.effort);
+  const outputConfig =
+    body.output_config && typeof body.output_config === "object"
+      ? (body.output_config as { effort?: unknown })
+      : undefined;
+  const eff = normalizeEffortInput(reasoningObj?.effort ?? outputConfig?.effort);
 
   return {
     protocol: "openai_responses",
@@ -157,11 +161,17 @@ export function decodeOpenAIResponsesRequest(
     toolChoice: body.tool_choice,
     stream: body.stream === true,
     maxTokens:
-      typeof body.max_output_tokens === "number" && body.max_output_tokens > 0
+      typeof body.max_output_tokens === "number" &&
+      Number.isFinite(body.max_output_tokens) &&
+      body.max_output_tokens > 0
         ? Math.floor(body.max_output_tokens)
         : undefined,
-    temperature: typeof body.temperature === "number" ? body.temperature : undefined,
-    topP: typeof body.top_p === "number" ? body.top_p : undefined,
+    temperature:
+      typeof body.temperature === "number" && Number.isFinite(body.temperature)
+        ? body.temperature
+        : undefined,
+    topP:
+      typeof body.top_p === "number" && Number.isFinite(body.top_p) ? body.top_p : undefined,
     effort: eff.effort,
     thinkingDisabled: eff.thinkingDisabled,
     cwd: meta?.cwd,
@@ -492,7 +502,6 @@ export function createOpenAIResponsesSseEncoder(id: string, model: string): {
       }
       if (ev.type === "done") {
         finishReason = ev.finishReason;
-        out += emitFinish();
         return out;
       }
       return out;

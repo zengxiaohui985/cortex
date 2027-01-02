@@ -4,13 +4,13 @@ import { CortexError, serializeCortexError, type CanonicalEvent } from "@cortex/
 import { computeAdvertisedLimits } from "@cortex/control-plane";
 import {
   createAnthropicSseEncoder,
+  createOpenAIChatSseEncoder,
   createOpenAIResponsesSseEncoder,
   decodeAnthropicMessagesRequest,
   decodeOpenAIChatRequest,
   decodeOpenAIResponsesRequest,
   encodeAnthropicMessage,
   encodeOpenAIChatCompletion,
-  encodeOpenAIChatSseChunk,
   encodeOpenAIResponsesResult,
 } from "@cortex/protocol";
 import type { ErrorLogRecord } from "@cortex/storage";
@@ -35,12 +35,20 @@ function sendJson(res: ServerResponse, status: number, body: unknown, extraHeade
 }
 
 async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+  const contentLengthHeader = req.headers["content-length"];
+  const declaredLen =
+    typeof contentLengthHeader === "string" ? Number.parseInt(contentLengthHeader, 10) : NaN;
+  if (Number.isFinite(declaredLen) && declaredLen > MAX_BODY_BYTES) {
+    req.destroy();
+    throw new CortexError("invalid_request", "请求体超过 32MB 限制", { httpStatus: 413 });
+  }
   const chunks: Buffer[] = [];
   let totalBytes = 0;
   for await (const chunk of req) {
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     totalBytes += buf.length;
     if (totalBytes > MAX_BODY_BYTES) {
+      req.destroy();
       throw new CortexError("invalid_request", "请求体超过 32MB 限制", { httpStatus: 413 });
     }
     chunks.push(buf);
@@ -71,11 +79,18 @@ function extractBearer(req: IncomingMessage): string | undefined {
 
 function decodeCwdHeader(val: string | string[] | undefined): string | undefined {
   if (typeof val !== "string" || !val.trim()) return undefined;
+  let decoded = val;
   try {
-    return decodeURIComponent(val);
+    decoded = decodeURIComponent(val);
   } catch {
-    return val;
+    decoded = val;
   }
+  const trimmed = decoded.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.includes("\0")) {
+    throw new CortexError("invalid_request", "无效的 x-cortex-cwd 请求头");
+  }
+  return trimmed;
 }
 
 export function createGatewayServer(opts: GatewayServerOptions): http.Server {
@@ -156,12 +171,17 @@ export function createGatewayServer(opts: GatewayServerOptions): http.Server {
         const v = req.headers[name];
         return typeof v === "string" && v.trim() ? v.trim() : undefined;
       };
-      const sessionHint =
+      const rawSessionHint =
         pickHeader("x-cortex-session-hint") ??
         pickHeader("x-cortex-session-id") ??
         pickHeader("x-session-id") ??
         pickHeader("x-opencode-session-id") ??
         pickHeader("x-conversation-id");
+      if (rawSessionHint && (/[\0\r\n]/.test(rawSessionHint) || rawSessionHint.length > 256)) {
+        throw new CortexError("invalid_request", "无效的会话标识请求头");
+      }
+      const keyScope = apiKeyRecord?.id ?? "local";
+      const sessionHint = rawSessionHint ? `${keyScope}:${rawSessionHint}` : undefined;
       const metaCtx = { cwd: cwdHeader, clientKeyId: apiKeyRecord?.name ?? "local", sessionHint };
 
       const abortController = new AbortController();
@@ -199,12 +219,13 @@ export function createGatewayServer(opts: GatewayServerOptions): http.Server {
             connection: "keep-alive",
             ...respHeaders,
           });
-          let toolIdx = 0;
+          const enc = createOpenAIChatSseEncoder(chatId, meta.route);
           for await (const ev of stream) {
-            const chunk = encodeOpenAIChatSseChunk(chatId, meta.route, ev, toolIdx);
-            if (ev.type === "tool_call") toolIdx += 1;
+            const chunk = enc.push(ev);
             if (chunk) res.write(chunk);
           }
+          const tail = enc.finish();
+          if (tail) res.write(tail);
           res.end();
         } else {
           const events: CanonicalEvent[] = [];
@@ -306,8 +327,10 @@ export function createGatewayServer(opts: GatewayServerOptions): http.Server {
         });
       }
       if (!res.headersSent) {
-        const errHeaders = activeRequestId ? { "x-cortex-request-id": activeRequestId } : undefined;
-        sendJson(res, out.status, out.body, errHeaders);
+        const errHeaders: Record<string, string> = {};
+        if (activeRequestId) errHeaders["x-cortex-request-id"] = activeRequestId;
+        if (out.status === 413) errHeaders.connection = "close";
+        sendJson(res, out.status, out.body, Object.keys(errHeaders).length ? errHeaders : undefined);
       } else {
         if (isMessagesPath) {
           res.write(`event: error\ndata: ${JSON.stringify({ type: "error", error: out.body.error })}\n\n`);

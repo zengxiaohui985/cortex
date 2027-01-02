@@ -1,5 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { sanitizeSensitiveValue, scrubSensitiveText } from "@cortex/contracts";
+import { getPlatformAdapter } from "@cortex/platform";
 
 export interface DebugTraceEntry {
   ts?: number;
@@ -21,6 +23,12 @@ const SENSITIVE_HEADERS = new Set([
   "x-api-key",
   "x-ide-token",
   "x-cloudide-token",
+  "x-user-id",
+  "x-enterprise-id",
+  "x-tenant-id",
+  "x-device-id",
+  "x-lobsterai-external-user-message",
+  "x-lobsterai-user-message",
   "cookie",
   "set-cookie",
 ]);
@@ -28,6 +36,8 @@ const SENSITIVE_HEADERS = new Set([
 const MAX_TRACE_LINES = 20;
 const MAX_ERROR_TRACE_LINES = 50;
 const MAX_BODY_CHARS = 160_000;
+const MAX_SYSTEM_CHARS = 160_000;
+const MAX_ERROR_CHARS = 8_000;
 
 export function maskDebugHeaders(
   headers?: Record<string, string>,
@@ -39,9 +49,7 @@ export function maskDebugHeaders(
     if (SENSITIVE_HEADERS.has(lk)) {
       out[k] = v ? `[MASKED len=${v.length}]` : "";
     } else {
-      out[k] = String(v)
-        .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, "Bearer [MASKED]")
-        .replace(/sk-[A-Za-z0-9_-]{12,}/g, "sk-[MASKED]");
+      out[k] = scrubSensitiveText(String(v));
     }
   }
   return out;
@@ -49,22 +57,24 @@ export function maskDebugHeaders(
 
 function capFrames(frames?: string[]): string[] | undefined {
   if (!frames || frames.length === 0) return undefined;
-  if (frames.length <= 45) return frames.map((f) => f.slice(0, 4_000));
+  const clean = (f: string) => scrubSensitiveText(f).slice(0, 4_000);
+  if (frames.length <= 45) return frames.map(clean);
   return [
-    ...frames.slice(0, 25).map((f) => f.slice(0, 4_000)),
+    ...frames.slice(0, 25).map(clean),
     `... (${frames.length - 30} frames omitted) ...`,
-    ...frames.slice(-5).map((f) => f.slice(0, 4_000)),
+    ...frames.slice(-5).map(clean),
   ];
 }
 
 function capOutboundBody(body: unknown): unknown {
   if (body === undefined) return undefined;
   try {
-    const raw = JSON.stringify(body);
-    if (raw.length <= MAX_BODY_CHARS) return body;
+    const sanitized = sanitizeSensitiveValue(body);
+    const raw = JSON.stringify(sanitized);
+    if (raw.length <= MAX_BODY_CHARS) return sanitized;
     return { _truncated: true, length: raw.length, preview: raw.slice(0, MAX_BODY_CHARS) };
   } catch {
-    return String(body).slice(0, 4_000);
+    return scrubSensitiveText(String(body)).slice(0, 4_000);
   }
 }
 
@@ -105,6 +115,18 @@ export function createFrameCollector(): {
   };
 }
 
+function appendBoundedJsonlSync(filePath: string, line: string, maxLines: number): void {
+  const existing = existsSync(filePath)
+    ? readFileSync(filePath, "utf8").split(/\r?\n/).filter(Boolean)
+    : [];
+  existing.push(line);
+  const kept = existing.slice(-maxLines);
+  const text = kept.join("\n") + "\n";
+  const tmpPath = `${filePath}.tmp.${process.pid}`;
+  writeFileSync(tmpPath, text, { encoding: "utf8", mode: 0o600 });
+  getPlatformAdapter().fs.replaceFileAtomicSync(tmpPath, filePath, text);
+}
+
 export function appendDebugTrace(
   traceFile: string | undefined,
   entry: DebugTraceEntry,
@@ -120,27 +142,19 @@ export function appendDebugTrace(
       model: entry.model,
       endpoint: entry.endpoint,
       ...(entry.headers ? { headers: maskDebugHeaders(entry.headers) } : {}),
-      ...(entry.systemPrompt !== undefined ? { systemPrompt: entry.systemPrompt } : {}),
+      ...(entry.systemPrompt !== undefined
+        ? { systemPrompt: scrubSensitiveText(entry.systemPrompt).slice(0, MAX_SYSTEM_CHARS) }
+        : {}),
       ...(entry.outboundBody !== undefined ? { outboundBody: capOutboundBody(entry.outboundBody) } : {}),
       ...(entry.rawResponseFrames ? { rawResponseFrames: capFrames(entry.rawResponseFrames) } : {}),
-      ...(entry.error ? { error: entry.error } : {}),
+      ...(entry.error ? { error: scrubSensitiveText(entry.error).slice(0, MAX_ERROR_CHARS) } : {}),
     };
     const line = JSON.stringify(record);
-    const existing = existsSync(traceFile)
-      ? readFileSync(traceFile, "utf8").split(/\r?\n/).filter(Boolean)
-      : [];
-    existing.push(line);
-    const kept = existing.slice(-MAX_TRACE_LINES);
-    writeFileSync(traceFile, kept.join("\n") + "\n", { mode: 0o600 });
+    appendBoundedJsonlSync(traceFile, line, MAX_TRACE_LINES);
 
     if (entry.error) {
       const errTraceFile = path.join(path.dirname(traceFile), "errors.jsonl");
-      const errExisting = existsSync(errTraceFile)
-        ? readFileSync(errTraceFile, "utf8").split(/\r?\n/).filter(Boolean)
-        : [];
-      errExisting.push(line);
-      const errKept = errExisting.slice(-MAX_ERROR_TRACE_LINES);
-      writeFileSync(errTraceFile, errKept.join("\n") + "\n", { mode: 0o600 });
+      appendBoundedJsonlSync(errTraceFile, line, MAX_ERROR_TRACE_LINES);
     }
   } catch {
     // Tracing must NEVER break inference

@@ -42,7 +42,7 @@ export async function discoverCodeBuddyCli(
 ): Promise<DiscoveredCodeBuddyCli | null> {
   const cacheKey = `${overridePath?.trim() || ""}::${process.env.CORTEX_CODEBUDDY_CLI?.trim() || ""}`;
   const cached = cliDiscoverCache.get(cacheKey);
-  if (cached && Date.now() < cached.expiresAt) {
+  if (cached && cached.value && Date.now() < cached.expiresAt) {
     return cached.value;
   }
 
@@ -61,14 +61,15 @@ export async function discoverCodeBuddyCli(
       });
       const m = stdout.trim().match(/\d+\.\d+[^\s]*/);
       if (m) version = m[0];
-    } catch {
-      // still treat existing file as candidate only if runnable; skip unreadable
+    } catch (err) {
+      const code = (err as { code?: string })?.code;
+      if (code === "ENOENT" || code === "EACCES") continue;
     }
     const found = { cli: candidate, version };
     cliDiscoverCache.set(cacheKey, { value: found, expiresAt: Date.now() + 5 * 60_000 });
     return found;
   }
-  cliDiscoverCache.set(cacheKey, { value: null, expiresAt: Date.now() + 15_000 });
+  cliDiscoverCache.delete(cacheKey);
   return null;
 }
 
@@ -76,6 +77,7 @@ export interface CodeBuddyAcpLike {
   readonly cwd: string;
   readonly version: string;
   readonly cliAccountName: string | null;
+  isAlive?(): boolean;
   request(
     method: string,
     params: Record<string, unknown>,
@@ -224,14 +226,21 @@ function spawnCodeBuddyServe(
     });
 
     let settled = false;
+    let lineBufOut = "";
+    let lineBufErr = "";
     const finish = (err: Error | null, val?: { child: ChildProcess; origin: string }) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);
+      child.stdout?.off("data", onStdout);
+      child.stdout?.off("end", onStdoutEnd);
+      child.stderr?.off("data", onStderr);
+      child.stderr?.off("end", onStderrEnd);
       if (err) {
         try {
-          child.kill("SIGTERM");
+          if (child.pid) getPlatformAdapter().process.killProcessTree(child.pid, "SIGKILL");
+          else child.kill("SIGTERM");
         } catch {
           // ignore
         }
@@ -261,9 +270,8 @@ function spawnCodeBuddyServe(
     }, 25_000);
     timer.unref?.();
 
-    const onChunk = (chunk: Buffer) => {
-      const text = chunk.toString("utf8");
-      const m = /https?:\/\/127\.0\.0\.1:(\d+)/.exec(text);
+    const tryMatchLine = (line: string) => {
+      const m = /https?:\/\/127\.0\.0\.1:(\d+)(?![0-9])/.exec(line);
       if (m) {
         const port = Number(m[1]);
         if (port > 0 && port <= 65535) {
@@ -271,8 +279,32 @@ function spawnCodeBuddyServe(
         }
       }
     };
-    child.stdout?.on("data", onChunk);
-    child.stderr?.on("data", onChunk);
+    const feedChunk = (isOut: boolean, chunk: Buffer) => {
+      const text = chunk.toString("utf8");
+      if (isOut) lineBufOut += text;
+      else lineBufErr += text;
+      const buf = isOut ? lineBufOut : lineBufErr;
+      const parts = buf.split(/\r?\n/);
+      const tail = parts.pop() ?? "";
+      if (isOut) lineBufOut = tail;
+      else lineBufErr = tail;
+      for (const line of parts) tryMatchLine(line);
+      if (tail.includes("127.0.0.1:") && /https?:\/\/127\.0\.0\.1:\d+[/\s]/.test(tail)) {
+        tryMatchLine(tail);
+      }
+    };
+    const onStdout = (chunk: Buffer) => feedChunk(true, chunk);
+    const onStderr = (chunk: Buffer) => feedChunk(false, chunk);
+    const onStdoutEnd = () => {
+      if (lineBufOut) tryMatchLine(lineBufOut);
+    };
+    const onStderrEnd = () => {
+      if (lineBufErr) tryMatchLine(lineBufErr);
+    };
+    child.stdout?.on("data", onStdout);
+    child.stdout?.once("end", onStdoutEnd);
+    child.stderr?.on("data", onStderr);
+    child.stderr?.once("end", onStderrEnd);
     child.once("error", () => {
       finish(
         new CortexError("channel_unavailable", "无法启动 codebuddy CLI", {
@@ -429,6 +461,10 @@ export class CodeBuddyAcpRuntime implements CodeBuddyAcpLike {
 
   private isDead(): boolean {
     return this.closed || this.child.exitCode !== null || this.child.signalCode !== null;
+  }
+
+  isAlive(): boolean {
+    return !this.isDead();
   }
 
   static async open(opts?: {
@@ -757,18 +793,33 @@ export class CodeBuddyAcpRuntime implements CodeBuddyAcpLike {
     }
     try {
       if (this.child.exitCode === null && this.child.signalCode === null) {
-        this.child.kill("SIGTERM");
-        const deadline = Date.now() + 3_000;
-        while (
-          this.child.exitCode === null &&
-          this.child.signalCode === null &&
-          Date.now() < deadline
-        ) {
-          await new Promise((r) => setTimeout(r, 50));
+        const exited = new Promise<void>((resolve) => {
+          const timer = setTimeout(() => {
+            if (this.child.exitCode === null && this.child.signalCode === null) {
+              if (this.child.pid) {
+                getPlatformAdapter().process.killProcessTree(this.child.pid, "SIGKILL");
+              } else {
+                try {
+                  this.child.kill("SIGKILL");
+                } catch {
+                  // ignore
+                }
+              }
+            }
+            resolve();
+          }, 3_000);
+          timer.unref?.();
+          this.child.once("exit", () => {
+            clearTimeout(timer);
+            resolve();
+          });
+        });
+        if (this.child.pid) {
+          getPlatformAdapter().process.killProcessTree(this.child.pid, "SIGTERM");
+        } else {
+          this.child.kill("SIGTERM");
         }
-        if (this.child.exitCode === null && this.child.signalCode === null) {
-          this.child.kill("SIGKILL");
-        }
+        await exited;
       }
     } catch {
       // ignore

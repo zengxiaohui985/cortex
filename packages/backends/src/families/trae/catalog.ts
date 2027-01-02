@@ -3,6 +3,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { ModelDescriptor } from "@cortex/contracts";
 import { autoMapCellsFromWords } from "@cortex/protocol";
+import { assertOwnedRegularFileSync } from "../../shared/async-utils.ts";
 
 export interface TraeBridgeModelMeta {
   configName: string;
@@ -113,7 +114,8 @@ export function readTraeOfflineModels(dataDir: string, uid?: string): ParsedTrae
   if (!existsSync(dbPath)) return [];
   let db: DatabaseSync | null = null;
   try {
-    db = new DatabaseSync(dbPath, { readOnly: true });
+    const safePath = assertOwnedRegularFileSync(dbPath);
+    db = new DatabaseSync(safePath, { readOnly: true });
     const rows = db
       .prepare("SELECT key, value FROM ItemTable WHERE key LIKE '%AI.agent.model.model_list_map'")
       .all() as Array<{ key: string; value: string }>;

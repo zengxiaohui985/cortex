@@ -10,6 +10,29 @@ import { readJsonBody, sendJson, type AdminRouteHandler } from "./context.ts";
 const VALID_STRATEGIES = new Set<string>(["smart", "order"]);
 const VALID_POLICIES = new Set<string>(["raw", "enhanced", "host"]);
 const VALID_EFFORTS = new Set<string>(ROUTE_EFFORT_TARGETS);
+const SAFE_ROUTE_NAME_RE = /^[A-Za-z0-9._:/@-]{1,128}$/;
+
+function assertValidRouteName(name: string): string {
+  const trimmed = name.trim();
+  if (!trimmed) {
+    throw new CortexError("invalid_request", "请输入路由名称", { details: { param: "name" } });
+  }
+  if (
+    !SAFE_ROUTE_NAME_RE.test(trimmed) ||
+    trimmed === "." ||
+    trimmed === ".." ||
+    trimmed === "__proto__" ||
+    trimmed === "constructor" ||
+    trimmed === "prototype"
+  ) {
+    throw new CortexError(
+      "invalid_request",
+      "路由名称仅支持 1~128 位字母、数字或 . _ : / @ - 字符",
+      { details: { param: "name" } },
+    );
+  }
+  return trimmed;
+}
 
 function assertNoPinModel(body: Record<string, unknown>): void {
   if ("pinModel" in body && body.pinModel !== undefined) {
@@ -59,6 +82,7 @@ function validateTargets(raw: unknown): RouteTarget[] {
 export const handleRouteAliasRoutes: AdminRouteHandler = async ({ req, res, deps, method, sub }) => {
   if (method === "GET" && sub === "/routes") {
     const routes = deps.config.listRoutes();
+    const hitCounts = deps.requests.countByAlias();
     const items = routes.map((r) => {
       const limits = deps.catalog.computeRouteAdvertisedLimits(r);
       return {
@@ -67,7 +91,7 @@ export const handleRouteAliasRoutes: AdminRouteHandler = async ({ req, res, deps
         maxOutputTokens: limits.max_output_tokens ?? null,
         reasoning: limits.reasoning,
         reasoningEfforts: limits.reasoning_efforts,
-        hits: deps.requests.list({ search: r.name, limit: 1 }).total,
+        hits: hitCounts.get(r.name) ?? 0,
       };
     });
     sendJson(res, 200, { items });
@@ -77,8 +101,13 @@ export const handleRouteAliasRoutes: AdminRouteHandler = async ({ req, res, deps
   if (method === "POST" && sub === "/routes") {
     const body = await readJsonBody(req);
     assertNoPinModel(body);
-    const name = String(body.name || "").trim();
-    if (!name) throw new CortexError("invalid_request", "请输入路由名称", { details: { param: "name" } });
+    const name = assertValidRouteName(String(body.name || ""));
+    if (deps.config.getRoute(name)) {
+      throw new CortexError("invalid_request", `路由已存在: ${name}`, {
+        httpStatus: 409,
+        details: { param: "name" },
+      });
+    }
     if (body.strategy !== undefined && !VALID_STRATEGIES.has(String(body.strategy))) {
       throw new CortexError("invalid_request", `不支持的调度策略: ${String(body.strategy)}`, {
         details: { param: "strategy" },
@@ -126,9 +155,11 @@ export const handleRouteAliasRoutes: AdminRouteHandler = async ({ req, res, deps
       });
     }
     const targets = body.targets !== undefined ? validateTargets(body.targets) : existing.targets;
+    const nextName =
+      typeof body.name === "string" ? assertValidRouteName(body.name) : existing.name;
     const saved = deps.config.saveRoute({
       previousAlias: existing.name,
-      name: typeof body.name === "string" && body.name.trim() ? body.name.trim() : existing.name,
+      name: nextName,
       strategy: (body.strategy !== undefined ? String(body.strategy) : existing.strategy) as SchedulingStrategy,
       toolPolicy: (body.toolPolicy !== undefined ? String(body.toolPolicy) : existing.toolPolicy) as ProfilePreset,
       targets,

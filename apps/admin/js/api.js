@@ -8,6 +8,7 @@ async function request(method, path, body) {
       ...(body !== undefined ? { "content-type": "application/json" } : {}),
     },
     body: body !== undefined ? JSON.stringify(body) : undefined,
+    signal: AbortSignal.timeout(15_000),
   });
   const text = await res.text();
   let data = null;
@@ -29,3 +30,35 @@ export const apiGet = (path) => request("GET", path);
 export const apiPost = (path, body) => request("POST", path, body ?? {});
 export const apiPut = (path, body) => request("PUT", path, body ?? {});
 export const apiDelete = (path) => request("DELETE", path);
+
+export async function downloadApiFile(path, fallbackFilename) {
+  const res = await fetch(`/admin/api${path}`, {
+    method: "GET",
+    headers: { "x-cortex-admin-session": SESSION },
+    signal: AbortSignal.timeout(30_000),
+  });
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    let msg = `导出失败 (${res.status})`;
+    try {
+      const parsed = JSON.parse(text);
+      if (parsed?.error?.message) msg = parsed.error.message;
+    } catch {
+      if (text) msg = text;
+    }
+    throw new Error(msg);
+  }
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  try {
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = fallbackFilename;
+    a.style.display = "none";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  } finally {
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+}

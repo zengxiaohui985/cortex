@@ -1,5 +1,8 @@
 import { appendFileSync, existsSync, mkdirSync, renameSync, statSync, unlinkSync } from "node:fs";
 import path from "node:path";
+import { sanitizeSensitiveValue, scrubSensitiveText } from "@cortex/contracts";
+
+export { scrubSensitiveText };
 
 export type ErrorLogSource =
   | "gateway"
@@ -30,18 +33,6 @@ const MAX_DETAILS_CHARS = 8_000;
 const DEFAULT_MAX_BYTES = 5 * 1024 * 1024;
 const DEFAULT_MAX_BACKUPS = 3;
 
-export function scrubSensitiveText(input: string): string {
-  if (!input) return "";
-  return input
-    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [REDACTED]")
-    .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*/g, "[REDACTED_JWT]")
-    .replace(/\bsk-[A-Za-z0-9_-]{12,}/g, "sk-[REDACTED]")
-    .replace(
-      /\b(api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|token|authorization|cookie)\s*([=:])\s*(?!Bearer\s)("[^"]*"|'[^']*'|[^\s,;&}"']+)/gi,
-      "$1$2[REDACTED]",
-    );
-}
-
 function formatShanghaiTimestamp(ts: number): string {
   const parts = new Intl.DateTimeFormat("en-CA", {
     timeZone: "Asia/Shanghai",
@@ -61,12 +52,12 @@ function formatShanghaiTimestamp(ts: number): string {
 function sanitizeDetails(details?: Record<string, unknown>): Record<string, unknown> | undefined {
   if (!details) return undefined;
   try {
-    const raw = JSON.stringify(details);
-    const scrubbed = scrubSensitiveText(raw);
-    if (scrubbed.length <= MAX_DETAILS_CHARS) {
-      return JSON.parse(scrubbed) as Record<string, unknown>;
+    const clean = sanitizeSensitiveValue(details) as Record<string, unknown>;
+    const raw = JSON.stringify(clean);
+    if (raw.length <= MAX_DETAILS_CHARS) {
+      return clean;
     }
-    return { _truncated: true, length: scrubbed.length, preview: scrubbed.slice(0, MAX_DETAILS_CHARS) };
+    return { _truncated: true, length: raw.length, preview: raw.slice(0, MAX_DETAILS_CHARS) };
   } catch {
     return { _unserializable: true };
   }

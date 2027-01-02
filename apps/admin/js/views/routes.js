@@ -7,6 +7,7 @@ const pager = { page: 1, size: 10 };
 
 export async function mount(root, ctx) {
   const [rData, cData, mData] = await Promise.all([apiGet("/routes"), apiGet("/channels?lite=1"), apiGet("/models")]);
+  if (ctx.isCurrent && !ctx.isCurrent()) return;
   const routes = rData.items || [];
   const channels = cData.items || [];
   const models = mData.items || [];
@@ -101,11 +102,16 @@ export async function mount(root, ctx) {
     document.getElementById("dr-mode")?.addEventListener("change", renderTargets);
     document.getElementById("dr-add").onclick = () => { const c = channels[draft.targets.length % channels.length]; draft.targets.push({ channelId: c.id, model: modelsFor(c.id)[0]?.id || "", effort: "high" }); renderTargets(); };
     document.getElementById("dr-no").onclick = closeSurface;
-    document.getElementById("dr-del")?.addEventListener("click", async () => { await apiDelete(`/routes/${encodeURIComponent(existing.name)}`); closeSurface(); ctx.toast("已删除路由"); mount(root, ctx); });
+    document.getElementById("dr-del")?.addEventListener("click", async () => {
+      try {
+        await apiDelete(`/routes/${encodeURIComponent(existing.name)}`);
+        closeSurface(); ctx.toast("已删除路由"); mount(root, ctx);
+      } catch (err) { ctx.toast(err.message); }
+    });
     document.getElementById("dr-save").onclick = async () => {
       const name = document.getElementById("dr-name").value.trim();
       if (!name) { ctx.toast("请输入路由名称"); return; }
-      const body = { name, strategy: document.getElementById("dr-strat").value, toolPolicy: document.getElementById("dr-mode").value, targets: draft.targets, enabled: true };
+      const body = { name, strategy: document.getElementById("dr-strat").value, toolPolicy: document.getElementById("dr-mode").value, targets: draft.targets, enabled: isEdit ? Boolean(existing.enabled) : true };
       try {
         if (isEdit) await apiPut(`/routes/${encodeURIComponent(existing.name)}`, body);
         else await apiPost("/routes", body);
@@ -138,19 +144,23 @@ export async function mount(root, ctx) {
         <td><span class="tag ${policyColor[r.toolPolicy] || ""}">${modeLabel(r.toolPolicy)}</span></td>
         <td class="mono muted" style="font-size:12px;">${escHtml(r.targets.map((t) => `${channels.find((c) => c.id === t.channelId)?.name || t.channelId}/${t.model} (${t.effort === "off" ? "关思考" : t.effort})`).join(" → "))}</td>
         <td class="mono muted">${formatTokens(r.effectiveContext)}</td>
-        <td onclick="event.stopPropagation()"><button class="switch ${r.enabled ? "on" : ""}" data-tg="${escHtml(r.name)}"></button></td>
-        <td style="text-align:right;" onclick="event.stopPropagation()"><button class="btn btn-ghost btn-sm" data-edb="${escHtml(r.name)}">编辑</button></td>
+        <td><button class="switch ${r.enabled ? "on" : ""}" data-tg="${escHtml(r.name)}"></button></td>
+        <td style="text-align:right;"><button class="btn btn-ghost btn-sm" data-edb="${escHtml(r.name)}">编辑</button></td>
       </tr>`).join("") || '<tr><td colspan="7" class="muted" style="text-align:center;padding:24px;">暂无路由，点击右上角「新建路由」</td></tr>'}</tbody>
     </table></div>${renderPagerHtml(pg, "routes")}`;
-    card.querySelectorAll("[data-tg]").forEach((b) => b.addEventListener("click", async () => {
+    card.querySelectorAll("[data-tg]").forEach((b) => b.addEventListener("click", async (e) => {
+      e.stopPropagation();
       const r = routes.find((x) => x.name === b.dataset.tg);
       if (r) {
-        await apiPut(`/routes/${encodeURIComponent(r.name)}`, { enabled: !r.enabled });
-        r.enabled = !r.enabled;
-        renderTable();
+        try {
+          await apiPut(`/routes/${encodeURIComponent(r.name)}`, { enabled: !r.enabled });
+          r.enabled = !r.enabled;
+          renderTable();
+        } catch (err) { ctx.toast(err.message); }
       }
     }));
-    card.querySelectorAll("[data-ed],[data-edb]").forEach((el) => el.addEventListener("click", () => {
+    card.querySelectorAll("[data-ed],[data-edb]").forEach((el) => el.addEventListener("click", (e) => {
+      e.stopPropagation();
       const r = routes.find((x) => x.name === (el.dataset.ed || el.dataset.edb));
       if (r) openEditor(r);
     }));

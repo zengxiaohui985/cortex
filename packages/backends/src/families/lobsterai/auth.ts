@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { getPlatformAdapter } from "@cortex/platform";
+import { assertOwnedRegularFileSync, maskPhone } from "../../shared/async-utils.ts";
 import { readOwnedPrivateFile } from "../../shared/local-files.ts";
 
 export interface LobsterAIAuthContext {
@@ -15,12 +16,6 @@ export interface LobsterAIAuthContext {
   nickname: string | null;
   userId: string | null;
   phoneMasked: string | null;
-}
-
-function maskPhone(raw: string): string {
-  const s = raw.trim();
-  if (/^1\d{10}$/.test(s)) return `${s.slice(0, 3)}****${s.slice(-4)}`;
-  return s;
 }
 
 export interface LobsterAILoopbackState {
@@ -69,7 +64,8 @@ export async function readLobsterAISqliteAuth(dataDir: string): Promise<LobsterA
   let db: DatabaseSync | null = null;
   try {
     // Never write to lobsterai.sqlite
-    db = new DatabaseSync(dbPath, { readOnly: true });
+    const safeDbPath = assertOwnedRegularFileSync(dbPath);
+    db = new DatabaseSync(safeDbPath, { readOnly: true });
     const row = db
       .prepare("SELECT value FROM kv WHERE key = 'auth_tokens'")
       .get() as { value?: string } | undefined;
@@ -223,7 +219,8 @@ export function readLobsterAISessionBindingByDshId(
 
   let db: DatabaseSync | null = null;
   try {
-    db = new DatabaseSync(dbPath, { readOnly: true });
+    const safeDbPath = assertOwnedRegularFileSync(dbPath);
+    db = new DatabaseSync(safeDbPath, { readOnly: true });
     const row = db
       .prepare(
         `SELECT s.id AS cowork_session_id, s.title AS title, b.dsh_session_id AS dsh_session_id

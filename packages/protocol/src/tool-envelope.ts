@@ -4,7 +4,6 @@ const TOOL_CALL_BLOCK_RE =
   /<(cortex_tool|tool_call|minimax:tool_call)\b[^>]*>([\s\S]*?)<\/\1>/gi;
 const CORTEX_TOOL_OPEN_NAME = "<cortex_tool";
 const CORTEX_TOOL_OPEN_TAG_RE = /^<cortex_tool(?:\s[^>\n]{0,256})?>/i;
-const CORTEX_TOOL_BLOCK_START_RE = /^<cortex_tool(?:\s[^>\n]{0,256})?>([\s\S]*?)<\/cortex_tool>/i;
 const MAX_STREAM_TAG_CHARS = 512_000;
 const TOOL_CALL_OPEN_RE = /<(?:cortex_tool|tool_call|minimax:tool_call)\b[^>]*>/gi;
 const TOOL_CALL_CLOSE_RE = /<\/(?:cortex_tool|tool_call|minimax:tool_call)>/gi;
@@ -14,8 +13,8 @@ const XML_PARAMETER_RE =
   /<parameter(?:=|\s+name=["']?)([^"'>\s]+)["']?\s*>([\s\S]*?)(?=<parameter(?:=|\s+name=)|<\/parameter>|<\/function>|$)/gi;
 const INVOKE_BLOCK_RE = /<invoke\s+name=["']([^"']+)["']\s*>([\s\S]*?)<\/invoke>/gi;
 const INVOKE_PARAM_RE = /<parameter\s+name=["']([^"']+)["']\s*>([\s\S]*?)<\/parameter>/gi;
-const EMPTY_CODE_FENCE_RE = /```(?:xml|json|text)?\s*\n\s*```/gi;
-const EMPTY_FUNCTION_CALLS_RE = /<function_calls>\s*<\/function_calls>/gi;
+const EMPTY_CODE_FENCE_RE = /```(?:xml|json|text)?(?:[ \t]*\r?\n)+[ \t]*```/gi;
+const EMPTY_FUNCTION_CALLS_RE = /<function_calls>[ \t\r\n]*<\/function_calls>/gi;
 const JSON_NUMBER_RE = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
 
 export function formatToolCallsAsEnvelope(calls: ToolCall[]): string {
@@ -85,14 +84,122 @@ function isAllowedTool(name: string, declaredSet: Set<string>): boolean {
   return Boolean(name) && (declaredSet.size === 0 || declaredSet.has(name));
 }
 
-function callHash(name: string, index: number): string {
-  let h = 2166136261;
-  const s = `${name}:${index}`;
-  for (let i = 0; i < s.length; i += 1) {
-    h ^= s.charCodeAt(i);
+let callIdSeq = 0;
+
+function nextCallId(name: string): string {
+  callIdSeq = (callIdSeq + 1) >>> 0;
+  let h = 2166136261 ^ callIdSeq ^ (Date.now() & 0xffffffff);
+  for (let i = 0; i < name.length; i += 1) {
+    h ^= name.charCodeAt(i);
     h = Math.imul(h, 16777619);
   }
-  return (h >>> 0).toString(16).padStart(8, "0");
+  return `call_${(h >>> 0).toString(16).padStart(8, "0")}_${callIdSeq.toString(36)}`;
+}
+
+/** Case-insensitive indexOf without lowercasing the entire buffer. */
+function indexOfAsciiIgnoreCase(haystack: string, needleLower: string, fromIndex: number = 0): number {
+  const limit = haystack.length - needleLower.length;
+  const firstCode = needleLower.charCodeAt(0);
+  for (let i = Math.max(0, fromIndex); i <= limit; i += 1) {
+    const ch = haystack.charCodeAt(i);
+    const lc = ch >= 65 && ch <= 90 ? ch + 32 : ch;
+    if (lc !== firstCode) continue;
+    let ok = true;
+    for (let j = 1; j < needleLower.length; j += 1) {
+      const c2 = haystack.charCodeAt(i + j);
+      const lc2 = c2 >= 65 && c2 <= 90 ? c2 + 32 : c2;
+      if (lc2 !== needleLower.charCodeAt(j)) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok) return i;
+  }
+  return -1;
+}
+
+/**
+ * Finds the end of a `<tagName>...</tagName>` block starting after the opening `>`,
+ * respecting JSON string literals so closing tags embedded inside tool arguments never truncate.
+ */
+function findClosingToolTag(
+  src: string,
+  contentStart: number,
+  tagNameLower: string,
+): { innerEnd: number; blockEnd: number } | null {
+  const closeTag = `</${tagNameLower}>`;
+  let scanFrom = contentStart;
+
+  // Skip leading whitespace (and optional outer markdown fence header) to detect JSON payload
+  let p = contentStart;
+  while (p < src.length && /\s/.test(src[p])) p += 1;
+  if (src.startsWith("```", p)) {
+    const nl = src.indexOf("\n", p);
+    if (nl !== -1) {
+      p = nl + 1;
+      while (p < src.length && /\s/.test(src[p])) p += 1;
+    }
+  }
+
+  if (p < src.length && (src[p] === "{" || src[p] === "[")) {
+    const openCh = src[p];
+    const closeCh = openCh === "{" ? "}" : "]";
+    let depth = 0;
+    let inStr = false;
+    let escaped = false;
+    for (let i = p; i < src.length; i += 1) {
+      const ch = src[i];
+      if (inStr) {
+        if (escaped) {
+          escaped = false;
+        } else if (ch === "\\") {
+          escaped = true;
+        } else if (ch === '"') {
+          inStr = false;
+        }
+        continue;
+      }
+      if (ch === '"') {
+        inStr = true;
+      } else if (ch === openCh) {
+        depth += 1;
+      } else if (ch === closeCh) {
+        depth -= 1;
+        if (depth === 0) {
+          scanFrom = i + 1;
+          break;
+        }
+      }
+    }
+    // If JSON structure is still open in a stream, closing tag cannot validly occur inside yet
+    if (depth > 0) return null;
+  }
+
+  const closeIdx = indexOfAsciiIgnoreCase(src, closeTag, scanFrom);
+  if (closeIdx === -1) return null;
+  return { innerEnd: closeIdx, blockEnd: closeIdx + closeTag.length };
+}
+
+function scanNextToolTagBlock(
+  src: string,
+  fromIndex: number,
+): { start: number; inner: string; end: number } | null {
+  const OPEN_RE = /<(cortex_tool|tool_call|minimax:tool_call)(?:\s[^>\n]{0,256})?>/gi;
+  OPEN_RE.lastIndex = fromIndex;
+  let om: RegExpExecArray | null;
+  while ((om = OPEN_RE.exec(src)) !== null) {
+    const tagLower = om[1].toLowerCase();
+    const contentStart = om.index + om[0].length;
+    const closed = findClosingToolTag(src, contentStart, tagLower);
+    if (closed) {
+      return {
+        start: om.index,
+        inner: src.slice(contentStart, closed.innerEnd),
+        end: closed.blockEnd,
+      };
+    }
+  }
+  return null;
 }
 
 function stripOuterFence(s: string): string {
@@ -121,10 +228,20 @@ function coerceParamValue(raw: string): unknown {
   return trimmed;
 }
 
+function serializeToolArgs(rawArgs: unknown): string {
+  if (typeof rawArgs === "string") {
+    return rawArgs.trim() ? rawArgs : "{}";
+  }
+  if (rawArgs && typeof rawArgs === "object") {
+    return JSON.stringify(rawArgs);
+  }
+  return "{}";
+}
+
 function normalizeParsedCalls(
   obj: unknown,
   declaredSet: Set<string>,
-  startIndex: number,
+  _startIndex: number,
 ): { extraText: string; calls: ToolCall[] } {
   if (!obj || typeof obj !== "object") {
     return { extraText: "", calls: [] };
@@ -156,18 +273,16 @@ function normalizeParsedCalls(
         : c;
     const name = typeof fn.name === "string" ? fn.name.trim() : "";
     if (!isAllowedTool(name, declaredSet)) continue;
-    let argsStr = "{}";
-    if (typeof fn.arguments === "string") {
-      argsStr = fn.arguments;
-    } else if (fn.arguments !== undefined) {
-      argsStr = JSON.stringify(fn.arguments);
-    } else if (fn.input !== undefined) {
-      argsStr = typeof fn.input === "string" ? fn.input : JSON.stringify(fn.input);
-    }
+    const argsStr =
+      fn.arguments !== undefined
+        ? serializeToolArgs(fn.arguments)
+        : fn.input !== undefined
+          ? serializeToolArgs(fn.input)
+          : "{}";
     const id =
       typeof c.id === "string" && c.id.trim()
         ? c.id.trim()
-        : `call_${callHash(name, startIndex + calls.length)}`;
+        : nextCallId(name);
     calls.push({ id, name, arguments: argsStr });
   }
   return { extraText, calls };
@@ -193,7 +308,7 @@ function parseInvokeTags(
       args[paramName] = coerceParamValue(pm[2]);
     }
     calls.push({
-      id: `call_${callHash(name, startIndex + calls.length)}`,
+      id: nextCallId(name),
       name,
       arguments: JSON.stringify(args),
     });
@@ -293,7 +408,7 @@ function parseToolCallInner(
       args[paramName] = coerceParamValue(rawVal);
     }
     xmlCalls.push({
-      id: `call_${callHash(name, startIndex + xmlCalls.length)}`,
+      id: nextCallId(name),
       name,
       arguments: JSON.stringify(args),
     });
@@ -319,17 +434,25 @@ export function parseToolEnvelopeResponse(
   const calls: ToolCall[] = [];
   const extraTexts: string[] = [];
 
-  TOOL_CALL_BLOCK_RE.lastIndex = 0;
-  let remaining = rawText.replace(TOOL_CALL_BLOCK_RE, (fullMatch, _tag: string, inner: string) => {
-    const res = parseToolCallInner(inner, declaredSet, calls.length);
-    if (res.calls.length === 0) {
-      return fullMatch;
+  let remaining = "";
+  let cursor = 0;
+  while (cursor < rawText.length) {
+    const blk = scanNextToolTagBlock(rawText, cursor);
+    if (!blk) {
+      remaining += rawText.slice(cursor);
+      break;
     }
-    calls.push(...res.calls);
-    const trimmedExtra = res.extraText.trim();
-    if (trimmedExtra) extraTexts.push(trimmedExtra);
-    return "";
-  });
+    remaining += rawText.slice(cursor, blk.start);
+    const res = parseToolCallInner(blk.inner, declaredSet, calls.length);
+    if (res.calls.length === 0) {
+      remaining += rawText.slice(blk.start, blk.end);
+    } else {
+      calls.push(...res.calls);
+      const trimmedExtra = res.extraText.trim();
+      if (trimmedExtra) extraTexts.push(trimmedExtra);
+    }
+    cursor = blk.end;
+  }
 
   const standalone = parseInvokeTags(remaining, declaredSet, calls.length);
   if (standalone.extractedCount > 0) {
@@ -432,8 +555,7 @@ export function createCortexToolStreamParser(declaredToolNames: string[]): {
       const out: CortexToolStreamChunk[] = [];
 
       while (buf.length > 0) {
-        const lower = buf.toLowerCase();
-        const openIdx = lower.indexOf(CORTEX_TOOL_OPEN_NAME);
+        const openIdx = indexOfAsciiIgnoreCase(buf, CORTEX_TOOL_OPEN_NAME);
 
         if (openIdx === -1) {
           // Hold back trailing partial `<cortex_tool` prefix split across chunks.
@@ -441,7 +563,7 @@ export function createCortexToolStreamParser(declaredToolNames: string[]): {
           if (
             lastLt !== -1 &&
             buf.length - lastLt < CORTEX_TOOL_OPEN_NAME.length &&
-            CORTEX_TOOL_OPEN_NAME.startsWith(lower.slice(lastLt))
+            CORTEX_TOOL_OPEN_NAME.startsWith(buf.slice(lastLt).toLowerCase())
           ) {
             if (lastLt > 0) {
               out.push({ type: "text_delta", text: buf.slice(0, lastLt) });
@@ -483,8 +605,9 @@ export function createCortexToolStreamParser(declaredToolNames: string[]): {
           break;
         }
 
-        const blockMatch = CORTEX_TOOL_BLOCK_START_RE.exec(buf);
-        if (!blockMatch) {
+        const contentStart = openMatch[0].length;
+        const closed = findClosingToolTag(buf, contentStart, "cortex_tool");
+        if (!closed) {
           if (buf.length > MAX_STREAM_TAG_CHARS) {
             out.push({ type: "text_delta", text: buf.slice(0, CORTEX_TOOL_OPEN_NAME.length) });
             buf = buf.slice(CORTEX_TOOL_OPEN_NAME.length);
@@ -493,9 +616,11 @@ export function createCortexToolStreamParser(declaredToolNames: string[]): {
           break;
         }
 
-        const res = parseToolCallInner(blockMatch[1], declaredSet, totalCalls);
+        const inner = buf.slice(contentStart, closed.innerEnd);
+        const fullBlock = buf.slice(0, closed.blockEnd);
+        const res = parseToolCallInner(inner, declaredSet, totalCalls);
         if (res.calls.length === 0) {
-          out.push({ type: "text_delta", text: blockMatch[0] });
+          out.push({ type: "text_delta", text: fullBlock });
         } else {
           totalCalls += res.calls.length;
           const extra = res.extraText.trim();
@@ -504,7 +629,7 @@ export function createCortexToolStreamParser(declaredToolNames: string[]): {
             out.push({ type: "tool_call", call });
           }
         }
-        buf = buf.slice(blockMatch[0].length);
+        buf = buf.slice(closed.blockEnd);
       }
 
       return out;

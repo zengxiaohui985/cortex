@@ -27,35 +27,54 @@ export function decodeOpenAIChatRequest(
   for (const rm of rawMsgs) {
     if (!rm || typeof rm !== "object") continue;
     const m = rm as Record<string, unknown>;
-    const role = String(m.role || "user") as CanonicalMessage["role"];
+    const rawRole = typeof m.role === "string" ? m.role : "user";
+    const role: CanonicalMessage["role"] =
+      rawRole === "system" || rawRole === "developer" || rawRole === "assistant" || rawRole === "tool"
+        ? rawRole
+        : "user";
     const content =
       typeof m.content === "string"
         ? m.content
         : Array.isArray(m.content)
-          ? (m.content as Array<Record<string, unknown>>).map((p) =>
-              p.type === "image_url"
-                ? {
-                    type: "image_url" as const,
-                    imageUrl:
-                      typeof p.image_url === "string"
-                        ? p.image_url
-                        : String((p.image_url as { url?: string } | undefined)?.url ?? ""),
-                  }
-                : { type: "text" as const, text: String(p.text ?? "") },
-            )
+          ? (m.content as Array<unknown>)
+              .filter((p): p is Record<string, unknown> => Boolean(p && typeof p === "object"))
+              .map((p) =>
+                p.type === "image_url"
+                  ? {
+                      type: "image_url" as const,
+                      imageUrl:
+                        typeof p.image_url === "string"
+                          ? p.image_url
+                          : String((p.image_url as { url?: string } | undefined)?.url ?? ""),
+                    }
+                  : { type: "text" as const, text: String(p.text ?? "") },
+              )
           : "";
-    if (role === "system" && typeof content === "string") {
-      systemParts.push(content);
+    if (role === "system" || role === "developer") {
+      if (typeof content === "string") {
+        systemParts.push(content);
+      } else {
+        const txt = content.map((p) => p.text ?? "").filter(Boolean).join("\n");
+        if (txt) systemParts.push(txt);
+      }
     }
     const toolCalls = Array.isArray(m.tool_calls)
-      ? (m.tool_calls as Array<Record<string, unknown>>).map((tc) => {
-          const fn = (tc.function ?? {}) as Record<string, unknown>;
-          return {
-            id: String(tc.id ?? ""),
-            name: String(fn.name ?? ""),
-            arguments: typeof fn.arguments === "string" ? fn.arguments : JSON.stringify(fn.arguments ?? {}),
-          };
-        })
+      ? (m.tool_calls as Array<unknown>)
+          .filter((tc): tc is Record<string, unknown> => Boolean(tc && typeof tc === "object"))
+          .map((tc) => {
+            const fn =
+              tc.function && typeof tc.function === "object"
+                ? (tc.function as Record<string, unknown>)
+                : {};
+            return {
+              id: String(tc.id ?? ""),
+              name: String(fn.name ?? ""),
+              arguments:
+                typeof fn.arguments === "string"
+                  ? fn.arguments
+                  : JSON.stringify(fn.arguments ?? {}),
+            };
+          })
       : undefined;
 
     messages.push({
@@ -69,16 +88,24 @@ export function decodeOpenAIChatRequest(
   }
 
   const tools: ToolSpec[] | undefined = Array.isArray(body.tools)
-    ? (body.tools as Array<Record<string, unknown>>).map((t) => {
-        const fn = (t.function ?? t) as Record<string, unknown>;
-        return {
-          name: String(fn.name ?? ""),
-          ...(typeof fn.description === "string" ? { description: fn.description } : {}),
-          ...(fn.parameters && typeof fn.parameters === "object"
-            ? { parameters: fn.parameters as Record<string, unknown> }
-            : {}),
-        };
-      })
+    ? (body.tools as Array<unknown>)
+        .filter((t): t is Record<string, unknown> => Boolean(t && typeof t === "object"))
+        .map((t) => {
+          const fn =
+            t.function && typeof t.function === "object"
+              ? (t.function as Record<string, unknown>)
+              : t;
+          const name = typeof fn.name === "string" ? fn.name.trim() : "";
+          if (!name) return null;
+          return {
+            name,
+            ...(typeof fn.description === "string" ? { description: fn.description } : {}),
+            ...(fn.parameters && typeof fn.parameters === "object"
+              ? { parameters: fn.parameters as Record<string, unknown> }
+              : {}),
+          };
+        })
+        .filter((t): t is ToolSpec => t !== null)
     : undefined;
 
   const reasoningObj =
@@ -114,12 +141,16 @@ export function decodeOpenAIChatRequest(
     model,
     messages,
     systemText: systemParts.length ? systemParts.join("\n\n") : undefined,
-    tools,
+    tools: tools && tools.length > 0 ? tools : undefined,
     toolChoice: body.tool_choice,
     stream: body.stream === true,
     maxTokens,
-    temperature: typeof body.temperature === "number" ? body.temperature : undefined,
-    topP: typeof body.top_p === "number" ? body.top_p : undefined,
+    temperature:
+      typeof body.temperature === "number" && Number.isFinite(body.temperature)
+        ? body.temperature
+        : undefined,
+    topP:
+      typeof body.top_p === "number" && Number.isFinite(body.top_p) ? body.top_p : undefined,
     effort: eff.effort,
     thinkingDisabled: eff.thinkingDisabled,
     cwd: meta?.cwd,
@@ -183,10 +214,63 @@ export function encodeOpenAIChatCompletion(
           ...(reasoning ? { reasoning_content: reasoning } : {}),
           ...(toolCalls.length ? { tool_calls: toolCalls } : {}),
         },
-        finish_reason: finishReason,
+        finish_reason: toolCalls.length > 0 && finishReason === "stop" ? "tool_calls" : finishReason,
       },
     ],
     ...(usage ? { usage } : {}),
+  };
+}
+
+/**
+ * Stateful OpenAI Chat SSE encoder: defers finish_reason, usage chunk, and [DONE]
+ * until finish() so trailing usage events after done are never dropped or sent after [DONE].
+ */
+export function createOpenAIChatSseEncoder(
+  id: string,
+  model: string,
+): {
+  push(ev: CanonicalEvent): string | null;
+  finish(): string;
+} {
+  let toolIndex = 0;
+  let sawToolCall = false;
+  let finishReason: "stop" | "tool_calls" | "length" = "stop";
+  let pendingUsage: CanonicalEvent | null = null;
+  let finished = false;
+
+  return {
+    push(ev: CanonicalEvent): string | null {
+      if (finished) return null;
+      if (ev.type === "done") {
+        finishReason = ev.finishReason;
+        return null;
+      }
+      if (ev.type === "usage") {
+        pendingUsage = ev;
+        return null;
+      }
+      const chunk = encodeOpenAIChatSseChunk(id, model, ev, toolIndex);
+      if (ev.type === "tool_call") {
+        sawToolCall = true;
+        toolIndex += 1;
+      }
+      return chunk;
+    },
+    finish(): string {
+      if (finished) return "";
+      finished = true;
+      const effectiveReason: "stop" | "tool_calls" | "length" =
+        sawToolCall && finishReason === "stop" ? "tool_calls" : finishReason;
+      let out = encodeOpenAIChatSseChunk(id, model, { type: "done", finishReason: effectiveReason }, toolIndex) ?? "";
+      // Insert optional usage chunk right BEFORE terminal data: [DONE]\n\n
+      if (pendingUsage) {
+        const usageChunk = encodeOpenAIChatSseChunk(id, model, pendingUsage, toolIndex);
+        if (usageChunk) {
+          out = out.replace("data: [DONE]\n\n", "") + usageChunk + "data: [DONE]\n\n";
+        }
+      }
+      return out;
+    },
   };
 }
 

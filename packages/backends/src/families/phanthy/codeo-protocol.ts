@@ -10,6 +10,7 @@ import {
 } from "@cortex/contracts";
 import { getPlatformAdapter } from "@cortex/platform";
 import { wrapAgentContract } from "@cortex/protocol";
+import { iterateSsePayloads } from "../../shared/async-utils.ts";
 
 export const PHANTHY_CODEO_VERSION = "0.2.23";
 
@@ -397,93 +398,90 @@ export async function* streamCodeoResponsesSse(
   signal: AbortSignal,
   onRawFrame?: (raw: string) => void,
 ): AsyncIterable<CanonicalEvent> {
-  const reader = res.body?.getReader();
-  if (!reader) throw new CortexError("upstream_error", "Codeo Responses 流为空", { httpStatus: 502 });
-  const dec = new TextDecoder();
-  let buf = "";
   let sawTool = false;
-  try {
-    while (true) {
-      if (signal.aborted) throw new CortexError("cancelled", "请求已取消", { httpStatus: 499 });
-      const { value, done } = await reader.read();
-      if (done) break;
-      buf += dec.decode(value, { stream: true });
-      while (true) {
-        const m = /\r?\n\r?\n/.exec(buf);
-        if (!m) break;
-        const block = buf.slice(0, m.index);
-        buf = buf.slice(m.index + m[0].length);
-        const dataLines: string[] = [];
-        for (const line of block.split(/\r?\n/)) {
-          if (line.startsWith("data:")) dataLines.push(line.slice(5).trimStart());
-        }
-        const payload = dataLines.join("\n").trim();
-        if (!payload) continue;
-        onRawFrame?.(payload);
-        if (payload === "[DONE]") continue;
-        let ev: Record<string, unknown>;
-        try {
-          ev = JSON.parse(payload) as Record<string, unknown>;
-        } catch {
-          continue;
-        }
-        const t = String(ev.type || "");
-        if (t === "response.output_text.delta" && typeof ev.delta === "string") {
-          yield { type: "text_delta", text: ev.delta };
-        } else if (
-          (t === "response.reasoning_text.delta" ||
-            t === "response.reasoning_summary_text.delta" ||
-            t === "response.reasoning.delta") &&
-          typeof ev.delta === "string"
-        ) {
-          yield { type: "reasoning_delta", text: ev.delta };
-        } else if (t === "response.output_item.done") {
-          const item = ev.item as { type?: string; call_id?: string; id?: string; name?: string; arguments?: string } | undefined;
-          if (item?.type === "function_call" && item.name) {
-            sawTool = true;
-            yield {
-              type: "tool_call",
-              call: {
-                id: item.call_id || item.id || `call_${randomUUID().slice(0, 8)}`,
-                name: item.name,
-                arguments: item.arguments || "{}",
-              },
-            };
-          }
-        } else if (t === "response.completed" || t === "response.incomplete") {
-          const resp = ev.response as {
-            usage?: {
-              input_tokens?: number;
-              output_tokens?: number;
-              total_tokens?: number;
-              input_tokens_details?: { cached_tokens?: number };
-            };
-          } | undefined;
-          if (resp?.usage) {
-            const p = resp.usage.input_tokens ?? 0;
-            const c = resp.usage.output_tokens ?? 0;
-            yield {
-              type: "usage",
-              usage: {
-                promptTokens: p,
-                completionTokens: c,
-                totalTokens: resp.usage.total_tokens ?? p + c,
-                ...(resp.usage.input_tokens_details?.cached_tokens != null
-                  ? { cachedTokens: resp.usage.input_tokens_details.cached_tokens }
-                  : {}),
-              },
-            };
-          }
-          yield {
-            type: "done",
-            finishReason: sawTool ? "tool_calls" : t === "response.incomplete" ? "length" : "stop",
-          };
-          return;
-        }
-      }
+  let completed = false;
+  for await (const payload of iterateSsePayloads(res, signal, {
+    label: "Codeo Responses",
+    onRawFrame,
+  })) {
+    if (payload === "[DONE]") {
+      completed = true;
+      continue;
     }
-  } finally {
-    await reader.cancel().catch(() => {});
+    let ev: Record<string, unknown>;
+    try {
+      ev = JSON.parse(payload) as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+    const t = String(ev.type || "");
+    if (t === "error" || t === "response.failed") {
+      const errObj = (ev.error ?? (ev.response as { error?: unknown } | undefined)?.error ?? {}) as {
+        message?: string;
+        code?: string;
+      };
+      throw new CortexError(
+        "upstream_error",
+        `Codeo Responses 错误: ${errObj.message || errObj.code || "stream error"}`,
+        { httpStatus: 502 },
+      );
+    }
+    if (t === "response.output_text.delta" && typeof ev.delta === "string") {
+      yield { type: "text_delta", text: ev.delta };
+    } else if (
+      (t === "response.reasoning_text.delta" ||
+        t === "response.reasoning_summary_text.delta" ||
+        t === "response.reasoning.delta") &&
+      typeof ev.delta === "string"
+    ) {
+      yield { type: "reasoning_delta", text: ev.delta };
+    } else if (t === "response.output_item.done") {
+      const item = ev.item as { type?: string; call_id?: string; id?: string; name?: string; arguments?: string } | undefined;
+      if (item?.type === "function_call" && item.name) {
+        sawTool = true;
+        yield {
+          type: "tool_call",
+          call: {
+            id: item.call_id || item.id || `call_${randomUUID().slice(0, 8)}`,
+            name: item.name,
+            arguments: item.arguments || "{}",
+          },
+        };
+      }
+    } else if (t === "response.completed" || t === "response.incomplete") {
+      completed = true;
+      const resp = ev.response as {
+        usage?: {
+          input_tokens?: number;
+          output_tokens?: number;
+          total_tokens?: number;
+          input_tokens_details?: { cached_tokens?: number };
+        };
+      } | undefined;
+      if (resp?.usage) {
+        const p = resp.usage.input_tokens ?? 0;
+        const c = resp.usage.output_tokens ?? 0;
+        yield {
+          type: "usage",
+          usage: {
+            promptTokens: p,
+            completionTokens: c,
+            totalTokens: resp.usage.total_tokens ?? p + c,
+            ...(resp.usage.input_tokens_details?.cached_tokens != null
+              ? { cachedTokens: resp.usage.input_tokens_details.cached_tokens }
+              : {}),
+          },
+        };
+      }
+      yield {
+        type: "done",
+        finishReason: sawTool ? "tool_calls" : t === "response.incomplete" ? "length" : "stop",
+      };
+      return;
+    }
+  }
+  if (!completed) {
+    throw new CortexError("upstream_error", "Codeo Responses 事件流提前中断", { httpStatus: 502 });
   }
   yield { type: "done", finishReason: sawTool ? "tool_calls" : "stop" };
 }
@@ -493,89 +491,83 @@ export async function* streamCodeoAnthropicSse(
   signal: AbortSignal,
   onRawFrame?: (raw: string) => void,
 ): AsyncIterable<CanonicalEvent> {
-  const reader = res.body?.getReader();
-  if (!reader) throw new CortexError("upstream_error", "Codeo Messages 流为空", { httpStatus: 502 });
-  const dec = new TextDecoder();
-  let buf = "";
   let promptTokens = 0;
   let completionTokens = 0;
   let cachedTokens = 0;
   let sawTool = false;
+  let sawTerminal = false;
   const toolBlocks = new Map<number, { id: string; name: string; json: string }>();
   let finishReason: "stop" | "tool_calls" | "length" = "stop";
 
-  try {
-    while (true) {
-      if (signal.aborted) throw new CortexError("cancelled", "请求已取消", { httpStatus: 499 });
-      const { value, done } = await reader.read();
-      if (done) break;
-      buf += dec.decode(value, { stream: true });
-      while (true) {
-        const m = /\r?\n\r?\n/.exec(buf);
-        if (!m) break;
-        const block = buf.slice(0, m.index);
-        buf = buf.slice(m.index + m[0].length);
-        const dataLines: string[] = [];
-        for (const line of block.split(/\r?\n/)) {
-          if (line.startsWith("data:")) dataLines.push(line.slice(5).trimStart());
-        }
-        const payload = dataLines.join("\n").trim();
-        if (!payload) continue;
-        onRawFrame?.(payload);
-        let ev: Record<string, unknown>;
-        try {
-          ev = JSON.parse(payload) as Record<string, unknown>;
-        } catch {
-          continue;
-        }
-        const t = String(ev.type || "");
-        if (t === "message_start") {
-          const u = ((ev.message as { usage?: Record<string, number> } | undefined)?.usage ?? {});
-          promptTokens = u.input_tokens ?? 0;
-          cachedTokens = u.cache_read_input_tokens ?? 0;
-        } else if (t === "content_block_start") {
-          const cb = ev.content_block as { type?: string; id?: string; name?: string } | undefined;
-          const idx = Number(ev.index ?? 0);
-          if (cb?.type === "tool_use" && cb.name) {
-            toolBlocks.set(idx, {
-              id: cb.id || `call_${idx}`,
-              name: cb.name,
-              json: "",
-            });
-          }
-        } else if (t === "content_block_delta") {
-          const d = ev.delta as { type?: string; text?: string; thinking?: string; partial_json?: string } | undefined;
-          const idx = Number(ev.index ?? 0);
-          if (d?.type === "text_delta" && d.text) {
-            yield { type: "text_delta", text: d.text };
-          } else if (d?.type === "thinking_delta" && d.thinking) {
-            yield { type: "reasoning_delta", text: d.thinking };
-          } else if (d?.type === "input_json_delta" && d.partial_json) {
-            const tb = toolBlocks.get(idx);
-            if (tb) tb.json += d.partial_json;
-          }
-        } else if (t === "content_block_stop") {
-          const idx = Number(ev.index ?? 0);
-          const tb = toolBlocks.get(idx);
-          if (tb) {
-            sawTool = true;
-            toolBlocks.delete(idx);
-            yield {
-              type: "tool_call",
-              call: { id: tb.id, name: tb.name, arguments: tb.json || "{}" },
-            };
-          }
-        } else if (t === "message_delta") {
-          const u = ev.usage as { output_tokens?: number } | undefined;
-          if (u?.output_tokens != null) completionTokens = u.output_tokens;
-          const stop = (ev.delta as { stop_reason?: string } | undefined)?.stop_reason;
-          if (stop === "tool_use") finishReason = "tool_calls";
-          else if (stop === "max_tokens") finishReason = "length";
-        }
-      }
+  for await (const payload of iterateSsePayloads(res, signal, {
+    label: "Codeo Messages",
+    onRawFrame,
+  })) {
+    let ev: Record<string, unknown>;
+    try {
+      ev = JSON.parse(payload) as Record<string, unknown>;
+    } catch {
+      continue;
     }
-  } finally {
-    await reader.cancel().catch(() => {});
+    const t = String(ev.type || "");
+    if (t === "error") {
+      const errObj = (ev.error ?? {}) as { message?: string; type?: string };
+      throw new CortexError(
+        "upstream_error",
+        `Codeo Messages 错误: ${errObj.message || errObj.type || "stream error"}`,
+        { httpStatus: 502 },
+      );
+    }
+    if (t === "message_start") {
+      const u = ((ev.message as { usage?: Record<string, number> } | undefined)?.usage ?? {});
+      promptTokens = u.input_tokens ?? 0;
+      cachedTokens = u.cache_read_input_tokens ?? 0;
+    } else if (t === "content_block_start") {
+      const cb = ev.content_block as { type?: string; id?: string; name?: string } | undefined;
+      const idx = Number(ev.index ?? 0);
+      if (cb?.type === "tool_use" && cb.name) {
+        toolBlocks.set(idx, {
+          id: cb.id || `call_${idx}`,
+          name: cb.name,
+          json: "",
+        });
+      }
+    } else if (t === "content_block_delta") {
+      const d = ev.delta as { type?: string; text?: string; thinking?: string; partial_json?: string } | undefined;
+      const idx = Number(ev.index ?? 0);
+      if (d?.type === "text_delta" && d.text) {
+        yield { type: "text_delta", text: d.text };
+      } else if (d?.type === "thinking_delta" && d.thinking) {
+        yield { type: "reasoning_delta", text: d.thinking };
+      } else if (d?.type === "input_json_delta" && d.partial_json) {
+        const tb = toolBlocks.get(idx);
+        if (tb) tb.json += d.partial_json;
+      }
+    } else if (t === "content_block_stop") {
+      const idx = Number(ev.index ?? 0);
+      const tb = toolBlocks.get(idx);
+      if (tb) {
+        sawTool = true;
+        toolBlocks.delete(idx);
+        yield {
+          type: "tool_call",
+          call: { id: tb.id, name: tb.name, arguments: tb.json || "{}" },
+        };
+      }
+    } else if (t === "message_delta") {
+      const u = ev.usage as { output_tokens?: number } | undefined;
+      if (u?.output_tokens != null) completionTokens = u.output_tokens;
+      const stop = (ev.delta as { stop_reason?: string } | undefined)?.stop_reason;
+      if (stop) sawTerminal = true;
+      if (stop === "tool_use") finishReason = "tool_calls";
+      else if (stop === "max_tokens") finishReason = "length";
+    } else if (t === "message_stop") {
+      sawTerminal = true;
+    }
+  }
+
+  if (!sawTerminal) {
+    throw new CortexError("upstream_error", "Codeo Messages 事件流提前中断", { httpStatus: 502 });
   }
 
   if (promptTokens > 0 || completionTokens > 0) {

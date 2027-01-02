@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import {
+  CortexError,
   defaultPrivacySettings,
   type EffortMapping,
   type EffortMode,
@@ -72,6 +73,15 @@ export interface ClientSyncPref {
   fastRoute?: string;
   setAsDefault?: boolean;
   keyId?: string;
+}
+
+function safeJsonParse<T>(raw: string | null | undefined, fallback: T): T {
+  if (!raw) return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
 }
 
 export class ConfigStore {
@@ -274,6 +284,13 @@ export class ConfigStore {
     enabled?: boolean;
   }): void {
     const now = Date.now();
+    const existing =
+      input.keyRef === undefined
+        ? (this.db
+            .prepare("SELECT key_ref FROM openai_instances WHERE id = ?")
+            .get(input.id) as { key_ref: string | null } | undefined)
+        : undefined;
+    const effectiveKeyRef = input.keyRef === undefined ? (existing?.key_ref ?? null) : input.keyRef;
     this.db
       .prepare(
         `INSERT INTO openai_instances (id, name, base_url, key_ref, effort_field_path, default_context_tokens, enabled, created_at, updated_at)
@@ -281,7 +298,7 @@ export class ConfigStore {
          ON CONFLICT(id) DO UPDATE SET
            name = excluded.name,
            base_url = excluded.base_url,
-           key_ref = COALESCE(excluded.key_ref, openai_instances.key_ref),
+           key_ref = excluded.key_ref,
            effort_field_path = excluded.effort_field_path,
            default_context_tokens = excluded.default_context_tokens,
            enabled = excluded.enabled,
@@ -291,7 +308,7 @@ export class ConfigStore {
         input.id,
         input.name,
         input.baseUrl,
-        input.keyRef ?? null,
+        effectiveKeyRef,
         input.effortFieldPath ?? "reasoning_effort",
         input.defaultContextTokens ?? null,
         input.enabled === false ? 0 : 1,
@@ -332,7 +349,7 @@ export class ConfigStore {
       modelId: r.model_id,
       contextTokens: r.context_tokens,
       maxOutputTokens: r.max_output_tokens,
-      effortMapping: r.effort_mapping_json ? JSON.parse(r.effort_mapping_json) : null,
+      effortMapping: safeJsonParse<ModelOverrideRow["effortMapping"]>(r.effort_mapping_json, null),
       updatedAt: r.updated_at,
     }));
   }
@@ -358,7 +375,7 @@ export class ConfigStore {
       modelId: r.model_id,
       contextTokens: r.context_tokens,
       maxOutputTokens: r.max_output_tokens,
-      effortMapping: r.effort_mapping_json ? JSON.parse(r.effort_mapping_json) : null,
+      effortMapping: safeJsonParse<ModelOverrideRow["effortMapping"]>(r.effort_mapping_json, null),
       updatedAt: r.updated_at,
     };
   }
@@ -409,6 +426,10 @@ export class ConfigStore {
       .run(backendId, modelId);
   }
 
+  deleteModelOverridesByBackend(backendId: string): void {
+    this.db.prepare("DELETE FROM model_overrides WHERE backend_id = ?").run(backendId);
+  }
+
   // ---- route_aliases + 1:1 profiles ----
   listRoutes(): RouteAlias[] {
     const rows = this.db
@@ -428,10 +449,10 @@ export class ConfigStore {
     }>;
 
     return rows.map((r) => {
-      const parsed = JSON.parse(r.pool_json) as {
+      const parsed = safeJsonParse<{
         strategy?: SchedulingStrategy;
         targets: RouteTarget[];
-      };
+      }>(r.pool_json, { strategy: "smart", targets: [] });
       return {
         id: `route:${r.alias}`,
         name: r.alias,
@@ -465,10 +486,10 @@ export class ConfigStore {
         }
       | undefined;
     if (!r) return null;
-    const parsed = JSON.parse(r.pool_json) as {
+    const parsed = safeJsonParse<{
       strategy?: SchedulingStrategy;
       targets: RouteTarget[];
-    };
+    }>(r.pool_json, { strategy: "smart", targets: [] });
     return {
       id: `route:${r.alias}`,
       name: r.alias,
@@ -504,12 +525,20 @@ export class ConfigStore {
       targets: input.targets,
     });
 
-    this.db.exec("BEGIN;");
+    this.db.exec("BEGIN IMMEDIATE;");
     try {
       if (input.previousAlias && input.previousAlias !== alias) {
         const oldAlias = input.previousAlias.startsWith("route:")
           ? input.previousAlias.slice("route:".length)
           : input.previousAlias;
+        const collision = this.db
+          .prepare("SELECT 1 FROM route_aliases WHERE alias = ?")
+          .get(alias);
+        if (collision) {
+          throw new CortexError("invalid_request", `目标路由名称已存在: ${alias}`, {
+            httpStatus: 409,
+          });
+        }
         this.db.prepare("DELETE FROM route_aliases WHERE alias = ?").run(oldAlias);
         this.db.prepare("DELETE FROM profiles WHERE id = ?").run(`route:${oldAlias}`);
       }

@@ -51,6 +51,7 @@ function renderModelBadges(m) {
 
 export async function mount(root, ctx) {
   const [mData, cData] = await Promise.all([apiGet("/models"), apiGet("/channels?lite=1")]);
+  if (ctx.isCurrent && !ctx.isCurrent()) return;
   const models = mData.items || [];
   const channels = cData.items || [];
   const chName = (id) => channels.find((c) => c.id === id)?.name || id;
@@ -180,13 +181,15 @@ export async function mount(root, ctx) {
         const ex = document.querySelector(`[data-am-e="${k}"]`)?.value === "exact";
         cells[k] = { value: v, exact: Boolean(v && ex) };
       });
-      await apiPost("/models", {
-        channelId: selCh, id: spec.id,
-        contextTokens: draftCtx ? Number(draftCtx) : null,
-        maxOutputTokens: draftOut ? Number(draftOut) : null,
-        effortMode: spec.effortMode, nativeWords: spec.nativeWords || [], cells,
-      });
-      ctx.closeModal(); ctx.toast(`已添加模型 ${spec.id}`); mount(root, ctx);
+      try {
+        await apiPost("/models", {
+          channelId: selCh, id: spec.id,
+          contextTokens: draftCtx ? Number(draftCtx) : null,
+          maxOutputTokens: draftOut ? Number(draftOut) : null,
+          effortMode: spec.effortMode, nativeWords: spec.nativeWords || [], cells,
+        });
+        ctx.closeModal(); ctx.toast(`已添加模型 ${spec.id}`); mount(root, ctx);
+      } catch (err) { ctx.toast(err.message); }
     };
     await loadCat(selCh);
   };
@@ -206,8 +209,18 @@ export async function mount(root, ctx) {
         ${renderEffortRows("me", m.cells, words, ro)}
       </div>
     `, '<button class="btn btn-danger" id="me-del" style="margin-right:auto;">删除</button><button class="btn" id="me-reset">恢复自动映射</button><button class="btn btn-primary" id="me-save">保存</button>');
-    document.getElementById("me-del").onclick = async () => { await apiDelete(`/models/${encodeURIComponent(m.channelId)}/${encodeURIComponent(m.id)}`); ctx.closeDrawer(); ctx.toast("已删除模型"); mount(root, ctx); };
-    document.getElementById("me-reset").onclick = async () => { await apiPost(`/models/${encodeURIComponent(m.channelId)}/${encodeURIComponent(m.id)}/autofill`); ctx.closeDrawer(); ctx.toast("已恢复自动映射"); mount(root, ctx); };
+    document.getElementById("me-del").onclick = async () => {
+      try {
+        await apiDelete(`/models/${encodeURIComponent(m.channelId)}/${encodeURIComponent(m.id)}`);
+        ctx.closeDrawer(); ctx.toast("已删除模型"); mount(root, ctx);
+      } catch (err) { ctx.toast(err.message); }
+    };
+    document.getElementById("me-reset").onclick = async () => {
+      try {
+        await apiPost(`/models/${encodeURIComponent(m.channelId)}/${encodeURIComponent(m.id)}/autofill`);
+        ctx.closeDrawer(); ctx.toast("已恢复自动映射"); mount(root, ctx);
+      } catch (err) { ctx.toast(err.message); }
+    };
     document.getElementById("me-save").onclick = async () => {
       const cells = {};
       EFFORT_KEYS.forEach((k) => {
@@ -217,10 +230,12 @@ export async function mount(root, ctx) {
       });
       const cv = document.getElementById("me-ctx").value.trim();
       const ov = document.getElementById("me-out").value.trim();
-      await apiPut(`/models/${encodeURIComponent(m.channelId)}/${encodeURIComponent(m.id)}`, {
-        contextTokens: cv ? Number(cv) : null, maxOutputTokens: ov ? Number(ov) : null, ...(ro ? {} : { cells }),
-      });
-      ctx.closeDrawer(); ctx.toast("已保存模型映射"); mount(root, ctx);
+      try {
+        await apiPut(`/models/${encodeURIComponent(m.channelId)}/${encodeURIComponent(m.id)}`, {
+          contextTokens: cv ? Number(cv) : null, maxOutputTokens: ov ? Number(ov) : null, ...(ro ? {} : { cells }),
+        });
+        ctx.closeDrawer(); ctx.toast("已保存模型映射"); mount(root, ctx);
+      } catch (err) { ctx.toast(err.message); }
     };
   };
 
@@ -242,16 +257,16 @@ export async function mount(root, ctx) {
     if (!card) return;
     card.innerHTML = `<div class="table-wrap"><table>
       <thead><tr><th>模型 ID</th><th>渠道</th><th>上下文</th><th>low</th><th>medium</th><th>high</th><th>max</th><th>关闭思考</th><th style="text-align:right;">操作</th></tr></thead>
-      <tbody>${pg.items.map((m) => `<tr class="clickable" data-me="${escHtml(m.channelId)}::${escHtml(m.id)}">
+      <tbody>${pg.items.map((m, i) => `<tr class="clickable" data-me="${i}">
         <td class="mono" style="font-weight:600;">${escHtml(m.id)}${renderModelBadges(m)}</td><td>${escHtml(chName(m.channelId))}</td><td class="mono muted">${formatTokens(m.contextTokens)}</td>
         <td>${renderCell(m.cells?.low, m.effortMode)}</td><td>${renderCell(m.cells?.medium, m.effortMode)}</td><td>${renderCell(m.cells?.high, m.effortMode)}</td><td>${renderCell(m.cells?.max, m.effortMode)}</td><td>${renderCell(m.cells?.off, m.effortMode === "fixed" ? "fixed" : "mapped")}</td>
-        <td style="text-align:right;" onclick="event.stopPropagation()"><button class="btn btn-ghost btn-sm" data-meb="${escHtml(m.channelId)}::${escHtml(m.id)}">编辑</button></td>
+        <td style="text-align:right;"><button class="btn btn-ghost btn-sm" data-meb="${i}">编辑</button></td>
       </tr>`).join("") || '<tr><td colspan="9" class="muted" style="text-align:center;padding:24px;">暂未添加模型，点击右上角「添加模型」</td></tr>'}</tbody>
     </table></div>${renderPagerHtml(pg, "models")}`;
-    card.querySelectorAll("[data-me],[data-meb]").forEach((el) => el.addEventListener("click", () => {
-      const raw = el.dataset.me || el.dataset.meb;
-      const [ch, ...rest] = raw.split("::");
-      const m = models.find((x) => x.channelId === ch && x.id === rest.join("::"));
+    card.querySelectorAll("[data-me],[data-meb]").forEach((el) => el.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const idx = Number(el.dataset.me ?? el.dataset.meb);
+      const m = pg.items[idx];
       if (m) openEdit(m);
     }));
     ctx.bindPager(card, pager, renderTable);

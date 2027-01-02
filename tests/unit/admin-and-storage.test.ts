@@ -374,6 +374,19 @@ describe("Batch 2 Admin API, UI syntax & SQLite hot-path invariants", () => {
         max: { reasoningEffort: "max" },
       });
 
+      // Removing .cortex.bak.* files must NOT disconnect a synced client or block auto-sync
+      for (const f of readdirSync(dir)) {
+        if (f.includes(".cortex.bak.")) await rm(path.join(dir, f));
+      }
+      const clRes = await fetch(`${gw.url}/admin/api/clients`, { headers: h });
+      assert.equal(clRes.status, 200);
+      const clJson = (await clRes.json()) as {
+        items: Array<{ id: string; connected: boolean; lastBackupPath?: string }>;
+      };
+      const ocItem = clJson.items.find((x) => x.id === "opencode");
+      assert.equal(ocItem?.connected, true);
+      assert.equal(ocItem?.lastBackupPath, "");
+
       // Update model context limit -> connected OpenCode must auto-update
       const updModel = await fetch(`${gw.url}/admin/api/models/codex/m-1m`, {
         method: "PUT",

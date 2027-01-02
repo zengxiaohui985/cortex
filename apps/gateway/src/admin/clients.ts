@@ -252,8 +252,6 @@ export async function syncConnectedCliClients(
 
     const cfgPath = resolveClientConfigPath(deps, def.id);
     if (!existsSync(cfgPath)) continue;
-    const backups = await listClientBackups(cfgPath);
-    if (backups.length === 0) continue;
 
     try {
       const keySummary = await ensureClientKey(deps, def.keyName, def.id);
@@ -307,7 +305,8 @@ export const handleClientRoutes: AdminRouteHandler = async ({ req, res, deps, me
       const key = deps.keys.getKeyByName(c.keyName);
       const cfgPath = resolveClientConfigPath(deps, c.id);
       const backups = await listClientBackups(cfgPath);
-      const pref = prefs[c.id] ?? {};
+      const savedPref = prefs[c.id];
+      const pref = savedPref ?? {};
       items.push({
         id: c.id,
         name: c.name,
@@ -321,7 +320,7 @@ export const handleClientRoutes: AdminRouteHandler = async ({ req, res, deps, me
         fastRoute: pref.fastRoute ?? firstRoute,
         setAsDefault: pref.setAsDefault ?? false,
         lastBackupPath: backups[0] ?? "",
-        connected: backups.length > 0,
+        connected: existsSync(cfgPath) && (Boolean(savedPref) || backups.length > 0),
       });
     }
     for (const g of GUI_CLIENT_DEFS) {

@@ -5,24 +5,31 @@ const TOOL_CALL_BLOCK_RE =
 const CORTEX_TOOL_OPEN_NAME = "<cortex_tool";
 const CORTEX_TOOL_OPEN_TAG_RE = /^<cortex_tool(?:\s[^>\n]{0,256})?>/i;
 const MAX_STREAM_TAG_CHARS = 512_000;
-const TOOL_CALL_OPEN_RE =
-  /(?:<(?:cortex_tool|tool_call|minimax:tool_call)\b[^>]*>|<[|｜]+\s*DSML\s*[|｜]+\s*invoke\b[^>]*>)/gi;
-const TOOL_CALL_CLOSE_RE =
-  /(?:<\/(?:cortex_tool|tool_call|minimax:tool_call)>|<\/[|｜]+\s*DSML\s*[|｜]+\s*invoke\s*>)/gi;
+const EXPLICIT_TOOL_CALL_OPEN_RE =
+  /<(?:cortex_tool|tool_call|minimax:tool_call)\b[^>]*>/gi;
+const EXPLICIT_TOOL_CALL_CLOSE_RE =
+  /<\/(?:cortex_tool|tool_call|minimax:tool_call)>/gi;
+const DSML_INVOKE_OPEN_RE = /<[|｜]+\s*DSML\s*[|｜]+\s*invoke\b[^>]*>/gi;
+const DSML_CALLS_TAG_RE =
+  /(?:<\/?|\/)?[|｜]+\s*DSML\s*[|｜]+\s*(?:function_)?calls\s*>/gi;
+const DSML_ORPHAN_INVOKE_CLOSE_RE =
+  /(?:<\/|\/)?[|｜]+\s*DSML\s*[|｜]+\s*invoke\s*>/gi;
+const DSML_CALLS_ONLY_LINE_RE =
+  /^[ \t]*(?:(?:<\/?|\/)?[|｜]+\s*DSML\s*[|｜]+\s*(?:function_)?calls\s*>[ \t]*)+$/i;
 const WRAPPER_INVOCATION_NAMES = new Set(["cortex_tool", "tool_call", "minimax:tool_call"]);
 const XML_FUNCTION_RE =
   /<function(?:=|\s+name=["']?)([^"'>\s]+)["']?\s*>([\s\S]*?)(?=<function(?:=|\s+name=)|<\/function>|$)/gi;
 const XML_PARAMETER_RE =
   /<parameter(?:=|\s+name=["']?)([^"'>\s]+)["']?\s*>([\s\S]*?)(?=<parameter(?:=|\s+name=)|<\/parameter>|<\/function>|$)/gi;
 const INVOKE_BLOCK_RE =
-  /<(invoke|[|｜]+\s*DSML\s*[|｜]+\s*invoke)\b([^>\n]{0,512})>([\s\S]*?)(?:<\/\1\s*>|<\/[|｜]+\s*DSML\s*[|｜]+\s*invoke\s*>|(?=<[|｜]+\s*DSML\s*[|｜]+\s*invoke\b|<\/[|｜]+\s*DSML\s*[|｜]+\s*(?:function_)?calls\b))/gi;
+  /<(invoke|[|｜]+\s*DSML\s*[|｜]+\s*invoke)\b([^>\n]{0,512})>([\s\S]*?)(?:<\/\1\s*>|<\/[|｜]+\s*DSML\s*[|｜]+\s*invoke\s*>|(?=<\/?[|｜]+\s*DSML\s*[|｜]+\s*(?:invoke|(?:function_)?calls)\b))/gi;
 const INVOKE_PARAM_RE =
-  /<(?:[|｜]+\s*DSML\s*[|｜]+\s*)?parameter\b([^>\n]{0,512})>([\s\S]*?)(?:<\/(?:[|｜]+\s*DSML\s*[|｜]+\s*)?parameter\s*>|(?=<(?:[|｜]+\s*DSML\s*[|｜]+\s*)?parameter\b)|$)/gi;
+  /<(?:[|｜]+\s*DSML\s*[|｜]+\s*)?parameter\b([^>\n]{0,512})>([\s\S]*?)(<\/(?:[|｜]+\s*DSML\s*[|｜]+\s*)?parameter\s*>|(?:<\/?|\/)?[|｜]+\s*DSML\s*[|｜]+\s*parameter\s*>|(?=<(?:[|｜]+\s*DSML\s*[|｜]+\s*)?parameter\b)|$)/gi;
 const INVOKE_PARAM_OPEN_CHECK_RE = /<(?:[|｜]+\s*DSML\s*[|｜]+\s*)?parameter\b/i;
-const TRAILING_ORPHAN_PARAM_CLOSE_RE = /(?:\s*<\/(?:[|｜]+\s*DSML\s*[|｜]+\s*)?parameter\s*>)+\s*$/i;
+const TRAILING_ORPHAN_PARAM_CLOSE_RE =
+  /(?:\s*(?:<\/(?:[|｜]+\s*DSML\s*[|｜]+\s*)?parameter\s*>|(?:<\/?|\/)?[|｜]+\s*DSML\s*[|｜]+\s*parameter\s*>))+\s*$/i;
 const EMPTY_CODE_FENCE_RE = /```(?:xml|json|text)?(?:[ \t]*\r?\n)+[ \t]*```/gi;
-const EMPTY_FUNCTION_CALLS_RE =
-  /(?:<function_calls>[ \t\r\n]*<\/function_calls>|<[|｜]+\s*DSML\s*[|｜]+\s*(?:function_)?calls>[ \t\r\n]*<\/[|｜]+\s*DSML\s*[|｜]+\s*(?:function_)?calls>)/gi;
+const EMPTY_FUNCTION_CALLS_RE = /<function_calls>[ \t\r\n]*<\/function_calls>/gi;
 const JSON_NUMBER_RE = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
 
 export function formatToolCallsAsEnvelope(calls: ToolCall[]): string {
@@ -66,7 +73,7 @@ export function buildToolEnvelopeSystemPrompt(
     "CRITICAL TOOL PROTOCOL: The host runtime has ZERO native tools registered. Attempting any native function/tool call will immediately fail with 'not available in given tool list'.",
     "All tools below are executed by the external client ONLY when you print literal plain text in your normal assistant response wrapped in <cortex_tool>...</cortex_tool> tags.",
     `Client tools: ${JSON.stringify(defs)}`,
-    `When you need a tool, DO NOT invoke any native function call or <tool_call> or DSML (<｜DSML｜...>, <invoke>) tags. Notice \`cortex_tool\` is ONLY a wrapper tag, NEVER a function name inside <invoke>. Instead, end your turn with a plain-text reply containing: <cortex_tool>{"name":"${exampleTool}","arguments":{...}}</cortex_tool> (you may print multiple <cortex_tool> blocks in one reply).`,
+    `When you need a tool, DO NOT invoke any native function call, <tool_call>, or XML/DSML invoke tags. Notice \`cortex_tool\` is ONLY a wrapper tag, NEVER a function name inside an invoke tag. Instead, end your turn with a plain-text reply containing: <cortex_tool>{"name":"${exampleTool}","arguments":{...}}</cortex_tool> (you may print multiple <cortex_tool> blocks in one reply).`,
   ];
   if (forcedFnName) {
     lines.push(
@@ -85,7 +92,38 @@ export function buildToolEnvelopeSystemPrompt(
 }
 
 export function buildToolEnvelopeReminder(): string {
-  return '[Client tool protocol] Native function calling has 0 tools registered and will fail. Never emit native tool calls or DSML (<｜DSML｜...>/<invoke>) tags — finish your response by printing literal plain text: <cortex_tool>{"name":"tool_name","arguments":{...}}</cortex_tool>. If no tool is needed, reply in plain text.';
+  return '[Client tool protocol] Native function calling has 0 tools registered and will fail. Never emit native tool calls or XML/DSML invoke tags — finish your response by printing literal plain text: <cortex_tool>{"name":"tool_name","arguments":{...}}</cortex_tool>. If no tool is needed, reply in plain text.';
+}
+
+function hasDsmlInvokeTag(text: string): boolean {
+  DSML_INVOKE_OPEN_RE.lastIndex = 0;
+  return DSML_INVOKE_OPEN_RE.test(text);
+}
+
+/**
+ * Removes standalone stray DeepSeek DSML wrapper lines (e.g. repeated `<｜｜DSML｜｜ calls>` /
+ * `</｜｜DSML｜｜ calls>` leaked into assistant text) outside fenced code blocks, without
+ * touching inline prose mentions or blocks that still contain an unextracted `<｜DSML｜invoke>`.
+ */
+export function stripStrayDsmlWrappers(text: string): string {
+  if (!text || !/DSML/i.test(text)) return text;
+  if (hasDsmlInvokeTag(text)) return text;
+  const lines = text.split("\n");
+  const kept: string[] = [];
+  let inFence = false;
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (/^```/.test(trimmed)) {
+      inFence = !inFence;
+      kept.push(line);
+      continue;
+    }
+    if (!inFence && trimmed && DSML_CALLS_ONLY_LINE_RE.test(trimmed)) {
+      continue;
+    }
+    kept.push(line);
+  }
+  return kept.join("\n").trim();
 }
 
 function isAllowedTool(name: string, declaredSet: Set<string>): boolean {
@@ -306,7 +344,9 @@ function parseInvokeParams(rawBody: string): Record<string, unknown> {
     const paramName = /\bname\s*=\s*["']([^"']+)["']/i.exec(paramAttrs)?.[1]?.trim() ?? "";
     if (!paramName) continue;
     const isExplicitString = /\bstring\s*=\s*["']?true["']?/i.test(paramAttrs);
-    args[paramName] = isExplicitString ? pm[2] : coerceParamValue(pm[2]);
+    const hasCloseTag = Boolean(pm[3]);
+    const rawVal = hasCloseTag ? pm[2] : pm[2].replace(/\r?\n$/, "");
+    args[paramName] = isExplicitString ? rawVal : coerceParamValue(rawVal);
   }
   return args;
 }
@@ -537,7 +577,19 @@ export function parseToolEnvelopeResponse(
   const standalone = parseInvokeTags(remaining, declaredSet, calls.length);
   if (standalone.extractedCount > 0) {
     calls.push(...standalone.calls);
-    remaining = standalone.text.replace(EMPTY_FUNCTION_CALLS_RE, "");
+    remaining = standalone.text;
+    let prev = "";
+    while (prev !== remaining) {
+      prev = remaining;
+      remaining = remaining.replace(EMPTY_FUNCTION_CALLS_RE, "");
+    }
+    if (!hasDsmlInvokeTag(remaining)) {
+      remaining = remaining
+        .replace(DSML_CALLS_TAG_RE, "")
+        .replace(DSML_ORPHAN_INVOKE_CLOSE_RE, "");
+    }
+  } else {
+    remaining = stripStrayDsmlWrappers(remaining);
   }
 
   if (calls.length > 0) {
@@ -559,14 +611,18 @@ export function parseToolEnvelopeResponse(
 export function detectDegenerateLoop(text: string): string | null {
   if (!text) return null;
 
-  const opens = text.match(TOOL_CALL_OPEN_RE) ?? [];
-  const closes = text.match(TOOL_CALL_CLOSE_RE) ?? [];
-  const unclosedCount = Math.max(0, opens.length - closes.length);
+  // Only count unclosed tags for wrappers that require an explicit matching close tag;
+  // DeepSeek DSML `<｜DSML｜invoke>` legitimately terminates at the next invoke or `</｜DSML｜calls>`.
+  const explicitOpens = text.match(EXPLICIT_TOOL_CALL_OPEN_RE) ?? [];
+  const explicitCloses = text.match(EXPLICIT_TOOL_CALL_CLOSE_RE) ?? [];
+  const unclosedCount = Math.max(0, explicitOpens.length - explicitCloses.length);
   if (unclosedCount >= 5) {
     return `repeated_unclosed_tool_call (${unclosedCount})`;
   }
-  if (opens.length >= 20) {
-    return `excessive_tool_calls (${opens.length})`;
+  const dsmlOpens = text.match(DSML_INVOKE_OPEN_RE) ?? [];
+  const totalOpens = explicitOpens.length + dsmlOpens.length;
+  if (totalOpens >= 20) {
+    return `excessive_tool_calls (${totalOpens})`;
   }
 
   TOOL_CALL_BLOCK_RE.lastIndex = 0;
@@ -587,6 +643,7 @@ export function detectDegenerateLoop(text: string): string | null {
     }
   }
 
+  const hasDsmlInvoke = dsmlOpens.length > 0;
   const lines = text.split("\n");
   let run = 1;
   for (let i = 1; i < lines.length; i += 1) {
@@ -594,7 +651,8 @@ export function detectDegenerateLoop(text: string): string | null {
     const prev = lines[i - 1].trim();
     if (cur.length >= 4 && cur === prev) {
       run += 1;
-      if (run >= 14) {
+      const threshold = hasDsmlInvoke && DSML_CALLS_ONLY_LINE_RE.test(cur) ? 40 : 14;
+      if (run >= threshold) {
         return `repeated_identical_lines (${run})`;
       }
     } else {

@@ -23,6 +23,7 @@ import {
   detectDegenerateLoop,
   formatToolCallsAsEnvelope,
   parseToolEnvelopeResponse,
+  stripStrayDsmlWrappers,
 } from "@cortex/protocol";
 import { SwrCache } from "@cortex/contracts";
 import { getPlatformAdapter } from "@cortex/platform";
@@ -176,6 +177,9 @@ function messagesToText(messages: CanonicalMessage[]): string {
         .filter((p) => p.type === "text" && p.text)
         .map((p) => p.text!)
         .join("\n");
+    }
+    if (m.role === "assistant") {
+      body = stripStrayDsmlWrappers(body);
     }
     if (m.toolCalls?.length) {
       const tcStr = formatToolCallsAsEnvelope(m.toolCalls);

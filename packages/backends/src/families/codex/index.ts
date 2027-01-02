@@ -26,6 +26,7 @@ import {
   detectDegenerateLoop,
   formatToolCallsAsEnvelope,
   parseToolEnvelopeResponse,
+  stripStrayDsmlWrappers,
 } from "@cortex/protocol";
 import { extractPlainTextContent } from "../../shared/async-utils.ts";
 
@@ -473,8 +474,9 @@ export class CodexBackend implements Backend, BackendAdmin {
           } else if (m.role === "user") {
             lines.push(`User:\n${text}`);
           } else if (m.role === "assistant") {
+            const cleanText = stripStrayDsmlWrappers(text);
             lines.push(
-              `Assistant:\n${text}${m.toolCalls?.length ? `\n${formatToolCallsAsEnvelope(m.toolCalls)}` : ""}`,
+              `Assistant:\n${cleanText}${m.toolCalls?.length ? `${cleanText ? "\n" : ""}${formatToolCallsAsEnvelope(m.toolCalls)}` : ""}`,
             );
           } else if (m.role === "tool") {
             lines.push(`Tool result${m.toolCallId ? ` (${m.toolCallId})` : ""}:\n${text}`);

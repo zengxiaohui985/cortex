@@ -7,6 +7,7 @@ import {
   detectDegenerateLoop,
   formatToolCallsAsEnvelope,
   parseToolEnvelopeResponse,
+  stripStrayDsmlWrappers,
 } from "@cortex/protocol";
 
 describe("tool-envelope protocol helper", () => {
@@ -16,7 +17,9 @@ describe("tool-envelope protocol helper", () => {
     ]);
     assert.ok(prompt.includes("<cortex_tool>"));
     assert.ok(prompt.includes("ZERO native tools registered"));
-    assert.ok(prompt.includes("DO NOT invoke any native function call or <tool_call>"));
+    assert.ok(prompt.includes("DO NOT invoke any native function call"));
+    assert.ok(!prompt.includes("｜DSML｜"));
+    assert.ok(!buildToolEnvelopeReminder().includes("｜DSML｜"));
     assert.ok(!prompt.includes("gateway_result_"));
     assert.ok(!prompt.includes("gateway_text_"));
     assert.ok(prompt.includes("plain text without <cortex_tool> tags"));
@@ -213,6 +216,87 @@ describe("tool-envelope protocol helper", () => {
       ),
     );
     assert.ok(detectDegenerateLoop(Array.from({ length: 15 }, () => "stuck line").join("\n")));
+
+    // 5 parallel DeepSeek DSML invokes without </｜｜DSML｜｜ invoke> must NOT false-positive as unclosed
+    const fiveParallelDsml = [
+      "<｜｜DSML｜｜ calls>",
+      ...Array.from(
+        { length: 5 },
+        (_, i) =>
+          `<｜｜DSML｜｜ invoke name="read">\n<｜｜DSML｜｜ parameter name="path" string="true">/tmp/f${i}.java</｜｜DSML｜｜ parameter>`,
+      ),
+      "</｜｜DSML｜｜ calls>",
+    ].join("\n");
+    assert.equal(detectDegenerateLoop(fiveParallelDsml), null);
+
+    // Valid DSML invoke followed by 15 repeated wrapper lines is tolerated so parser can strip them,
+    // while 15 wrapper lines with NO invoke is still caught as a degenerate loop.
+    const dsmlWithTrailingNoise = [
+      "<｜｜DSML｜｜ calls>",
+      '<｜｜DSML｜｜ invoke name="read">',
+      '<｜｜DSML｜｜ parameter name="path" string="true">/tmp/a.java</｜｜DSML｜｜ parameter>',
+      "</｜｜DSML｜｜ calls>",
+      ...Array.from({ length: 15 }, () => "<｜｜DSML｜｜ calls>"),
+    ].join("\n");
+    assert.equal(detectDegenerateLoop(dsmlWithTrailingNoise), null);
+    assert.ok(
+      detectDegenerateLoop(Array.from({ length: 15 }, () => "<｜｜DSML｜｜ calls>").join("\n")),
+    );
+  });
+
+  it("strips unbalanced/repeated DSML calls wrappers and repairs missing '</' on DSML parameter closes", () => {
+    // Exact production pattern from WorkBuddy CN DeepSeek V4.1 Flash:
+    // omitted </invoke>, missing '</' before '｜｜DSML｜｜ parameter>', and 10+ repeated <｜｜DSML｜｜ calls>
+    const raw = [
+      "",
+      "<｜｜DSML｜｜ calls>",
+      '<｜｜DSML｜｜ invoke name="grep">',
+      '<｜｜DSML｜｜ parameter name="pattern" string="true">@RequestMapping|@PostMapping</｜｜DSML｜｜ parameter>',
+      '<｜｜DSML｜｜ parameter name="path" string="true">/src/BornController.java｜｜DSML｜｜ parameter>',
+      '<｜｜DSML｜｜ parameter name="limit" string="false">60｜｜DSML｜｜ parameter>',
+      "</｜｜DSML｜｜ calls>",
+      "<｜｜DSML｜｜ calls>",
+      "</｜｜DSML｜｜ calls>",
+      "<｜｜DSML｜｜ calls>",
+      "<｜｜DSML｜｜ calls>",
+      "<｜｜DSML｜｜ calls>",
+      "<｜｜DSML｜｜ calls>",
+      "</｜｜DSML｜｜ calls>",
+    ].join("\n");
+    const parsed = parseToolEnvelopeResponse(raw, ["grep", "read"]);
+    assert.equal(parsed.text, "");
+    assert.equal(parsed.calls.length, 1);
+    assert.equal(parsed.calls[0].name, "grep");
+    assert.deepEqual(JSON.parse(parsed.calls[0].arguments), {
+      pattern: "@RequestMapping|@PostMapping",
+      path: "/src/BornController.java",
+      limit: 60,
+    });
+
+    // Double closing </｜｜DSML｜｜ calls> must leave zero text residue
+    const doubleClose = [
+      "<｜｜DSML｜｜ calls>",
+      '<｜｜DSML｜｜ invoke name="glob">',
+      '<｜｜DSML｜｜ parameter name="pattern" string="true">**/*.java</｜｜DSML｜｜ parameter>',
+      "</｜｜DSML｜｜ calls>",
+      "</｜｜DSML｜｜ calls>",
+    ].join("\n");
+    const doubleParsed = parseToolEnvelopeResponse(doubleClose, ["glob"]);
+    assert.equal(doubleParsed.text, "");
+    assert.equal(doubleParsed.calls.length, 1);
+    assert.deepEqual(JSON.parse(doubleParsed.calls[0].arguments), { pattern: "**/*.java" });
+
+    // Stray DSML wrapper lines on a plain-text turn (from poisoned history) are stripped,
+    // while inline prose mentions and fenced code blocks remain intact.
+    const strayPlain = parseToolEnvelopeResponse(
+      "<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ calls> <｜｜DSML｜｜ calls>\n\n最终结论如下。",
+      ["read"],
+    );
+    assert.equal(strayPlain.calls.length, 0);
+    assert.equal(strayPlain.text, "最终结论如下。");
+
+    const proseMention = "原因是 `<｜｜DSML｜｜ calls>` 标签未剥离。\n```xml\n<｜｜DSML｜｜ calls>\n```";
+    assert.equal(stripStrayDsmlWrappers(proseMention), proseMention);
   });
 
   it("tolerates raw control characters inside JSON strings and streams <cortex_tool> cleanly", () => {

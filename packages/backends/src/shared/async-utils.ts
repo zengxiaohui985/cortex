@@ -3,7 +3,7 @@ import { lstat, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { CortexError, type CanonicalContentPart, type CanonicalMessage } from "@cortex/contracts";
 import { getPlatformAdapter } from "@cortex/platform";
-import { formatToolCallsAsEnvelope } from "@cortex/protocol";
+import { formatToolCallsAsEnvelope, stripStrayDsmlWrappers } from "@cortex/protocol";
 
 export class AsyncEventQueue<T> {
   private readonly items: T[] = [];
@@ -125,12 +125,13 @@ export function formatPromptTranscript(messages: readonly CanonicalMessage[]): s
     if (m.role === "user") {
       parts.push(`User:\n${text}`);
     } else if (m.role === "assistant") {
+      const cleanText = stripStrayDsmlWrappers(text);
       if (m.toolCalls?.length) {
         parts.push(
-          `Assistant:\n${text ? `${text}\n` : ""}${formatToolCallsAsEnvelope(m.toolCalls)}`,
+          `Assistant:\n${cleanText ? `${cleanText}\n` : ""}${formatToolCallsAsEnvelope(m.toolCalls)}`,
         );
       } else {
-        parts.push(`Assistant:\n${text}`);
+        parts.push(`Assistant:\n${cleanText}`);
       }
     } else if (m.role === "tool") {
       parts.push(`Tool result${m.toolCallId ? ` (${m.toolCallId})` : ""}:\n${text}`);
